@@ -31,7 +31,7 @@ READELF= bash "$sysutils/scripts/build_usb_modeswitch.sh" "$work/stage/usr/sbin/
 "$READELF" -h "$work/stage/usr/sbin/usb_modeswitch" | grep -q 'Machine:.*ARM'
 # Include every transitive ELF dependency of both applications from this SDK.
 mkdir -p "$output/root"
-tar -xzf "$(find "$output/openhd" -name 'openhd-luckfox-pico-*-evo-*.tar.gz' -print -quit)" -C "$output/root"
+tar -xzf "$output/openhd/openhd-luckfox-pico-latest.tar.gz" -C "$output/root"
 rm "$output/root/component-manifest.json" "$output/root/sha256sums"
 cp -a "$work/stage/." "$output/root/"
 /usr/bin/python3 "$repo/scripts/bundle_pico_runtime.py" "$output/root" "$STAGING_DIR"
