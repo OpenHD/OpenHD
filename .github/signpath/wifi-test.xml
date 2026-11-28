@@ -1,6 +1,6 @@
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="WifiTest.exe">
+    <pe-file path="WifiTest.exe" product-name="OpenHD">
       <authenticode-sign/>
     </pe-file>
   </zip-file>
