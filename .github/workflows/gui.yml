@@ -28,6 +28,9 @@ permissions:
   contents: read
   actions: read
 
+env:
+  OPENHD_SNAPSHOT_NUMBER: ${{ github.ref_name == 'snapshots' && github.run_number || '' }}
+
 jobs:
   windows:
     runs-on: windows-latest
