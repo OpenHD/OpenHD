@@ -109,7 +109,7 @@ patch="$(awk '/PATCH_VERSION =/{gsub(/;/, "", $NF); print $NF}' "${version_heade
 beta="$(awk '/BETA_VERSION =/{gsub(/;/, "", $NF); print $NF}' "${version_header}")"
 openhd_version="${major}.${minor}.${patch}-evo-beta${beta}"
 if [[ ${OPENHD_SNAPSHOT_NUMBER:-} =~ ^[1-9][0-9]*$ ]]; then
-  openhd_version="0.0.${OPENHD_SNAPSHOT_NUMBER}"
+  openhd_version="4.2.${OPENHD_SNAPSHOT_NUMBER}"
 fi
 openhd_commit="$(git -C "${repo_root}" rev-parse HEAD)"
 package_version="${openhd_version}-${openhd_commit:0:12}"

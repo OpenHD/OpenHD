@@ -39,7 +39,7 @@ VERSION="3.0-beta${beta}-$(date '+%Y%m%d%H%M')-$(git rev-parse --short HEAD)"
 PACKAGE_EPOCH=()
 DEBIAN_VERSION="${VERSION}"
 if [[ ${OPENHD_SNAPSHOT_NUMBER:-} =~ ^[1-9][0-9]*$ ]]; then
-  VERSION="0.0.${OPENHD_SNAPSHOT_NUMBER}"
+  VERSION="4.2.${OPENHD_SNAPSHOT_NUMBER}"
   # Keep the snapshot package installable over earlier 3.x developer builds.
   PACKAGE_EPOCH=(--epoch 1)
   DEBIAN_VERSION="1:${VERSION}"
