@@ -287,7 +287,7 @@ class RockchipMppStream::Impl {
 
   bool init_mpp() {
     const auto& s = owner.m_camera_holder->get_settings();
-    const auto& f = s.streamed_video_format;
+    const auto f = owner.m_camera_holder->output_format();
     width = f.width;
     height = f.height;
     configured_fps = f.framerate;
@@ -945,8 +945,9 @@ class RockchipMppStream::Impl {
                               ? Bridge::RadxaRk628
                               : camera.camera_type == X_CAM_TYPE_ROCK_3_HDMI_IN_4LANE
                                     ? Bridge::Toshiba4Lane : Bridge::Toshiba2Lane;
+      const auto& input = owner.m_camera_holder->get_settings().streamed_video_format;
       capture_device = openhd::rockchip_hdmi_csi::setup_capture(
-          width, height, configured_fps, bridge);
+          input.width, input.height, input.framerate, bridge);
       if (capture_device.empty()) return false;
     } else if (camera.camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY ||
         camera.camera_type == X_CAM_TYPE_ROCKCHIP_RV1126_CSI ||

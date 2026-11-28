@@ -119,6 +119,23 @@ class CameraHolder :
     }
   }
   [[nodiscard]] const XCamera& get_camera() const { return m_camera; }
+  static constexpr int scale_heights[] = {0, 360, 480, 540, 720, 1080, 1440};
+  static bool valid_scale(int height) {
+    return std::find(std::begin(scale_heights), std::end(scale_heights), height) != std::end(scale_heights);
+  }
+  bool supports_video_scale() const {
+    return m_camera.camera_type == X_CAM_TYPE_ROCK_3_HDMI_IN ||
+           m_camera.camera_type == X_CAM_TYPE_ROCK_3_HDMI_IN_4LANE;
+  }
+  VideoFormat output_format() const {
+    auto format = get_settings().streamed_video_format;
+    const int height = get_settings().video_scale;
+    if (supports_video_scale() && height > 0) {
+      format.width = (height * 8 + 4) / 9 * 2;  // Nearest even 16:9 width for NV12.
+      format.height = height;
+    }
+    return format;
+  }
   // Workers receive snapshots from the parent's parameter service. They must
   // not race that service by persisting their private copy of the settings.
   std::string settings_snapshot() const { return imp_serialize(get_settings()); }

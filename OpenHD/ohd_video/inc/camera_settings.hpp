@@ -126,6 +126,8 @@ struct CameraSettings {
   // to set a different resolution manually (In general, we cannot really check
   // if a camera supports a given resolution / framerate properly yet) Note that
   // this default value is overridden in case we know more about the camera(s).
+  // Zero selects the capture size. Other values select the ISP output height.
+  int video_scale = 0;
   VideoFormat streamed_video_format{VideoCodec::H264, 640, 480, 30};
   // Native libcamera sensor mode, independent from the ISP/encoder output.
   // The framerate describes the advertised mode and is also useful in the UI;

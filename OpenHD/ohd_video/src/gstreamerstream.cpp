@@ -994,10 +994,11 @@ std::string GStreamerStream::create_source_encode_pipeline(
                                     ? Bridge::Toshiba4Lane : Bridge::Toshiba2Lane;
       const auto device = openhd::rockchip_hdmi_csi::setup_capture(
           format.width, format.height, format.framerate, bridge);
+      const auto output = cam_holder.output_format();
       if (device.empty()) return {};
       pipeline << "v4l2src device=" << device
                << " do-timestamp=true ! video/x-raw,format=NV12,width="
-               << format.width << ",height=" << format.height
+               << output.width << ",height=" << output.height
                << " ! videorate drop-only=true ! video/x-raw,framerate="
                << format.framerate << "/1 ! "
                << OHDGstHelper::createRockchipEncoderPipeline(setting);
@@ -1255,8 +1256,8 @@ bool GStreamerStream::setup() {
         (uint16_t)setting.h26x_bitrate_kbits,
         (uint16_t)setting.h26x_bitrate_kbits,
         (uint8_t)setting.h26x_keyframe_interval,
-        (uint16_t)setting.streamed_video_format.width,
-        (uint16_t)setting.streamed_video_format.height,
+        (uint16_t)m_camera_holder->output_format().width,
+        (uint16_t)m_camera_holder->output_format().height,
         (uint16_t)setting.streamed_video_format.framerate,
         0,
         0,

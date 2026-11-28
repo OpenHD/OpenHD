@@ -176,8 +176,9 @@ void CameraProcess::run() {
         info.cam_index = camera.index;
         info.cam_type = camera.camera_type;
         info.encoding_format = video_codec_to_int(settings.streamed_video_format.videoCodec);
-        info.stream_w = settings.streamed_video_format.width;
-        info.stream_h = settings.streamed_video_format.height;
+        const auto output = m_camera_holder->output_format();
+        info.stream_w = output.width;
+        info.stream_h = output.height;
         info.stream_fps = settings.streamed_video_format.framerate;
         actions.set_cam_info(camera.index, info);
       }

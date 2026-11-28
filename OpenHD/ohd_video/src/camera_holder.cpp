@@ -47,7 +47,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     mpp_debug_packet_loss_percent, mpp_debug_keyframe_loss_percent,
     mpp_debug_bitrate_sweep,
     mpp_debug_bitrate_min_kbits, mpp_debug_bitrate_max_kbits,
-    mpp_debug_bitrate_period_seconds, streamed_video_format,
+    mpp_debug_bitrate_period_seconds, streamed_video_format, video_scale,
     rpi_libcamera_sensor_mode, rpi_libcamera_impl, rockchip_impl, rk_readout_mode, arducam_hdr, arducam_isp,
     h26x_bitrate_kbits, h26x_keyframe_interval, h26x_intra_refresh_type,
     h26x_num_slices, nxp_enable_aud, air_recording, camera_rotation_degree,
@@ -103,6 +103,7 @@ std::optional<CameraSettings> CameraHolder::impl_deserialize(
     parsed_settings->ip_camera_address = DEFAULT_IP_CAMERA_ADDRESS;
   }
   if (parsed_settings.has_value()) {
+    if (!valid_scale(parsed_settings->video_scale)) parsed_settings->video_scale = 0;
     if (missing_rpi_libcamera_sensor_mode) {
       parsed_settings->rpi_libcamera_sensor_mode =
           VideoFormat{VideoCodec::H264, 0, 0, 0};
@@ -165,6 +166,19 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
         "IP_CAM_PIPELINE",
         openhd::StringSetting{get_settings().ip_camera_pipeline,
                               c_ip_camera_pipeline}});
+  }
+  if (supports_video_scale()) {
+    auto select_scale = [this](std::string, int value) {
+      if (!valid_scale(value))
+        return false;
+      if (get_settings().video_scale != value) {
+        unsafe_get_settings().video_scale = value;
+        persist();
+      }
+      return true;
+    };
+    ret.push_back({"VIDEO_SCALE", openhd::IntSetting{get_settings().video_scale, select_scale,
+        [this] { return get_settings().video_scale; }}});
   }
   if (!OHDPlatform::instance().is_x20()) {
     auto c_width_height_framerate = [this](std::string, std::string value) {
