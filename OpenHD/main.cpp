@@ -94,6 +94,7 @@ static const struct option long_options[] = {
     {"ground", no_argument, nullptr, 'g'},
     {"clean-start", no_argument, nullptr, 'c'},
     {"no-hotspot", no_argument, nullptr, 'o'},
+    {"external-wifi", no_argument, nullptr, 0},
     {"emulate-monitor-card", no_argument, nullptr, 'e'},
     {"record-only", no_argument, nullptr, 'r'},
     {"run-time-seconds", required_argument, nullptr, 't'},
@@ -342,6 +343,7 @@ struct OHDRunOptions {
   bool reset_from_sysutil = false;
   bool record_only = false;
   bool no_hotspot=false;
+  bool external_wifi = false;
   bool emulate_monitor_card = false;
   bool ignore_serial = false;
   int run_time_seconds = -1;  //-1= infinite, only usefully for debugging
@@ -358,6 +360,7 @@ static void print_usage() {
   ss << "--clean-start -c  [Wipe all persistent settings OpenHD has "
         "written, can fix any boot issues when switching hw around] \n";
   ss << "--no-hotspot      [disable WiFi hotspot on ground] \n";
+  ss << "--external-wifi   [leave local WiFi hotspot and client settings to the operating system] \n";
   ss << "--record-only -r  [Record video without streaming it";
   if (!kRecordModeEnabled) {
     ss << " (disabled)";
@@ -396,6 +399,8 @@ static OHDRunOptions parse_run_parameters(int argc, char *argv[]) {
           }
         } else if (option_name == "ignore-serial") {
           ret.ignore_serial = true;
+        } else if (option_name == "external-wifi") {
+          ret.external_wifi = true;
         }
         break;
       }
@@ -685,7 +690,13 @@ int main(int argc, char *argv[]) {
     std::shared_ptr<OHDInterface> ohdInterface = nullptr;
     std::unique_ptr<OpenhdControlServer> controlServer = nullptr;
     if (!options.record_only) {
-      ohdInterface = std::make_shared<OHDInterface>(profile, options.no_hotspot);
+      auto wifi_management = OHDInterface::WifiManagement::Managed;
+      if (options.external_wifi) {
+        wifi_management = OHDInterface::WifiManagement::External;
+      } else if (options.no_hotspot) {
+        wifi_management = OHDInterface::WifiManagement::NoHotspot;
+      }
+      ohdInterface = std::make_shared<OHDInterface>(profile, wifi_management);
       controlServer = std::make_unique<OpenhdControlServer>(ohdInterface);
       if (!ohdInterface->has_real_monitor_mode_cards() &&
           !ohdInterface->has_primary_link()) {

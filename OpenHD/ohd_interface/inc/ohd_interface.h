@@ -83,7 +83,10 @@ class OHDInterface {
    * @param opt_action_handler r.n used to propagate rate control from wb_link
    * to ohd_video
    */
-  explicit OHDInterface(OHDProfile profile, bool disable_wifi_hotspot = false);
+  enum class WifiManagement { Managed, NoHotspot, External };
+
+  explicit OHDInterface(OHDProfile profile,
+                        WifiManagement wifi_management = WifiManagement::Managed);
   OHDInterface(const OHDInterface&) = delete;
   OHDInterface(const OHDInterface&&) = delete;
   ~OHDInterface();
@@ -157,7 +160,7 @@ class OHDInterface {
   std::string m_current_hotspot_password;
   std::string m_active_wifi_client_card;
   bool m_wifi_client_active = false;
-  const bool m_disable_wifi_hotspot;
+  const WifiManagement m_wifi_management;
   NetworkingSettingsHolder m_nw_settings;
   std::thread m_wb_recovery_thread;
   std::mutex m_wb_recovery_mutex;

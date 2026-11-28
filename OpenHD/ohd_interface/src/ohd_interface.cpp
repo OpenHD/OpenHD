@@ -84,9 +84,8 @@ static bool local_hotspot_supported() {
   return model.find("Luckfox Pico Ultra") == 0;
 }
 
-OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
-    : m_profile(std::move(profile1)),
-      m_disable_wifi_hotspot(disable_wifi_hotspot) {
+OHDInterface::OHDInterface(OHDProfile profile1, WifiManagement wifi_management)
+    : m_profile(std::move(profile1)), m_wifi_management(wifi_management) {
   m_console = openhd::log::create_or_get("interface");
   assert(m_console);
   m_monitor_mode_cards = {};
@@ -213,7 +212,8 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
       std::make_unique<LanPlatformAnnouncer>(m_profile.is_air);
 
   // use config defaults if user still relies on legacy WIFI_LOCAL_NETWORK
-  if (config.WIFI_LOCAL_NETWORK_ENABLE) {
+  if (m_wifi_management != WifiManagement::External &&
+      config.WIFI_LOCAL_NETWORK_ENABLE) {
     auto& settings = m_nw_settings.unsafe_get_settings();
     if (settings.wifi_client_ssid.empty()) {
       settings.wifi_client_ssid = config.WIFI_LOCAL_NETWORK_SSID;
@@ -231,6 +231,9 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
     m_nw_settings.persist();
   }
 
+  if (m_wifi_management == WifiManagement::External) {
+    m_console->info("Local WiFi management is delegated to the operating system");
+  }
   apply_wifi_operating_mode();
 
   // automatically disable Wi-Fi hotspot if FC is armed
@@ -396,7 +399,7 @@ std::optional<WiFiCard> OHDInterface::get_configured_client_card() {
 }
 
 void OHDInterface::recreate_wifi_hotspot_if_needed() {
-  if (m_disable_wifi_hotspot) {
+  if (m_wifi_management != WifiManagement::Managed) {
     m_wifi_hotspot = nullptr;
     m_current_hotspot_card_name.clear();
     return;
@@ -571,6 +574,7 @@ bool OHDInterface::apply_link_control(const LinkControlRequest& request,
 }
 
 void OHDInterface::apply_wifi_operating_mode() {
+  if (m_wifi_management == WifiManagement::External) return;
   refresh_discovered_wifi_cards();
   auto settings = m_nw_settings.get_settings();
   if (!is_valid_wifi_operating_mode(settings.wifi_operating_mode)) {
@@ -646,17 +650,19 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   ret.push_back(openhd::Setting{
       "MULTI_LINK_EN",
       openhd::IntSetting{m_enterprise_multi_link ? 1 : 0, cb_multi_link}});
-  auto cb_wifi_mode = [this](std::string, int value) {
-    if (!is_valid_wifi_operating_mode(value)) return false;
-    if (value == WIFI_MODE_HOTSPOT && !local_hotspot_supported()) return false;
-    m_nw_settings.unsafe_get_settings().wifi_operating_mode = value;
-    m_nw_settings.persist();
-    apply_wifi_operating_mode();
-    return true;
-  };
-  ret.push_back(openhd::Setting{
-      "WIFI_MODE",
-      openhd::IntSetting{settings.wifi_operating_mode, cb_wifi_mode}});
+  if (m_wifi_management != WifiManagement::External) {
+    auto cb_wifi_mode = [this](std::string, int value) {
+      if (!is_valid_wifi_operating_mode(value)) return false;
+      if (value == WIFI_MODE_HOTSPOT && !local_hotspot_supported()) return false;
+      m_nw_settings.unsafe_get_settings().wifi_operating_mode = value;
+      m_nw_settings.persist();
+      apply_wifi_operating_mode();
+      return true;
+    };
+    ret.push_back(openhd::Setting{
+        "WIFI_MODE",
+        openhd::IntSetting{settings.wifi_operating_mode, cb_wifi_mode}});
+  }
   ret.push_back(openhd::create_read_only_string("WIFI_IFACES",
                                                 describe_wifi_interfaces()));
   auto get_primary_link = [this]() -> std::string {
@@ -688,7 +694,7 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   if (active_links.empty()) active_links = "NONE";
   ret.push_back(
       openhd::create_read_only_string("ACTIVE_LINKS", active_links));
-  if (local_hotspot_supported()) {
+  if (m_wifi_management != WifiManagement::External && local_hotspot_supported()) {
     auto cb_wifi_hotspot_mode = [this](std::string, int value) {
       if (!is_valid_wifi_hotspot_mode(value)) return false;
       m_nw_settings.unsafe_get_settings().wifi_hotspot_mode = value;
@@ -734,33 +740,35 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
         "WIFI_HS_PW",
         openhd::StringSetting{settings.wifi_hotspot_password, cb_hotspot_pw}});
   }
-  auto cb_client_iface = [this](std::string, std::string value) {
-    m_nw_settings.unsafe_get_settings().wifi_client_interface = value;
-    m_nw_settings.persist();
-    apply_wifi_operating_mode();
-    return true;
-  };
-  ret.push_back(openhd::Setting{
-      "WIFI_CL_IFACE",
-      openhd::StringSetting{settings.wifi_client_interface, cb_client_iface}});
-  auto cb_client_ssid = [this](std::string, std::string value) {
-    m_nw_settings.unsafe_get_settings().wifi_client_ssid = value;
-    m_nw_settings.persist();
-    apply_wifi_operating_mode();
-    return true;
-  };
-  ret.push_back(openhd::Setting{
-      "WIFI_CL_SSID",
-      openhd::StringSetting{settings.wifi_client_ssid, cb_client_ssid}});
-  auto cb_client_pw = [this](std::string, std::string value) {
-    m_nw_settings.unsafe_get_settings().wifi_client_password = value;
-    m_nw_settings.persist();
-    apply_wifi_operating_mode();
-    return true;
-  };
-  ret.push_back(openhd::Setting{
-      "WIFI_CL_PW",
-      openhd::StringSetting{settings.wifi_client_password, cb_client_pw}});
+  if (m_wifi_management != WifiManagement::External) {
+    auto cb_client_iface = [this](std::string, std::string value) {
+      m_nw_settings.unsafe_get_settings().wifi_client_interface = value;
+      m_nw_settings.persist();
+      apply_wifi_operating_mode();
+      return true;
+    };
+    ret.push_back(openhd::Setting{
+        "WIFI_CL_IFACE",
+        openhd::StringSetting{settings.wifi_client_interface, cb_client_iface}});
+    auto cb_client_ssid = [this](std::string, std::string value) {
+      m_nw_settings.unsafe_get_settings().wifi_client_ssid = value;
+      m_nw_settings.persist();
+      apply_wifi_operating_mode();
+      return true;
+    };
+    ret.push_back(openhd::Setting{
+        "WIFI_CL_SSID",
+        openhd::StringSetting{settings.wifi_client_ssid, cb_client_ssid}});
+    auto cb_client_pw = [this](std::string, std::string value) {
+      m_nw_settings.unsafe_get_settings().wifi_client_password = value;
+      m_nw_settings.persist();
+      apply_wifi_operating_mode();
+      return true;
+    };
+    ret.push_back(openhd::Setting{
+        "WIFI_CL_PW",
+        openhd::StringSetting{settings.wifi_client_password, cb_client_pw}});
+  }
   if (m_profile.is_ground()) {
     auto cb_wb_routing = [this](std::string, int value) {
       if (value != 0 && value != 1) return false;
@@ -977,8 +985,9 @@ void OHDInterface::update_wifi_hotspot_enable() {
   if (OHDFilesystemUtil::exists("/run/openhd-nexmon-scout.json")) return;
   auto& action_handler = openhd::LinkActionHandler::instance();
   const auto& settings = m_nw_settings.get_settings();
-  if (m_disable_wifi_hotspot &&
-      settings.wifi_operating_mode == WIFI_MODE_HOTSPOT) {
+  if (m_wifi_management == WifiManagement::External ||
+      (m_wifi_management == WifiManagement::NoHotspot &&
+       settings.wifi_operating_mode == WIFI_MODE_HOTSPOT)) {
     action_handler.m_wifi_hotspot_state = 0;
     action_handler.m_wifi_hotspot_frequency = 0;
     return;
