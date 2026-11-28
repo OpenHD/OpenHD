@@ -89,6 +89,16 @@ jobs:
         with:
           name: openhd-windows-ground-Unsigned
           path: out/windows-ground-package
+      - name: Read Windows product version
+        if: env.SIGNING_MODE == 'release'
+        id: product
+        shell: pwsh
+        run: |
+          $info = (Get-Item -LiteralPath 'out/windows-ground-package/openhd_ground.exe').VersionInfo
+          if ($info.ProductName -ne 'OpenHD' -or $info.ProductVersion -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'OpenHD executable is missing the expected Windows product metadata'
+          }
+          "version=$($info.ProductVersion)" >> $env:GITHUB_OUTPUT
       - name: Upload executable for origin-verified signing
         id: unsigned
         uses: actions/upload-artifact@v4
@@ -104,7 +114,9 @@ jobs:
           organization-id: 630b3214-208a-4670-bfa3-1955f878b88c
           project-slug: OpenHD
           signing-policy-slug: ${{ env.SIGNING_MODE == 'release' && 'release-signing' || 'test-signing' }}
-          artifact-configuration-slug: windows-ground-test
+          artifact-configuration-slug: ${{ env.SIGNING_MODE == 'release' && 'windows-ground-release' || 'windows-ground-test' }}
+          parameters: |
+            ${{ env.SIGNING_MODE == 'release' && format('version: {0}', toJSON(steps.product.outputs.version)) || '' }}
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 1800

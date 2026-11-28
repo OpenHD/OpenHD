@@ -9,8 +9,12 @@ The existing OpenHD SignPath organization/project settings are used:
 
 - Organization: `630b3214-208a-4670-bfa3-1955f878b88c`
 - Project: `OpenHD`, with GitHub origin `OpenHD/OpenHD`
-- Artifact configuration slug: `wifi-test`; install the XML from
-  [wifi-test.xml](../.github/signpath/wifi-test.xml) in that SignPath project.
+- Test artifact configuration slugs are `wifi-test` and `windows-ground-test`.
+- Import [wifi-test-release.xml](../.github/signpath/wifi-test-release.xml)
+  as `wifi-test-release` and
+  [windows-ground-release.xml](../.github/signpath/windows-ground-release.xml)
+  as `windows-ground-release` before enabling production CI. Both release rules
+  require the OpenHD product name and the build's Windows product version.
 - GitHub Actions secret: `SIGNPATH_API_TOKEN`, with access to this project.
 - For the optional `test-signing` policy, GitHub Actions variable:
   `SIGNPATH_TEST_CERTIFICATE_BASE64`, containing the Base64 DER public test
