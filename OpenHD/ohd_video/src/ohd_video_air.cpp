@@ -825,17 +825,22 @@ bool OHDVideoAir::x_set_camera_type(bool primary, int cam_type) {
 
   bool reboot_required = false;
   const auto& old = m_generic_settings->get_settings();
-  const bool ochin =
-      OHDPlatform::instance().platform_type == X_PLATFORM_TYPE_RADXA_CM3_OCHIN;
+  const auto& platform = OHDPlatform::instance();
+  const bool ochin = platform.platform_type == X_PLATFORM_TYPE_RADXA_CM3_OCHIN;
+  // SysUtils must also remove the previous Zero 3W overlay when leaving CSI.
+  const bool zero3w_csi_change =
+      platform.is_zero3w() && primary &&
+      (XCamera{old.primary_camera_type, 0, 0}.requires_rockchip3_mpp_pipeline() ||
+       XCamera{cam_type, 0, 0}.requires_rockchip3_mpp_pipeline());
   const bool requires_boot_config =
-      ochin || (primary &&
-      ((OHDPlatform::instance().is_rpi() && is_rpi_csi_camera(cam_type)) ||
-       (OHDPlatform::instance().is_rock() && is_rock_csi_camera(cam_type))));
+      ochin || zero3w_csi_change ||
+      (primary && ((platform.is_rpi() && is_rpi_csi_camera(cam_type)) ||
+                   (platform.is_rock() && is_rock_csi_camera(cam_type))));
   if (requires_boot_config) {
     openhd::log::get_default()->warn(
         "Requesting sysutils camera setup for cam type {}({})", cam_type,
         x_cam_type_to_string(cam_type));
-    const auto setup_timeout = ochin || OHDPlatform::instance().is_zero3w()
+    const auto setup_timeout = ochin || platform.is_zero3w()
                                    ? std::chrono::seconds(15)
                                    : std::chrono::seconds(2);
     const int first = primary ? cam_type : old.primary_camera_type;
