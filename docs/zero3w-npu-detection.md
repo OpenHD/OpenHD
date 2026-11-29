@@ -15,7 +15,7 @@ independently. Detection supports the primary camera on the Zero 3W at
 
 ## Enable in QOpenHD
 
-Open the **Camera** sidebar and set **Object detection** to **On**. The setting
+Open the **Video** sidebar and turn on **Object detection** below **Resolution/framerate**. The setting
 appears when the connected Zero 3W Air unit has a supported primary camera and
 its NPU runtime is available. The setting is saved to that camera profile and
 defaults to Off. Turning it on or off applies during streaming.
