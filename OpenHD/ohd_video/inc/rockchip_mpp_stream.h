@@ -21,6 +21,7 @@ class RockchipMppStream final : public CameraStream {
   void request_keyframe();
   void set_qp_limits(int minimum, int maximum);
   void set_orientation(int rotation_degree, int flip);
+  void set_detection_enabled(bool enabled);
   int recording_setting() const;
   void handle_change_bitrate_request(
       openhd::LinkActionHandler::LinkBitrateInformation lb) override;

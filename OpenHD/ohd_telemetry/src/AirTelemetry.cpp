@@ -30,6 +30,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "openhd_detection_wire.hpp"
+#include "openhd_platform.h"
 
 #include "mav_helper.h"
 #include "mavsdk_temporary/XMavlinkParamProvider.h"
@@ -42,6 +48,60 @@
 #include "openhd_util_time.h"
 
 namespace {
+
+// Receive at most one current result per telemetry tick, after normal traffic.
+class DetectionReceiver {
+ public:
+  explicit DetectionReceiver(bool enabled) {
+    if (!enabled) return;
+    using namespace openhd::detection;
+    fd_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd_ < 0) return;
+    const auto addr = address(kResultSocket);
+    unlink(kResultSocket);
+    if (bind(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 &&
+        chmod(kResultSocket, 0600) == 0) {
+      return;
+    }
+    close(fd_);
+    fd_ = -1;
+    openhd::log::get_default()->warn("Cannot open NPU detection result socket");
+  }
+
+  ~DetectionReceiver() {
+    if (fd_ >= 0) {
+      close(fd_);
+      unlink(openhd::detection::kResultSocket);
+    }
+  }
+
+  std::optional<MavlinkMessage> poll() const {
+    using namespace openhd::detection;
+    if (fd_ < 0) return {};
+    std::array<uint8_t, kMaxResult> bytes{};
+    Result latest;
+    const auto now = monotonic_ms();
+    for (int i = 0; i < 8; ++i) {
+      const auto size = recv(fd_, bytes.data(), bytes.size(), MSG_TRUNC);
+      if (size < 0) break;
+      if (static_cast<size_t>(size) <= bytes.size()) {
+        decode_local_result(bytes.data(), size, now, latest);
+      }
+    }
+    if (!latest.size) return {};
+    mavlink_data96_t payload{};
+    payload.type = kMavlinkDataType;
+    payload.len = latest.size;
+    std::copy_n(latest.payload.data(), latest.size, payload.data);
+    MavlinkMessage message{};
+    mavlink_msg_data96_encode(OHD_SYS_ID_AIR, MAV_COMP_ID_ONBOARD_COMPUTER,
+                              &message.m, &payload);
+    return message;
+  }
+
+ private:
+  int fd_ = -1;
+};
 
 constexpr float kHalfPi = 1.57079632679489661923F;
 constexpr float kRadiansToDegrees = 57.295779513082320876F;
@@ -468,6 +528,8 @@ void AirTelemetry::loop_infinite(bool& terminate,
                                  const bool enableExtendedLogging) {
   const auto log_intervall = std::chrono::seconds(5);
   const auto loop_intervall = std::chrono::milliseconds(100);
+  const DetectionReceiver detection(OHDPlatform::instance().is_zero3w() &&
+                                    openhd::detection::available());
   auto last_log = std::chrono::steady_clock::now();
   while (!terminate) {
     const auto loopBegin = std::chrono::steady_clock::now();
@@ -503,6 +565,10 @@ void AirTelemetry::loop_infinite(bool& terminate,
         auto messages = component->generate_mavlink_messages();
         send_messages_ground_unit(messages);
       }
+    }
+    if (auto result = detection.poll()) {
+      std::vector<MavlinkMessage> messages{*result};
+      send_messages_ground_unit(messages);
     }
     const auto loopDelta = std::chrono::steady_clock::now() - loopBegin;
     if (loopDelta > loop_intervall) {

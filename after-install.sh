@@ -26,6 +26,9 @@
 systemctl daemon-reload
 systemctl enable --now openhd-fleet-setup.service
 systemctl enable openhd.service
+if [[ -f /etc/systemd/system/openhd-npu-detection.socket ]]; then
+    systemctl enable --now openhd-npu-detection.socket || true
+fi
 
 # SysUtils owns Artosyn hardware detection and starts this service only after an
 # Artosyn device is present.  Do not make the optional daemon part of every

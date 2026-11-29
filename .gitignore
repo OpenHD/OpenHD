@@ -460,6 +460,8 @@ plugins/siyi/
 /OpenHD/build_test
 *.py
 !scripts/openhd-zerocd-recovery.py
+!scripts/openhd-npu-detection.py
+!scripts/convert-openhd-yolov5n.py
 !scripts/tests/test_zerocd_recovery.py
 !scripts/diagnostics/arducam_isp_decode_bootdata.py
 !scripts/diagnostics/x21_usb/*.py

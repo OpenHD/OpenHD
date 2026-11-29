@@ -185,6 +185,7 @@ struct CameraSettings {
   // camera rotation, only supported on rpicamsrc at the moment
   // 0 nothing, 90° to the right, 180° to the right, 270° to the right
   int camera_rotation_degree = 0;
+  bool npu_detection = false;
   // horizontal / vertical flip, r.n only supported on rpicamsrc, libcamera,
   // (x20 ?)
   int openhd_flip = OPENHD_FLIP_NONE;

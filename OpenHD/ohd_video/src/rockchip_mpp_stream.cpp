@@ -46,6 +46,7 @@
 #include "openhd_rtp.h"
 #include "openhd_spdlog.h"
 #include "rockchip_stream_utils.h"
+#include "rockchip_detection_tap.h"
 #include "arducam_modes.hpp"
 #include "rockchip_isp_controls.hpp"
 #include "zero3w_isp_controls.hpp"
@@ -235,6 +236,7 @@ class RockchipMppStream::Impl {
     qp_min = settings.qp_min;
     qp_max = settings.qp_max;
     orientation = (settings.camera_rotation_degree / 90 << 2) | settings.openhd_flip;
+    detection_enabled = settings.npu_detection;
     update_recording_snapshot();
     update_debug_snapshot();
     rtp = std::make_shared<openhd::RTPHelper>(
@@ -1354,6 +1356,17 @@ class RockchipMppStream::Impl {
         const auto* source = static_cast<const uint8_t*>(mapped.data) + offset;
         const openhd::mpp::Nv12Layout layout{
             capture_stride, capture_uv_offset};
+        if (detection_supported && detection_enabled.load()) {
+          const int applied = applied_orientation.load();
+          // Quarter turns need the encoder's width and height swapped.
+          if ((applied & 4) == 0 && applied == orientation.load()) {
+            if (!detection_tap) detection_tap.emplace(width, height);
+            detection_tap->sample(source, bytes - offset, layout, captured,
+                                  static_cast<uint8_t>(applied));
+          }
+        } else if (detection_tap) {
+          detection_tap.reset();
+        }
         // Recording receives capture before any TX rate-control, encode or
         // output callback work. Each encoder has a separate input queue.
         enqueue_recording(source, bytes - offset, layout, captured);
@@ -1406,6 +1419,9 @@ class RockchipMppStream::Impl {
       running = false;
       return;
     }
+    detection_supported = OHDPlatform::instance().is_zero3w() &&
+                          owner.m_camera_holder->get_camera().index == 0 &&
+                          openhd::detection::available();
     init_record_worker();
     start_ground_ae();
     const auto imported_count =
@@ -1580,7 +1596,7 @@ class RockchipMppStream::Impl {
                   (requested_orientation >> 2) * 90, requested_orientation & 3);
       } else {
         log->warn("MPP rejected a live orientation update");
-        orientation = applied_orientation;
+        orientation = applied_orientation.load();
       }
     }
     if (rate_dirty.exchange(false)) {
@@ -2129,8 +2145,12 @@ class RockchipMppStream::Impl {
   std::atomic<int> ground_luma{-1};
   Clock::time_point next_ground_sample{};
   std::atomic_bool rate_dirty{false};
+  std::optional<openhd::detection::RockchipDetectionTap> detection_tap;
+  bool detection_supported = false;
+  std::atomic<bool> detection_enabled{false};
   std::atomic<int> orientation{0};
-  int applied_orientation = -1, recorded_orientation = -1;
+  std::atomic<int> applied_orientation{-1};
+  int recorded_orientation = -1;
   std::atomic<int> bitrate_kbits{8000};
   std::atomic<int> requested_bitrate_kbits{8000};
   std::atomic<int> qp_min{5};
@@ -2284,6 +2304,10 @@ void RockchipMppStream::request_keyframe() {
 
 void RockchipMppStream::set_orientation(int rotation_degree, int flip) {
   m_impl->orientation = (rotation_degree / 90 << 2) | flip;
+}
+
+void RockchipMppStream::set_detection_enabled(bool enabled) {
+  m_impl->detection_enabled = enabled;
 }
 
 void RockchipMppStream::set_qp_limits(int minimum, int maximum) {

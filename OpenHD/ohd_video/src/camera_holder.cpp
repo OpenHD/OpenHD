@@ -27,6 +27,7 @@
 #include "include_json.hpp"
 #include "openhd_spdlog_include.h"
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
+#include "openhd_detection_wire.hpp"
 #include "rockchip_isp_controls.hpp"
 #include "zero3w_isp_controls.hpp"
 #endif
@@ -52,7 +53,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     rpi_libcamera_sensor_mode, rpi_libcamera_impl, rockchip_impl, rk_readout_mode, arducam_hdr, arducam_isp,
     h26x_bitrate_kbits, h26x_keyframe_interval, h26x_intra_refresh_type,
     h26x_num_slices, nxp_enable_aud, air_recording, camera_rotation_degree,
-    openhd_flip,
+    npu_detection, openhd_flip,
     openhd_iso, veye_gx_isp, rockchip_isp, veye_framerate, veye_wbmode, veye_cameramode, veye_mshutter, veye_denoise, veye_wdrbtargetbr, openhd_brightness, openhd_sharpness, openhd_saturation, openhd_contrast,
     // rpi libcamera specific IQ params begin
     rpi_libcamera_ev_value, rpi_libcamera_denoise_index,
@@ -316,6 +317,21 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
         openhd::IntSetting{get_settings().enable_ultra_secure_encryption,
                            cb_encryption}});
   }
+#ifdef OPENHD_ROCKCHIP_MPP_PRESENT
+  if (m_camera.index == 0 &&
+      m_camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) &&
+      openhd::detection::available()) {
+    ret.push_back(openhd::Setting{
+        "NPU_DETECT", openhd::IntSetting{get_settings().npu_detection,
+          [this](std::string, int value) {
+            if (!openhd::validate_yes_or_no(value)) return false;
+            unsafe_get_settings().npu_detection = static_cast<bool>(value);
+            persist(false);
+            if (m_video_detection_callback) m_video_detection_callback(value != 0);
+            return true;
+          }}});
+  }
+#endif
   const bool supports_rotation_vflip_hflip =
       (m_camera.requires_rpi_libcamera_pipeline() &&
        !OHDPlatform::instance().is_rpi5()) ||

@@ -307,6 +307,12 @@ create_package_directory() {
 
   install -m 0755 scripts/openhd-fleet-setup "${PKGDIR}usr/local/bin/openhd-fleet-setup"
   install -m 0644 systemd/openhd-fleet-setup.service "${PKGDIR}etc/systemd/system/openhd-fleet-setup.service"
+  if [[ "${PACKAGE_ARCH}" == "arm64" || "${PACKAGE_ARCH}" == "aarch64" ]]; then
+    install -d "${PKGDIR}usr/local/share/openhd/npu"
+    install -m 0644 scripts/openhd-npu-detection.py OpenHD/ohd_video/assets/yolov5n.rknn \
+      "${PKGDIR}usr/local/share/openhd/npu/"
+    install -m 0644 systemd/openhd-npu-detection.{socket,service} "${PKGDIR}etc/systemd/system/"
+  fi
   install -d "${PKGDIR}usr/share/openhd/settings"
   install -m 0644 OpenHD/settings/generated/catalog.json \
     OpenHD/settings/generated/platforms.json \

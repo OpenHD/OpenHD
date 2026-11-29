@@ -43,6 +43,7 @@ struct Control {
   int flip = -1;
   bool automatic_allocation = false;
   unsigned autofocus_revision = 0;
+  bool npu_detection = false;
 };
 
 inline bool send_packet(int fd, Header header, const void* data = nullptr,

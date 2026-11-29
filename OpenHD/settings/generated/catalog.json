@@ -3124,6 +3124,28 @@
       "type": "int32"
     },
     {
+      "id": "NPU_DETECT",
+      "type": "int32",
+      "label": "Object detection",
+      "description": "Show object boxes from the Zero 3W NPU on the primary camera. Applies live at 0° or 180° camera rotation.",
+      "group": "Camera",
+      "minimum": 0,
+      "maximum": 1,
+      "choices": [
+        {
+          "value": 0,
+          "label": "Off"
+        },
+        {
+          "value": 1,
+          "label": "On"
+        }
+      ],
+      "readOnly": false,
+      "requiresReboot": false,
+      "hidden": false
+    },
+    {
       "choices": [
         {
           "label": "DISABLE",

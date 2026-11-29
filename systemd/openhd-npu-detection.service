@@ -1,0 +1,9 @@
+[Unit]
+Description=OpenHD Zero 3W NPU object detection
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/share/openhd/npu/openhd-npu-detection.py /usr/local/share/openhd/npu/yolov5n.rknn
+Nice=10
+Restart=on-failure
+RestartSec=5

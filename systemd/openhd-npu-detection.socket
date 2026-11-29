@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenHD Zero 3W NPU frame input
+ConditionPathExists=/sys/class/devfreq/fde40000.npu
+ConditionPathExists=/usr/local/share/openhd/npu/yolov5n.rknn
+ConditionPathExists=/usr/lib/python3/dist-packages/rknnlite/api/__init__.py
+Before=openhd.service
+
+[Socket]
+ListenDatagram=/run/openhd-npu/frames.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
