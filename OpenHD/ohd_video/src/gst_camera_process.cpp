@@ -1,4 +1,5 @@
 #include "gst_camera_process.h"
+#include "openhd_detection_wire.hpp"
 
 #include <poll.h>
 #include <sys/prctl.h>
@@ -91,7 +92,9 @@ void CameraProcess::refresh_settings(bool restart) {
   m_streaming_enabled = m_camera_holder->get_settings().enable_streaming;
   m_rotation_degree = m_camera_holder->get_settings().camera_rotation_degree;
   const auto& settings = m_camera_holder->get_settings();
-  m_detection_model = settings.npu_detection ? settings.npu_detection_model : -1;
+  m_detection_model = openhd::detection::active_configuration(
+      settings.npu_detection, settings.npu_detection_model,
+      settings.npu_detection_detector, settings.npu_detection_filter);
   m_flip = m_camera_holder->get_settings().openhd_flip;
   m_settings_restart = m_settings_restart || restart;
   ++m_revision;

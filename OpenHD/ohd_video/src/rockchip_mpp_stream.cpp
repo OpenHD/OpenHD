@@ -236,8 +236,9 @@ class RockchipMppStream::Impl {
     qp_min = settings.qp_min;
     qp_max = settings.qp_max;
     orientation = (settings.camera_rotation_degree / 90 << 2) | settings.openhd_flip;
-    detection_model = openhd::detection::active_model(
-        settings.npu_detection, settings.npu_detection_model);
+    detection_model = openhd::detection::active_configuration(
+        settings.npu_detection, settings.npu_detection_model,
+        settings.npu_detection_detector, settings.npu_detection_filter);
     update_recording_snapshot();
     update_debug_snapshot();
     rtp = std::make_shared<openhd::RTPHelper>(
@@ -1362,10 +1363,11 @@ class RockchipMppStream::Impl {
           const int applied = applied_orientation.load();
           // Quarter turns need the encoder's width and height swapped.
           if ((applied & 4) == 0 && applied == orientation.load()) {
-            if (!detection_tap || detection_tap->model() != model)
-              detection_tap.emplace(width, height, model);
+            const int profile = model & 3;
+            if (!detection_tap || detection_tap->model() != profile)
+              detection_tap.emplace(width, height, profile);
             detection_tap->sample(source, bytes - offset, layout, captured,
-                                  static_cast<uint8_t>(applied));
+                                  static_cast<uint8_t>(applied), model >> 2);
           }
         } else if (detection_tap) {
           detection_tap.reset();
@@ -2310,7 +2312,7 @@ void RockchipMppStream::set_orientation(int rotation_degree, int flip) {
 }
 
 void RockchipMppStream::set_detection_model(int model) {
-  m_impl->detection_model = openhd::detection::active_model(model >= 0, model);
+  m_impl->detection_model = model;
 }
 
 void RockchipMppStream::set_qp_limits(int minimum, int maximum) {

@@ -46,7 +46,7 @@ class RockchipDetectionTap {
 
   void sample(const uint8_t* source, size_t bytes, mpp::Nv12Layout layout,
               std::chrono::steady_clock::time_point captured,
-              uint8_t orientation) {
+              uint8_t orientation, uint8_t filter = 0) {
     if (socket_ < 0 || captured < next_sample_ ||
         !layout.fits(bytes, width_, height_)) return;
     next_sample_ = captured + std::chrono::milliseconds(200);
@@ -57,7 +57,7 @@ class RockchipDetectionTap {
       connected_ = true;
     }
     write_le(packet_.data() + 4, monotonic_ms(captured), 8);
-    packet_[20] = orientation | (model_ << 4);
+    packet_[20] = orientation | (model_ << 4) | (filter << 6);
     auto* output = packet_.data() + kFrameHeader;
     for (size_t y = 0; y < sample_height_; ++y) {
       const auto* row =
@@ -78,8 +78,9 @@ class RockchipDetectionTap {
  private:
   static size_t sample_dimension(size_t dimension, size_t width, size_t height,
                                  int model) {
-    size_t scaled = dimension * (model == 1 ? 640 : 320) / std::max(width, height);
-    if (model == 1) {
+    constexpr size_t long_edges[] = {320, 640, 416};
+    size_t scaled = dimension * long_edges[model] / std::max(width, height);
+    if (model != 0) {
       // Bound wide-model datagrams to 640 × 360 NV12 or smaller.
       scaled = std::min(scaled, dimension * 360 / std::min(width, height));
     }

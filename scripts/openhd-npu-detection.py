@@ -21,7 +21,9 @@ MAGIC = b"OHD1"
 MODELS = {
     0: (320, "yolov5n.rknn"),
     1: (640, "yolov5n-640.rknn"),
+    2: (416, "nanodet-plus-416.rknn"),
 }
+FILTERS = (slice(None), slice(0, 1), slice(2, 3), slice(24, None))
 MIN_SCORE = 0.35
 MAX_BOXES = 8
 MAX_FRAME_BYTES = FRAME_HEADER.size + 640 * 360 * 3 // 2
@@ -39,7 +41,8 @@ def unpack_frame(packet):
         FRAME_HEADER.unpack_from(packet)
     )
     orientation = flags & 15
-    model = flags >> 4
+    model = (flags >> 4) & 3
+    class_filter = flags >> 6
     if model not in MODELS:
         return None
     limit = MODELS[model][0]
@@ -47,7 +50,7 @@ def unpack_frame(packet):
     if (
         magic != MAGIC or not width or not height or orientation not in (0, 1, 2, 3, 8, 9, 10, 11)
         or not 2 <= sample_width <= limit or not 2 <= sample_height <= limit
-        or (model == 1 and min(sample_width, sample_height) > 360)
+        or (model != 0 and min(sample_width, sample_height) > 360)
         or sample_width % 2 or sample_height % 2
         or len(packet) != FRAME_HEADER.size + pixels * 3 // 2
     ):
@@ -56,7 +59,8 @@ def unpack_frame(packet):
     if not 0 <= age_ms <= 200:
         return None
     nv12 = np.frombuffer(packet, np.uint8, offset=FRAME_HEADER.size)
-    return captured_ms, width, height, sample_width, sample_height, orientation, model, nv12
+    return (captured_ms, width, height, sample_width, sample_height, orientation,
+            model, class_filter, nv12)
 
 
 def prepare_input(nv12, width, height, sample_width, sample_height, orientation=0,
@@ -93,7 +97,7 @@ def prepare_input(nv12, width, height, sample_width, sample_height, orientation=
     return image, np.array((left, top) * 2), np.array((content_width, content_height) * 2)
 
 
-def decode(outputs, offset, extent, model_size=320):
+def decode(outputs, offset, extent, model_size=320, class_filter=0):
     candidates = []
     # Rockchip's optimized YOLOv5n exposes three post-sigmoid detection heads.
     if outputs is None or len(outputs) != 3:
@@ -105,7 +109,8 @@ def decode(outputs, offset, extent, model_size=320):
         head = output.reshape(3, 85, grid, grid).transpose(0, 2, 3, 1)
         anchor, row, col = np.where(head[..., 4] >= MIN_SCORE)
         predictions = head[anchor, row, col]
-        classes = predictions[:, 5:].argmax(axis=1)
+        selected = FILTERS[class_filter]
+        classes = predictions[:, 5:][:, selected].argmax(axis=1) + (selected.start or 0)
         scores = predictions[:, 4] * predictions[np.arange(classes.size), 5 + classes]
         keep = scores >= MIN_SCORE
         centers = (predictions[keep, :2] * 2 - 0.5
@@ -115,6 +120,32 @@ def decode(outputs, offset, extent, model_size=320):
         boxes = np.clip((boxes - offset) / extent, 0.0, 1.0)
         candidates.extend(zip(scores[keep], classes[keep], boxes))
 
+    return suppress_duplicates(candidates)
+
+
+def decode_nanodet(outputs, offset, extent, class_filter=0):
+    if outputs is None or len(outputs) != 6:
+        raise RuntimeError("Expected six NanoDet-Plus RKNN outputs")
+    selected = FILTERS[class_filter]
+    candidates = []
+    for scores, regression, stride in zip(outputs[:3], outputs[3:], (8, 16, 32)):
+        grid = 416 // stride
+        if scores.shape != (1, grid * grid, 80) or regression.shape != (1, grid * grid, 32):
+            raise RuntimeError(f"Unexpected NanoDet-Plus output {scores.shape}/{regression.shape}")
+        classes = scores[0, :, selected].argmax(axis=1) + (selected.start or 0)
+        confidence = scores[0, np.arange(grid * grid), classes]
+        keep = np.flatnonzero(confidence >= MIN_SCORE)
+        distances = regression[0, keep].reshape(-1, 4, 8)
+        weights = np.exp(distances - distances.max(axis=2, keepdims=True))
+        distances = (weights @ np.arange(8)) * stride / weights.sum(axis=2)
+        centers = np.column_stack((keep % grid, keep // grid)) * stride + (stride - 1) / 2
+        boxes = np.column_stack((centers - distances[:, :2], centers + distances[:, 2:]))
+        boxes = np.clip((boxes - offset) / extent, 0.0, 1.0)
+        candidates.extend(zip(confidence[keep], classes[keep], boxes))
+    return suppress_duplicates(candidates)
+
+
+def suppress_duplicates(candidates):
     detections = []
     for score, class_id, box in sorted(candidates, key=lambda item: -item[0])[:300]:
         if box[2] <= box[0] or box[3] <= box[1]:
@@ -177,7 +208,8 @@ def run(model_path):
                 frame = receive_latest(source)
                 if frame is None:
                     continue
-                captured_ms, width, height, sample_width, sample_height, orientation, model, nv12 = frame
+                (captured_ms, width, height, sample_width, sample_height,
+                 orientation, model, class_filter, nv12) = frame
                 model_size, filename = MODELS[model]
                 if model != active_model:
                     if runtime is not None:
@@ -190,16 +222,21 @@ def run(model_path):
                     inference_ms.clear()
                     ages_ms.clear()
                     last_log = time.monotonic()
-                    logging.info("Using YOLOv5n INT8 at %d × %d", model_size, model_size)
+                    logging.info("Using %s (%d × %d)", filename, model_size, model_size)
                     if time.monotonic_ns() // 1_000_000 - captured_ms > 200:
                         continue
                 image, offset, extent = prepare_input(
                     nv12, width, height, sample_width, sample_height, orientation, model_size
                 )
+                if model == 2:
+                    image = np.ascontiguousarray(image[..., ::-1])
                 start = time.monotonic()
                 outputs = runtime.inference(inputs=[image], data_format=["nhwc"])
                 inference_ms.append((time.monotonic() - start) * 1000)
-                detections = decode(outputs, offset, extent, model_size)
+                if model == 2:
+                    detections = decode_nanodet(outputs, offset, extent, class_filter)
+                else:
+                    detections = decode(outputs, offset, extent, model_size, class_filter)
                 age = time.monotonic_ns() // 1_000_000 - captured_ms
                 ages_ms.append(age)
                 if age <= 350:

@@ -19,9 +19,11 @@ Open the **Video** sidebar and turn on **Object detection** below **Resolution/f
 appears when the connected Zero 3W Air unit has a supported primary camera and
 its NPU runtime is available. The setting is saved to that camera profile and
 defaults to Off. Turning it on or off applies during streaming.
-**Detection model** selects **YOLOv5n 320 (Fast)** or **YOLOv5n 640 (Detail)**.
-The selection is saved per camera and applies during streaming. The 640 model
-uses a larger sample and takes longer to produce each overlay update.
+**Detector** selects **YOLOv5n** or **NanoDet+**. **YOLO input size** offers
+**320 Fast** or **640 Detail** when YOLO is selected. **Detect** offers
+**All**, **People**, **Cars**, and **Items**. Items covers everyday COCO classes
+such as backpacks, bottles, chairs and laptops. Cars selects the car class.
+The selections are saved per camera and apply during streaming.
 
 The Zero 3W image enables the Radxa NPU device tree overlay and provides RKNN
 Lite2 and NumPy. The ARM64 OpenHD package provides the model and a systemd
@@ -31,7 +33,7 @@ through its normal telemetry channel.
 
 ## Model
 
-Both packaged INT8 models were converted from Rockchip's
+Both YOLO INT8 models were converted from Rockchip's
 [optimized YOLOv5n export](https://github.com/airockchip/rknn_model_zoo/blob/837db8e992815ff8647eadb709f07067f4bc3a71/examples/yolov5/README.md).
 The [original ONNX file](https://ftrg.zbox.filez.com/v2/delivery/data/95f00b0fc900458ba134f8b180b3f7a1/examples/yolov5/yolov5n.onnx)
 uses COCO classes. Its upstream [YOLOv5 source](https://github.com/airockchip/yolov5)
@@ -49,6 +51,15 @@ To reproduce the model, run this command on an x86 Linux host with RKNN Toolkit2
 
 For the 640 model, use the Model Zoo YOLOv5 converter with target `rk3566`
 and dtype `i8`, and name the output `yolov5n-640.rknn`.
+
+The alternate detector is the [OpenCV Zoo NanoDet-Plus 416 export](https://huggingface.co/opencv/object_detection_nanodet).
+It uses the same COCO class indices as the YOLO models and ships with its Apache
+2.0 license. The packaged model SHA-256 is
+`adce436810917df5d380583b9cbf3995159f14660f057c7982eba4a4b036e113`.
+Build its RK3566 INT8
+variant with RKNN Toolkit2 1.6 and the same calibration images.
+
+    python scripts/convert-openhd-nanodet.py object_detection_nanodet_2022nov.onnx rknn_model_zoo/datasets/COCO/coco_subset_20.txt nanodet-plus-416.rknn
 
 ## Measurements
 

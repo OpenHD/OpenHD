@@ -3146,9 +3146,61 @@
       "hidden": false
     },
     {
+      "id": "NPU_DETECTOR",
+      "type": "int32",
+      "label": "Detector",
+      "description": "Select the object detection network running on the Zero 3W NPU.",
+      "group": "Camera",
+      "minimum": 0,
+      "maximum": 1,
+      "choices": [
+        {
+          "value": 0,
+          "label": "YOLOv5n"
+        },
+        {
+          "value": 1,
+          "label": "NanoDet+"
+        }
+      ],
+      "readOnly": false,
+      "requiresReboot": false,
+      "hidden": false
+    },
+    {
+      "id": "NPU_FILTER",
+      "type": "int32",
+      "label": "Detect",
+      "description": "Limit the reported classes to people, cars, or everyday COCO items.",
+      "group": "Camera",
+      "minimum": 0,
+      "maximum": 3,
+      "choices": [
+        {
+          "value": 0,
+          "label": "All"
+        },
+        {
+          "value": 1,
+          "label": "People"
+        },
+        {
+          "value": 2,
+          "label": "Cars"
+        },
+        {
+          "value": 3,
+          "label": "Items"
+        }
+      ],
+      "readOnly": false,
+      "requiresReboot": false,
+      "hidden": false
+    },
+    {
       "id": "NPU_MODEL",
       "type": "int32",
-      "label": "Detection model",
+      "label": "YOLO input size",
       "description": "Choose the Zero 3W YOLOv5n INT8 input size. 320 is faster. 640 processes more image detail.",
       "group": "Camera",
       "minimum": 0,

@@ -32,9 +32,15 @@ inline bool large_model_available() {
   return access("/usr/local/share/openhd/npu/yolov5n-640.rknn", R_OK) == 0;
 }
 
-inline int active_model(bool enabled, int model) {
+inline bool nanodet_available() {
+  return access("/usr/local/share/openhd/npu/nanodet-plus-416.rknn", R_OK) == 0;
+}
+
+inline int active_configuration(bool enabled, int model, int detector, int filter) {
   if (!enabled) return -1;
-  return model == 1 && large_model_available() ? 1 : 0;
+  const int profile = detector == 1 && nanodet_available() ? 2 :
+                      model == 1 && large_model_available() ? 1 : 0;
+  return profile | ((filter >= 0 && filter <= 3 ? filter : 0) << 2);
 }
 
 inline sockaddr_un address(const char* path) {
