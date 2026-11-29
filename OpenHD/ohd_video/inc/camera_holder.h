@@ -197,7 +197,7 @@ class CameraHolder :
   void register_video_orientation_listener(VIDEO_ORIENTATION_CALLBACK cb) {
     m_video_orientation_callback = std::move(cb);
   }
-  void register_video_detection_listener(std::function<void(bool)> cb) {
+  void register_video_detection_listener(std::function<void(int)> cb) {
     m_video_detection_callback = std::move(cb);
   }
   // Settings hacky begin
@@ -896,7 +896,7 @@ class CameraHolder :
   VIDEO_DEBUG_CHANGED_CALLBACK m_video_debug_changed_callback = nullptr;
   VIDEO_FORCE_KEYFRAME_CALLBACK m_video_force_keyframe_callback = nullptr;
   VIDEO_ORIENTATION_CALLBACK m_video_orientation_callback = nullptr;
-  std::function<void(bool)> m_video_detection_callback;
+  std::function<void(int)> m_video_detection_callback;
 
  private:
   [[nodiscard]] std::string get_unique_filename() const override {

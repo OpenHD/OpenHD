@@ -71,9 +71,9 @@ CameraProcess::CameraProcess(std::shared_ptr<CameraHolder> camera,
       m_flip = flip;
       m_snapshot = m_camera_holder->settings_snapshot();
     });
-    m_camera_holder->register_video_detection_listener([this](bool enabled) {
+    m_camera_holder->register_video_detection_listener([this](int model) {
       std::lock_guard<std::mutex> lock(m_control_mutex);
-      m_detection_enabled = enabled;
+      m_detection_model = model;
       m_snapshot = m_camera_holder->settings_snapshot();
     });
     m_camera_holder->register_video_recording_listener(
@@ -90,7 +90,8 @@ void CameraProcess::refresh_settings(bool restart) {
   m_snapshot = m_camera_holder->settings_snapshot();
   m_streaming_enabled = m_camera_holder->get_settings().enable_streaming;
   m_rotation_degree = m_camera_holder->get_settings().camera_rotation_degree;
-  m_detection_enabled = m_camera_holder->get_settings().npu_detection;
+  const auto& settings = m_camera_holder->get_settings();
+  m_detection_model = settings.npu_detection ? settings.npu_detection_model : -1;
   m_flip = m_camera_holder->get_settings().openhd_flip;
   m_settings_restart = m_settings_restart || restart;
   ++m_revision;
@@ -245,7 +246,7 @@ void CameraProcess::run() {
                    m_armed,   m_capacity_limit, m_keyframe_revision.load(),
                    m_rotation_degree, m_flip, m_automatic_allocation,
                    actions.camera_autofocus_revision[camera.index].load(),
-                   m_detection_enabled};
+                   m_detection_model};
       }
       send_packet(child.fd, {Type::Control}, &control, sizeof(control));
       pollfd event{child.fd, POLLIN, 0};
@@ -493,9 +494,9 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
                 ->set_qp_limits(control.qp_min, control.qp_max);
           if (use_mpp && control.keyframe_revision != applied.keyframe_revision)
             static_cast<RockchipMppStream*>(stream.get())->request_keyframe();
-          if (use_mpp)
+          if (use_mpp && control.npu_detection_model != applied.npu_detection_model)
             static_cast<RockchipMppStream*>(stream.get())
-                ->set_detection_enabled(control.npu_detection);
+                ->set_detection_model(control.npu_detection_model);
 #endif
         }
         applied = control;

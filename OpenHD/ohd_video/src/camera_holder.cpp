@@ -53,7 +53,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     rpi_libcamera_sensor_mode, rpi_libcamera_impl, rockchip_impl, rk_readout_mode, arducam_hdr, arducam_isp,
     h26x_bitrate_kbits, h26x_keyframe_interval, h26x_intra_refresh_type,
     h26x_num_slices, nxp_enable_aud, air_recording, camera_rotation_degree,
-    npu_detection, openhd_flip,
+    npu_detection, npu_detection_model, openhd_flip,
     openhd_iso, veye_gx_isp, rockchip_isp, veye_framerate, veye_wbmode, veye_cameramode, veye_mshutter, veye_denoise, veye_wdrbtargetbr, openhd_brightness, openhd_sharpness, openhd_saturation, openhd_contrast,
     // rpi libcamera specific IQ params begin
     rpi_libcamera_ev_value, rpi_libcamera_denoise_index,
@@ -327,9 +327,27 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
             if (!openhd::validate_yes_or_no(value)) return false;
             unsafe_get_settings().npu_detection = static_cast<bool>(value);
             persist(false);
-            if (m_video_detection_callback) m_video_detection_callback(value != 0);
+            if (m_video_detection_callback) {
+              m_video_detection_callback(openhd::detection::active_model(
+                  value != 0, get_settings().npu_detection_model));
+            }
             return true;
           }}});
+    if (openhd::detection::large_model_available()) {
+      ret.push_back(openhd::Setting{
+          "NPU_MODEL", openhd::IntSetting{get_settings().npu_detection_model == 1 ? 1 : 0,
+            [this](std::string, int value) {
+              if (value != 0 && value != 1) return false;
+              if (value == 1 && !openhd::detection::large_model_available()) return false;
+              unsafe_get_settings().npu_detection_model = value;
+              persist(false);
+              if (m_video_detection_callback) {
+                m_video_detection_callback(openhd::detection::active_model(
+                    get_settings().npu_detection, value));
+              }
+              return true;
+            }}});
+    }
   }
 #endif
   const bool supports_rotation_vflip_hflip =

@@ -45,7 +45,7 @@ class CameraProcess : public CameraStream {
   int m_qp_max = -1;
   bool m_armed = false;
   int m_rotation_degree = -1;
-  bool m_detection_enabled = false;
+  int m_detection_model = -1;
   int m_flip = -1;
 };
 

@@ -8,6 +8,7 @@ import socket
 import struct
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -17,10 +18,13 @@ FRAME_HEADER = struct.Struct("<4sQ4HB")
 RESULT_HEADER = struct.Struct("<Q4sHHHIB")
 BOX = struct.Struct("<BBHHHH")
 MAGIC = b"OHD1"
-MODEL_SIZE = 320
+MODELS = {
+    0: (320, "yolov5n.rknn"),
+    1: (640, "yolov5n-640.rknn"),
+}
 MIN_SCORE = 0.35
 MAX_BOXES = 8
-MAX_FRAME_BYTES = FRAME_HEADER.size + 320 * 320 * 3 // 2
+MAX_FRAME_BYTES = FRAME_HEADER.size + 640 * 360 * 3 // 2
 ANCHORS = (
     np.array(((10, 13), (16, 30), (33, 23))),
     np.array(((30, 61), (62, 45), (59, 119))),
@@ -31,13 +35,19 @@ ANCHORS = (
 def unpack_frame(packet):
     if len(packet) < FRAME_HEADER.size:
         return None
-    magic, captured_ms, width, height, sample_width, sample_height, orientation = (
+    magic, captured_ms, width, height, sample_width, sample_height, flags = (
         FRAME_HEADER.unpack_from(packet)
     )
+    orientation = flags & 15
+    model = flags >> 4
+    if model not in MODELS:
+        return None
+    limit = MODELS[model][0]
     pixels = sample_width * sample_height
     if (
         magic != MAGIC or not width or not height or orientation not in (0, 1, 2, 3, 8, 9, 10, 11)
-        or not 2 <= sample_width <= 320 or not 2 <= sample_height <= 320
+        or not 2 <= sample_width <= limit or not 2 <= sample_height <= limit
+        or (model == 1 and min(sample_width, sample_height) > 360)
         or sample_width % 2 or sample_height % 2
         or len(packet) != FRAME_HEADER.size + pixels * 3 // 2
     ):
@@ -46,10 +56,11 @@ def unpack_frame(packet):
     if not 0 <= age_ms <= 200:
         return None
     nv12 = np.frombuffer(packet, np.uint8, offset=FRAME_HEADER.size)
-    return captured_ms, width, height, sample_width, sample_height, orientation, nv12
+    return captured_ms, width, height, sample_width, sample_height, orientation, model, nv12
 
 
-def prepare_input(nv12, width, height, sample_width, sample_height, orientation=0):
+def prepare_input(nv12, width, height, sample_width, sample_height, orientation=0,
+                  model_size=320):
     pixels = sample_width * sample_height
     y = nv12[:pixels].reshape(sample_height, sample_width).astype(np.int32)
     uv = nv12[pixels:].reshape(sample_height // 2, sample_width // 2, 2)
@@ -68,27 +79,27 @@ def prepare_input(nv12, width, height, sample_width, sample_height, orientation=
     if flips & 2:
         rgb = rgb[::-1]
 
-    scale = MODEL_SIZE / max(width, height)
+    scale = model_size / max(width, height)
     content_width = max(1, round(width * scale))
     content_height = max(1, round(height * scale))
-    left = (MODEL_SIZE - content_width) // 2
-    top = (MODEL_SIZE - content_height) // 2
+    left = (model_size - content_width) // 2
+    top = (model_size - content_height) // 2
     cols = (np.arange(content_width) * sample_width) // content_width
     rows = (np.arange(content_height) * sample_height) // content_height
-    image = np.full((1, MODEL_SIZE, MODEL_SIZE, 3), 114, np.uint8)
+    image = np.full((1, model_size, model_size, 3), 114, np.uint8)
     image[0, top:top + content_height, left:left + content_width] = rgb[
         rows[:, None], cols
     ]
     return image, np.array((left, top) * 2), np.array((content_width, content_height) * 2)
 
 
-def decode(outputs, offset, extent):
+def decode(outputs, offset, extent, model_size=320):
     candidates = []
     # Rockchip's optimized YOLOv5n exposes three post-sigmoid detection heads.
     if outputs is None or len(outputs) != 3:
         raise RuntimeError("Expected three YOLOv5n RKNN outputs")
     for output, stride, anchors in zip(outputs, (8, 16, 32), ANCHORS):
-        grid = MODEL_SIZE // stride
+        grid = model_size // stride
         if output.shape != (1, 255, grid, grid):
             raise RuntimeError(f"Unexpected YOLOv5n output {output.shape}")
         head = output.reshape(3, 85, grid, grid).transpose(0, 2, 3, 1)
@@ -152,10 +163,9 @@ def run(model_path):
 
     if os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1":
         raise RuntimeError("Start the detector through openhd-npu-detection.socket")
-    runtime = RKNNLite()
+    runtime = None
+    active_model = None
     try:
-        if runtime.load_rknn(model_path) != 0 or runtime.init_runtime() != 0:
-            raise RuntimeError("RKNN initialization failed. Check the model and NPU overlay.")
         with socket.socket(fileno=3) as source, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sink:
             sink.setblocking(False)
             logging.info("Zero 3W object detector ready")
@@ -167,14 +177,29 @@ def run(model_path):
                 frame = receive_latest(source)
                 if frame is None:
                     continue
-                captured_ms, width, height, sample_width, sample_height, orientation, nv12 = frame
+                captured_ms, width, height, sample_width, sample_height, orientation, model, nv12 = frame
+                model_size, filename = MODELS[model]
+                if model != active_model:
+                    if runtime is not None:
+                        runtime.release()
+                    runtime = RKNNLite()
+                    path = str(Path(model_path).with_name(filename))
+                    if runtime.load_rknn(path) != 0 or runtime.init_runtime() != 0:
+                        raise RuntimeError(f"RKNN initialization failed for {filename}")
+                    active_model = model
+                    inference_ms.clear()
+                    ages_ms.clear()
+                    last_log = time.monotonic()
+                    logging.info("Using YOLOv5n INT8 at %d × %d", model_size, model_size)
+                    if time.monotonic_ns() // 1_000_000 - captured_ms > 200:
+                        continue
                 image, offset, extent = prepare_input(
-                    nv12, width, height, sample_width, sample_height, orientation
+                    nv12, width, height, sample_width, sample_height, orientation, model_size
                 )
                 start = time.monotonic()
                 outputs = runtime.inference(inputs=[image], data_format=["nhwc"])
                 inference_ms.append((time.monotonic() - start) * 1000)
-                detections = decode(outputs, offset, extent)
+                detections = decode(outputs, offset, extent, model_size)
                 age = time.monotonic_ns() // 1_000_000 - captured_ms
                 ages_ms.append(age)
                 if age <= 350:
@@ -192,7 +217,8 @@ def run(model_path):
                     inference_ms.clear()
                     ages_ms.clear()
     finally:
-        runtime.release()
+        if runtime is not None:
+            runtime.release()
 
 
 if __name__ == "__main__":

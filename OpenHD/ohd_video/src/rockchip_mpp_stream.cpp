@@ -236,7 +236,8 @@ class RockchipMppStream::Impl {
     qp_min = settings.qp_min;
     qp_max = settings.qp_max;
     orientation = (settings.camera_rotation_degree / 90 << 2) | settings.openhd_flip;
-    detection_enabled = settings.npu_detection;
+    detection_model = openhd::detection::active_model(
+        settings.npu_detection, settings.npu_detection_model);
     update_recording_snapshot();
     update_debug_snapshot();
     rtp = std::make_shared<openhd::RTPHelper>(
@@ -1356,11 +1357,13 @@ class RockchipMppStream::Impl {
         const auto* source = static_cast<const uint8_t*>(mapped.data) + offset;
         const openhd::mpp::Nv12Layout layout{
             capture_stride, capture_uv_offset};
-        if (detection_supported && detection_enabled.load()) {
+        const int model = detection_model.load();
+        if (detection_supported && model >= 0) {
           const int applied = applied_orientation.load();
           // Quarter turns need the encoder's width and height swapped.
           if ((applied & 4) == 0 && applied == orientation.load()) {
-            if (!detection_tap) detection_tap.emplace(width, height);
+            if (!detection_tap || detection_tap->model() != model)
+              detection_tap.emplace(width, height, model);
             detection_tap->sample(source, bytes - offset, layout, captured,
                                   static_cast<uint8_t>(applied));
           }
@@ -2147,7 +2150,7 @@ class RockchipMppStream::Impl {
   std::atomic_bool rate_dirty{false};
   std::optional<openhd::detection::RockchipDetectionTap> detection_tap;
   bool detection_supported = false;
-  std::atomic<bool> detection_enabled{false};
+  std::atomic<int> detection_model{-1};
   std::atomic<int> orientation{0};
   std::atomic<int> applied_orientation{-1};
   int recorded_orientation = -1;
@@ -2306,8 +2309,8 @@ void RockchipMppStream::set_orientation(int rotation_degree, int flip) {
   m_impl->orientation = (rotation_degree / 90 << 2) | flip;
 }
 
-void RockchipMppStream::set_detection_enabled(bool enabled) {
-  m_impl->detection_enabled = enabled;
+void RockchipMppStream::set_detection_model(int model) {
+  m_impl->detection_model = openhd::detection::active_model(model >= 0, model);
 }
 
 void RockchipMppStream::set_qp_limits(int minimum, int maximum) {

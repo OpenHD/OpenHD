@@ -3146,6 +3146,28 @@
       "hidden": false
     },
     {
+      "id": "NPU_MODEL",
+      "type": "int32",
+      "label": "Detection model",
+      "description": "Choose the Zero 3W YOLOv5n INT8 input size. 320 is faster. 640 processes more image detail.",
+      "group": "Camera",
+      "minimum": 0,
+      "maximum": 1,
+      "choices": [
+        {
+          "value": 0,
+          "label": "YOLOv5n 320 (Fast)"
+        },
+        {
+          "value": 1,
+          "label": "YOLOv5n 640 (Detail)"
+        }
+      ],
+      "readOnly": false,
+      "requiresReboot": false,
+      "hidden": false
+    },
+    {
       "choices": [
         {
           "label": "DISABLE",

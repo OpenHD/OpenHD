@@ -28,6 +28,15 @@ inline bool available() {
          access("/usr/local/share/openhd/npu/yolov5n.rknn", R_OK) == 0;
 }
 
+inline bool large_model_available() {
+  return access("/usr/local/share/openhd/npu/yolov5n-640.rknn", R_OK) == 0;
+}
+
+inline int active_model(bool enabled, int model) {
+  if (!enabled) return -1;
+  return model == 1 && large_model_available() ? 1 : 0;
+}
+
 inline sockaddr_un address(const char* path) {
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;

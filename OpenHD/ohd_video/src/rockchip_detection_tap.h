@@ -13,10 +13,10 @@ namespace openhd::detection {
 // The sidecar owns its input and cannot retain a V4L2 DMA buffer.
 class RockchipDetectionTap {
  public:
-  RockchipDetectionTap(size_t width, size_t height)
-      : width_(width), height_(height),
-        sample_width_(std::max<size_t>(2, (width * 320 / std::max(width, height)) & ~size_t{1})),
-        sample_height_(std::max<size_t>(2, (height * 320 / std::max(width, height)) & ~size_t{1})),
+  RockchipDetectionTap(size_t width, size_t height, int model)
+      : width_(width), height_(height), model_(model),
+        sample_width_(sample_dimension(width, width, height, model)),
+        sample_height_(sample_dimension(height, width, height, model)),
         packet_(kFrameHeader + sample_width_ * sample_height_ * 3 / 2),
         socket_(socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) {
     // Linux doubles SO_SNDBUF for accounting. Bound the pending samples.
@@ -42,6 +42,7 @@ class RockchipDetectionTap {
   }
   RockchipDetectionTap(const RockchipDetectionTap&) = delete;
   RockchipDetectionTap& operator=(const RockchipDetectionTap&) = delete;
+  int model() const { return model_; }
 
   void sample(const uint8_t* source, size_t bytes, mpp::Nv12Layout layout,
               std::chrono::steady_clock::time_point captured,
@@ -56,7 +57,7 @@ class RockchipDetectionTap {
       connected_ = true;
     }
     write_le(packet_.data() + 4, monotonic_ms(captured), 8);
-    packet_[20] = orientation;
+    packet_[20] = orientation | (model_ << 4);
     auto* output = packet_.data() + kFrameHeader;
     for (size_t y = 0; y < sample_height_; ++y) {
       const auto* row =
@@ -75,9 +76,21 @@ class RockchipDetectionTap {
   }
 
  private:
-  const size_t width_, height_, sample_width_, sample_height_;
+  static size_t sample_dimension(size_t dimension, size_t width, size_t height,
+                                 int model) {
+    size_t scaled = dimension * (model == 1 ? 640 : 320) / std::max(width, height);
+    if (model == 1) {
+      // Bound wide-model datagrams to 640 × 360 NV12 or smaller.
+      scaled = std::min(scaled, dimension * 360 / std::min(width, height));
+    }
+    return std::max<size_t>(2, scaled & ~size_t{1});
+  }
+
+  const size_t width_, height_;
+  const int model_;
+  const size_t sample_width_, sample_height_;
   std::vector<uint8_t> packet_;
-  std::array<size_t, 320> luma_columns_{}, chroma_columns_{};
+  std::array<size_t, 640> luma_columns_{}, chroma_columns_{};
   const int socket_;
   bool connected_ = false;
   std::chrono::steady_clock::time_point next_sample_{};
