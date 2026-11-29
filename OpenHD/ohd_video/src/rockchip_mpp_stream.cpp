@@ -932,7 +932,7 @@ class RockchipMppStream::Impl {
     }
     if (camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477 &&
         OHDUtil::run_command(CameraHolder::rk356x_imx477_media_helper,
-                             {"--check", std::to_string(configured_fps)}) != 0) {
+                             {"--select", std::to_string(configured_fps)}) != 0) {
       log->error("RK356x IMX477 was not initialized for {} fps", configured_fps);
       return false;
     }

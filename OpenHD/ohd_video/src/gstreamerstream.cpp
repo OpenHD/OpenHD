@@ -1007,7 +1007,7 @@ std::string GStreamerStream::create_source_encode_pipeline(
       const bool imx477 = camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477;
       const auto& format = setting.streamed_video_format;
       if (imx477 && OHDUtil::run_command(CameraHolder::rk356x_imx477_media_helper,
-                                        {"--check", std::to_string(format.framerate)}) != 0) {
+                                        {"--select", std::to_string(format.framerate)}) != 0) {
         m_console->error("RK356x IMX477 was not initialized for {} fps", format.framerate);
         return {};
       }

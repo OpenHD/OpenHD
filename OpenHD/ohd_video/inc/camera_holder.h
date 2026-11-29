@@ -303,7 +303,7 @@ class CameraHolder :
     }
     const bool reboot_sensor =
         framerate != get_settings().streamed_video_format.framerate &&
-        (zero3w_imx290 || rk356x_imx477 ||
+        (zero3w_imx290 ||
          (zero3w_imx519 && std::filesystem::exists(zero3w_imx519_media_helper)));
     if (m_camera.camera_type == X_CAM_TYPE_ORQA_HORNET ||
         m_camera.camera_type == X_CAM_TYPE_ORQA_REKINDLE) {
