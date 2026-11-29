@@ -555,21 +555,24 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
   const bool zero3w_imx462 = m_camera.index == 0 &&
       m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462 &&
       OHDPlatform::instance().is_zero3w();
-  if (zero3w_imx462 && zero3w_isp::available()) {
+  const bool imx477 = m_camera.index == 0 &&
+      m_camera.uses_rk356x_imx477(OHDPlatform::instance().platform_type);
+  const auto* iq_profile = imx477 ? zero3w_isp::imx477_profile : zero3w_isp::imx462_profile;
+  if ((zero3w_imx462 || imx477) && zero3w_isp::available(iq_profile)) {
     for (const auto& control : zero3w_isp::controls) {
       const auto& current = get_settings().rockchip_isp;
       const auto saved = current.find(control.id);
       openhd::Setting setting{control.id, openhd::IntSetting{
           saved == current.end() ? control.default_value : saved->second,
-          [this, control](std::string, int requested) {
+          [this, control, iq_profile](std::string, int requested) {
             if (requested < control.minimum || requested > control.maximum) return false;
             const auto& previous = get_settings().rockchip_isp;
             auto pending = previous;
             pending[control.id] = requested;
-            if (!zero3w_isp::apply(pending, control.id)) {
+            if (!zero3w_isp::apply(iq_profile, pending, control.id)) {
               auto restore = previous;
               if (!restore.count(control.id)) restore[control.id] = control.default_value;
-              (void)zero3w_isp::apply(restore, control.id);
+              (void)zero3w_isp::apply(iq_profile, restore, control.id);
               return false;
             }
             unsafe_get_settings().rockchip_isp = std::move(pending);

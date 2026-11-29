@@ -1125,16 +1125,19 @@ class RockchipMppStream::Impl {
       return false;
     }
     capture_streaming = true;
-    if (camera.index == 0 && OHDPlatform::instance().is_zero3w() &&
-        camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462) {
+    const auto& platform = OHDPlatform::instance();
+    const bool imx477 = camera.uses_rk356x_imx477(platform.platform_type);
+    if (camera.index == 0 && (imx477 || (platform.is_zero3w() &&
+        camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462))) {
       const auto& saved = owner.m_camera_holder->get_settings().rockchip_isp;
       std::map<std::string, int> isp_settings;
       for (const auto& control : zero3w_isp::controls) {
         const auto value = saved.find(control.id);
         if (value != saved.end()) isp_settings.insert(*value);
       }
-      if (!zero3w_isp::apply(isp_settings)) {
-        log->warn("Cannot restore Zero 3W IMX462 ISP settings");
+      const auto* profile = imx477 ? zero3w_isp::imx477_profile : zero3w_isp::imx462_profile;
+      if (!zero3w_isp::apply(profile, isp_settings)) {
+        log->warn("Cannot restore {} ISP settings", camera.cam_type_as_verbose_string());
       }
     } else if (camera.index == 0 && camera.camera_type != X_CAM_TYPE_X21_ARDUCAM_PIVARIETY) {
       const auto& saved = owner.m_camera_holder->get_settings().rockchip_isp;

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <fstream>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -128,8 +129,8 @@ int value_of(const std::map<std::string, int>& settings, size_t index) {
                                 : std::clamp(found->second, control.minimum, control.maximum);
 }
 
-json iq_profile() {
-  std::ifstream file("/etc/iqfiles/imx290_imx290_default.json");
+json iq_profile(const char* profile_path) {
+  std::ifstream file(profile_path);
   return json::parse(file, nullptr, false).at("main_scene").at(0)
       .at("sub_scene").at(0).at("scene_isp21");
 }
@@ -178,7 +179,7 @@ bool apply_exposure(IspConnection& isp, const json& profile,
                   value_of(settings, 3) / 100.0) < 0.001;
 }
 
-json manual_wb_gains(const json& profile, int kelvin) {
+json manual_wb_gains(const json& profile, int kelvin, bool direct_imx462) {
   const auto& lights = profile.at("wb_v21").at("autoPara").at("lightSources");
   // Interpolate the calibration's reference illuminants in reciprocal Kelvin.
   static constexpr std::array<std::pair<int, const char*>, 5> anchors{{
@@ -202,21 +203,23 @@ json manual_wb_gains(const json& profile, int kelvin) {
   for (size_t channel = 0; channel < correction.size(); ++channel) {
     const double first = low.at(channel).get<double>();
     const double last = high.at(channel).get<double>();
-    gains.push_back(std::clamp((first + (last - first) * blend) * correction[channel],
+    const double scale = direct_imx462 ? correction[channel] : 1.0;
+    gains.push_back(std::clamp((first + (last - first) * blend) * scale,
                                0.5, 8.0));
   }
   return gains;
 }
 
 bool apply_white_balance(IspConnection& isp, const json& profile,
-                         const std::map<std::string, int>& settings) {
+                         const std::map<std::string, int>& settings,
+                         bool direct_imx462) {
   const bool automatic = value_of(settings, 4) != 0;
   const int kelvin = value_of(settings, 5);
   const std::string mode = automatic ? "CALIB_WB_MODE_AUTO" : "CALIB_WB_MODE_MANUAL";
   json changes = {{"/control/mode", mode}};
   json gains;
   if (!automatic) {
-    gains = manual_wb_gains(profile, kelvin);
+    gains = manual_wb_gains(profile, kelvin, direct_imx462);
     changes["/manualPara/mode"] = "CALIB_MWB_MODE_WBGAIN";
     changes["/manualPara/cfg/mwbGain"] = gains;
   }
@@ -247,23 +250,27 @@ bool apply_gamma(IspConnection& isp, const json& profile, int value) {
 }
 }  // namespace
 
-bool available() {
-  std::ifstream profile("/etc/iqfiles/imx290_imx290_default.json");
+bool available(const char* profile_path) {
+  std::ifstream profile(profile_path);
   return profile.good() && IspConnection{}.connected();
 }
 
-bool apply(const std::map<std::string, int>& settings, const std::string& changed) {
+bool apply(const char* profile_path, const std::map<std::string, int>& settings,
+           const std::string& changed) {
   if (settings.empty()) return true;
   try {
     IspConnection isp;
     if (!isp.connected()) return false;
-    const auto profile = iq_profile();
+    const auto profile = iq_profile(profile_path);
     const bool gamma = changed == "ISP_GAMMA" ||
                        (changed.empty() && settings.count("ISP_GAMMA"));
     if (gamma && !apply_gamma(isp, profile, value_of(settings, 6))) return false;
     const bool wb = changed == "ISP_WB_AUTO" || changed == "ISP_WB_K" ||
                     (changed.empty() && settings.count("ISP_WB_AUTO"));
-    if (wb && !apply_white_balance(isp, profile, settings)) return false;
+    if (wb && !apply_white_balance(isp, profile, settings,
+                                  std::string_view(profile_path) == imx462_profile)) {
+      return false;
+    }
     // Gamma and white balance updates can reload calibration. Reapply AE last.
     if (changed.empty() || gamma || wb || changed == "ISP_AE_MODE" ||
         changed == "ISP_AE_PROFILE" || changed == "ISP_EXPOSURE_US" || changed == "ISP_GAIN") {

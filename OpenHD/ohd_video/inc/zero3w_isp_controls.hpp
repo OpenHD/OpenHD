@@ -22,6 +22,10 @@ inline constexpr std::array<Control, 7> controls{{
     {"ISP_GAMMA", 0, 200, 0},
 }};
 
-bool available();
-bool apply(const std::map<std::string, int>& settings, const std::string& changed = {});
+inline constexpr char imx462_profile[] = "/etc/iqfiles/imx290_imx290_default.json";
+inline constexpr char imx477_profile[] = "/etc/iqfiles/imx477_rpi-camera-hq_default.json";
+
+bool available(const char* profile_path);
+bool apply(const char* profile_path, const std::map<std::string, int>& settings,
+           const std::string& changed = {});
 }  // namespace zero3w_isp
