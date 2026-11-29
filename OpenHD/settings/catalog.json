@@ -6140,6 +6140,10 @@
                 {
                   "id": "IMX219",
                   "valueWritten": "92"
+                },
+                {
+                  "id": "IMX477",
+                  "valueWritten": "115"
                 }
               ]
             },
@@ -6226,6 +6230,10 @@
                   "valueWritten": "114"
                 },
                 {
+                  "id": "IMX477",
+                  "valueWritten": "115"
+                },
+                {
                   "id": "IMX462",
                   "valueWritten": "94"
                 },
@@ -6287,6 +6295,10 @@
                 {
                   "id": "IMX219",
                   "valueWritten": "92"
+                },
+                {
+                  "id": "IMX477",
+                  "valueWritten": "115"
                 },
                 {
                   "id": "IMX708",

@@ -59,6 +59,8 @@ class CameraHolder :
       "/usr/local/libexec/openhd-zero3w-imx519-media";
   static constexpr auto zero3w_imx290_media_helper =
       "/usr/local/libexec/openhd-zero3w-imx290-media";
+  static constexpr auto rk356x_imx477_media_helper =
+      "/usr/local/libexec/openhd-rk356x-imx477-media";
 
   explicit CameraHolder(XCamera camera, bool in_memory = false)
       : m_camera(std::move(camera)),
@@ -289,7 +291,8 @@ class CameraHolder :
     const bool zero3w_imx290 = OHDPlatform::instance().is_zero3w() &&
         m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462 &&
         std::filesystem::exists(zero3w_imx290_media_helper);
-    if (zero3w_imx519 || zero3w_imx290) {
+    const bool rk356x_imx477 = m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477;
+    if (zero3w_imx519 || zero3w_imx290 || rk356x_imx477) {
       const auto supported = m_camera.get_supported_resolutions();
       if (std::none_of(supported.begin(), supported.end(), [&](const auto& mode) {
             return mode.width_px == width && mode.height_px == height &&
@@ -300,7 +303,7 @@ class CameraHolder :
     }
     const bool reboot_sensor =
         framerate != get_settings().streamed_video_format.framerate &&
-        (zero3w_imx290 ||
+        (zero3w_imx290 || rk356x_imx477 ||
          (zero3w_imx519 && std::filesystem::exists(zero3w_imx519_media_helper)));
     if (m_camera.camera_type == X_CAM_TYPE_ORQA_HORNET ||
         m_camera.camera_type == X_CAM_TYPE_ORQA_REKINDLE) {

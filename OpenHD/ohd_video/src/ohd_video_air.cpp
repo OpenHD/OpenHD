@@ -234,6 +234,7 @@ void OHDVideoAir::configure(
 #endif
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
   if (camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
+      camera.uses_rk356x_imx477(OHDPlatform::instance().platform_type) ||
       ((
 #ifdef OPENHD_PICO_MPI_PRESENT
        camera.requires_rockchip_rv_pipeline() ||
@@ -832,15 +833,19 @@ bool OHDVideoAir::x_set_camera_type(bool primary, int cam_type) {
       platform.is_zero3w() && primary &&
       (XCamera{old.primary_camera_type, 0, 0}.requires_rockchip3_mpp_pipeline() ||
        XCamera{cam_type, 0, 0}.requires_rockchip3_mpp_pipeline());
+  const bool imx477_change =
+      primary &&
+      (XCamera{old.primary_camera_type, 0, 0}.uses_rk356x_imx477(platform.platform_type) ||
+       XCamera{cam_type, 0, 0}.uses_rk356x_imx477(platform.platform_type));
   const bool requires_boot_config =
-      ochin || zero3w_csi_change ||
+      ochin || zero3w_csi_change || imx477_change ||
       (primary && ((platform.is_rpi() && is_rpi_csi_camera(cam_type)) ||
                    (platform.is_rock() && is_rock_csi_camera(cam_type))));
   if (requires_boot_config) {
     openhd::log::get_default()->warn(
         "Requesting sysutils camera setup for cam type {}({})", cam_type,
         x_cam_type_to_string(cam_type));
-    const auto setup_timeout = ochin || platform.is_zero3w()
+    const auto setup_timeout = ochin || platform.is_zero3w() || imx477_change
                                    ? std::chrono::seconds(15)
                                    : std::chrono::seconds(2);
     const int first = primary ? cam_type : old.primary_camera_type;

@@ -1002,14 +1002,22 @@ std::string GStreamerStream::create_source_encode_pipeline(
                << " ! videorate drop-only=true ! video/x-raw,framerate="
                << format.framerate << "/1 ! "
                << OHDGstHelper::createRockchipEncoderPipeline(setting);
-    } else if (camera.uses_ochin_csi()) {
-      const bool cam0 = ochin_csi_port(camera.camera_type) == 0;
-      const auto device = openhd::v4l2::find_ochin_isp_mainpath(cam0);
-      if (!device) {
-        m_console->error("No Rockchip ISP capture node for OCHIN CAM{}", cam0 ? 0 : 1);
+    } else if (camera.uses_ochin_csi() ||
+               camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477) {
+      const bool imx477 = camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477;
+      const auto& format = setting.streamed_video_format;
+      if (imx477 && OHDUtil::run_command(CameraHolder::rk356x_imx477_media_helper,
+                                        {"--check", std::to_string(format.framerate)}) != 0) {
+        m_console->error("RK356x IMX477 was not initialized for {} fps", format.framerate);
         return {};
       }
-      const auto& format = setting.streamed_video_format;
+      const bool cam0 = ochin_csi_port(camera.camera_type) == 0;
+      const auto device = imx477 ? openhd::v4l2::find_rockchip_isp_mainpath()
+                                 : openhd::v4l2::find_ochin_isp_mainpath(cam0);
+      if (!device) {
+        m_console->error("No Rockchip ISP capture node for {}", camera.cam_type_as_verbose_string());
+        return {};
+      }
       pipeline << "v4l2src device=" << *device
                << " do-timestamp=true ! video/x-raw,format=NV12,width="
                << format.width << ",height=" << format.height
