@@ -28,6 +28,7 @@
 #include "openhd_spdlog_include.h"
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
 #include "rockchip_isp_controls.hpp"
+#include "zero3w_isp_controls.hpp"
 #endif
 
 NLOHMANN_JSON_SERIALIZE_ENUM(VideoCodec, {
@@ -551,7 +552,70 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
     }
   }
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
-  if (m_camera.index == 0 &&
+  const bool zero3w_imx462 = m_camera.index == 0 &&
+      m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462 &&
+      OHDPlatform::instance().is_zero3w();
+  if (zero3w_imx462 && zero3w_isp::available()) {
+    for (const auto& control : zero3w_isp::controls) {
+      const auto& current = get_settings().rockchip_isp;
+      const auto saved = current.find(control.id);
+      openhd::Setting setting{control.id, openhd::IntSetting{
+          saved == current.end() ? control.default_value : saved->second,
+          [this, control](std::string, int requested) {
+            if (requested < control.minimum || requested > control.maximum) return false;
+            const auto& previous = get_settings().rockchip_isp;
+            auto pending = previous;
+            pending[control.id] = requested;
+            if (!zero3w_isp::apply(pending, control.id)) {
+              auto restore = previous;
+              if (!restore.count(control.id)) restore[control.id] = control.default_value;
+              (void)zero3w_isp::apply(restore, control.id);
+              return false;
+            }
+            unsafe_get_settings().rockchip_isp = std::move(pending);
+            persist(false);
+            return true;
+          }}};
+      const std::string id = control.id;
+      setting.metadata = [id] {
+        using nlohmann::json;
+        auto choices = json::array();
+        if (id == "ISP_AE_MODE") {
+          return json{{"description", "Auto adjusts shutter and gain within the "
+              "selected frame rate. Manual uses the saved shutter and gain."}};
+        }
+        if (id == "ISP_AE_PROFILE") {
+          return json{{"description", "Normal uses the tuned auto-exposure profile. "
+              "Sport caps the shutter at 2 ms. Fly caps it at 4 ms and weights the "
+              "lower part of the sensor image."}};
+        }
+        int first = 0, last = 0, step = 1;
+        std::string unit;
+        json metadata = json::object();
+        if (id == "ISP_EXPOSURE_US") {
+          first = 100; last = 4000; step = 100; unit = " us";
+          metadata["description"] = "Manual shutter time, up to 4 ms. Applies live.";
+        } else if (id == "ISP_GAIN") {
+          first = 100; last = 800; step = 25; unit = "%";
+        } else if (id == "ISP_WB_K") {
+          first = 2000; last = 10000; step = 500; unit = " K";
+        } else if (id == "ISP_GAMMA") {
+          first = 50; last = 200; step = 10; unit = "%";
+          choices.push_back({{"value", 0}, {"label", "Camera default"}});
+          metadata["description"] = "Adjusts the camera's tone curve. Lower values "
+              "darken midtones. Camera default restores the tuned curve.";
+        } else {
+          return json::object();
+        }
+        for (int value = first; value <= last; value += step) {
+          choices.push_back({{"value", value}, {"label", std::to_string(value) + unit}});
+        }
+        metadata["choices"] = std::move(choices);
+        return metadata;
+      };
+      ret.push_back(std::move(setting));
+    }
+  } else if (m_camera.index == 0 &&
       m_camera.camera_type != X_CAM_TYPE_X21_ARDUCAM_PIVARIETY &&
       (m_camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
        (m_camera.requires_rockchip1126_mpp_csi_pipeline() &&

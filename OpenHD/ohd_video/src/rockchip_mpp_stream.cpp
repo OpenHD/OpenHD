@@ -48,6 +48,7 @@
 #include "rockchip_stream_utils.h"
 #include "arducam_modes.hpp"
 #include "rockchip_isp_controls.hpp"
+#include "zero3w_isp_controls.hpp"
 #include "ground_ae.hpp"
 
 namespace {
@@ -1118,7 +1119,18 @@ class RockchipMppStream::Impl {
       return false;
     }
     capture_streaming = true;
-    if (camera.index == 0 && camera.camera_type != X_CAM_TYPE_X21_ARDUCAM_PIVARIETY) {
+    if (camera.index == 0 && OHDPlatform::instance().is_zero3w() &&
+        camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462) {
+      const auto& saved = owner.m_camera_holder->get_settings().rockchip_isp;
+      std::map<std::string, int> isp_settings;
+      for (const auto& control : zero3w_isp::controls) {
+        const auto value = saved.find(control.id);
+        if (value != saved.end()) isp_settings.insert(*value);
+      }
+      if (!zero3w_isp::apply(isp_settings)) {
+        log->warn("Cannot restore Zero 3W IMX462 ISP settings");
+      }
+    } else if (camera.index == 0 && camera.camera_type != X_CAM_TYPE_X21_ARDUCAM_PIVARIETY) {
       const auto& saved = owner.m_camera_holder->get_settings().rockchip_isp;
       for (const auto& control : rockchip_isp::controls) {
         const auto value = saved.find(control.param);
