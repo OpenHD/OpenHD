@@ -497,9 +497,11 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
                 ->set_qp_limits(control.qp_min, control.qp_max);
           if (use_mpp && control.keyframe_revision != applied.keyframe_revision)
             static_cast<RockchipMppStream*>(stream.get())->request_keyframe();
+#ifndef OPENHD_PICO_MPI_PRESENT
           if (use_mpp && control.npu_detection_model != applied.npu_detection_model)
             static_cast<RockchipMppStream*>(stream.get())
                 ->set_detection_model(control.npu_detection_model);
+#endif
 #endif
         }
         applied = control;
