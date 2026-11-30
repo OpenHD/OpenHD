@@ -95,7 +95,7 @@ jobs:
           gcovr --sonarqube -o coverage.xml -r . --exclude '.*lib/.*' --exclude '.*test/.*'
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v6
+        uses: SonarSource/sonarqube-scan-action@v8
         with:
           # Sources, compile commands and coverage come from
           # sonar-project.properties.
