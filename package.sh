@@ -306,6 +306,9 @@ create_package_directory() {
     "${PKGDIR}etc/systemd/system"
 
   install -m 0755 scripts/openhd-fleet-setup "${PKGDIR}usr/local/bin/openhd-fleet-setup"
+  if [[ "${CUSTOM}" == "standard" ]]; then
+    install -m 0755 scripts/openhd-zerocd-switch.py "${PKGDIR}usr/local/bin/openhd-zerocd-switch"
+  fi
   install -m 0644 systemd/openhd-fleet-setup.service "${PKGDIR}etc/systemd/system/openhd-fleet-setup.service"
   if [[ "${PACKAGE_ARCH}" == "arm64" || "${PACKAGE_ARCH}" == "aarch64" ]]; then
     install -d "${PKGDIR}usr/local/share/openhd/npu"
@@ -430,6 +433,9 @@ build_package() {
 
   package_name="$(resolve_package_name "${PACKAGE_ARCH}" "${CUSTOM}")"
   debian_arch="$(normalize_debian_arch "${PACKAGE_ARCH}")"
+  if [[ "${CUSTOM}" == "standard" ]]; then
+    packages+=(usb-modeswitch)
+  fi
 
   if [[ "${PACKAGE_ARCH}" == "armhf" && "${CUSTOM}" != "standard" ]]; then
     packages+=(

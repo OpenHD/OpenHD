@@ -55,6 +55,7 @@ std::optional<WiFiCard> process_card(const std::string& interface_name);
 
 // discover all connected wifi cards and their capabilities
 std::vector<WiFiCard> discover_connected_wifi_cards();
+void recover_zerocd_adapters();
 
 // Calculate how many cards found are openhd wifibroadcast supported
 int n_cards_openhd_wifibroadcast_supported(const std::vector<WiFiCard>& cards);

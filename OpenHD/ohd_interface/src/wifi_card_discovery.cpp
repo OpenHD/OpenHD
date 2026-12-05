@@ -776,6 +776,15 @@ WiFiCard DWifiCards::create_card_monitor_emulate() {
   return ret;
 }
 
+void DWifiCards::recover_zerocd_adapters() {
+#ifdef __linux__
+  constexpr auto helper = "/usr/local/bin/openhd-zerocd-switch";
+  if (OHDFilesystemUtil::exists(helper)) {
+    OHDUtil::run_command(helper, {}, false);
+  }
+#endif
+}
+
 void DWifiCards::main_discover_an_process_wifi_cards(
     const openhd::Config& config, const OHDProfile& m_profile,
     std::shared_ptr<spdlog::logger>& m_console,
@@ -800,6 +809,7 @@ void DWifiCards::main_discover_an_process_wifi_cards(
     }
     return;
   }
+  recover_zerocd_adapters();
   if (!config.WIFI_ENABLE_AUTODETECT) {
     // Much easier to do, no weird trying to figure out what to use the card(s)
     // for Much easier to do, no weird trying to figure out what to use the
@@ -860,6 +870,7 @@ void DWifiCards::main_discover_an_process_wifi_cards(
       }
     }
     std::this_thread::sleep_for(std::chrono::seconds(1));
+    recover_zerocd_adapters();
     connected_cards = DWifiCards::discover_connected_wifi_cards();
     // after 10 seconds, we stop - if we didn't find a openhd wifibroadcast
     // supported card, we are not functional

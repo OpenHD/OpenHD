@@ -235,7 +235,8 @@ std::optional<UsbDeviceProbe> probe_usb_device(libusb_device *device,
   }
   // Ignore ZeroCD / driver CD-ROM mode. Probing this via control transfers 
   // causes some chips to crash and reset, preventing usb_modeswitch from working.
-  if (descriptor.idVendor == 0x0bda && descriptor.idProduct == 0x1a2b) {
+  if (descriptor.idVendor == 0x0bda &&
+      (descriptor.idProduct == 0x1a2b || descriptor.idProduct == 0xa192)) {
     return std::nullopt;
   }
   const auto known = classify_usb_device(descriptor.idVendor,

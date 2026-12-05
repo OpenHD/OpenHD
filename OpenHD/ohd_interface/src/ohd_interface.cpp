@@ -863,6 +863,7 @@ void OHDInterface::request_wb_recovery() {
 
 std::optional<std::vector<WiFiCard>>
 OHDInterface::find_replugged_wb_cards() {
+  DWifiCards::recover_zerocd_adapters();
   const auto discovered = DWifiCards::discover_connected_wifi_cards();
   std::vector<WiFiCard> recovered;
   recovered.reserve(m_monitor_mode_cards.size());

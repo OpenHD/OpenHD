@@ -3,6 +3,12 @@
     Started by openhd if custom unmanaged camera(s) are selected via sysutils hardware settings
 3) crash dump capture service: stores previous boot logs in /Config/openhd/logs for debugging
 
+Standard Linux packages attempt a USB storage eject when OpenHD discovers a
+Realtek ZeroCD device. If it stays in storage mode, OpenHD resets the USB
+device and retries the eject once. The retry is scoped to the adapter and never
+cuts USB power. If the distribution's USB_ModeSwitch service is working on the
+same port, OpenHD waits for it instead of claiming the device in parallel.
+
 Optional Pi 4 ZeroCD recovery: `openhd-zerocd-recovery.timer` runs
    `scripts/openhd-zerocd-recovery.py` every 15 seconds. Install the script in
    `/usr/local/sbin/` and both recovery units in `/etc/systemd/system/`, then run
