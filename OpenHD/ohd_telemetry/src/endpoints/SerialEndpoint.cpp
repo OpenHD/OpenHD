@@ -558,6 +558,10 @@ std::optional<std::string> serial_openhd_param_to_linux_fd(
   }
   // Default mapping
   if (OHDUtil::str_equal(param_name, "DEFAULT")) {
+    // Older X20 SysUtils packages can publish a Flight alias for the X21 UART.
+    if (role == SerialPortRole::Flight && OHDPlatform::instance().is_x20()) {
+      return "/dev/ttyS2";
+    }
     const auto alias = role_alias_for(role);
     if (device_path_exists(alias.c_str())) {
       return alias;

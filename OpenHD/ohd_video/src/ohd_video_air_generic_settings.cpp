@@ -48,6 +48,22 @@ struct SysutilCameraOverrides {
   std::optional<int> ip_camera_bitrate_mbits;
 };
 
+static void select_x20_camera(AirCameraGenericSettings& settings,
+                              std::optional<int> provisioned) {
+  const auto is_x20_type = [](int type) {
+    return XCamera{type, 0, 0}.requires_x20_cedar_pipeline();
+  };
+  if (provisioned && is_x20_type(*provisioned) &&
+      *provisioned != X_CAM_TYPE_X20_HDZERO_GENERIC) {
+    settings.primary_camera_type = *provisioned;
+  } else if (const auto detected = openhd::x20::detect_camera_type()) {
+    settings.primary_camera_type = *detected;
+  } else if (!is_x20_type(settings.primary_camera_type)) {
+    settings.primary_camera_type = X_CAM_TYPE_X20_HDZERO_GENERIC;
+  }
+  settings.secondary_camera_type = X_CAM_TYPE_DISABLED;
+}
+
 static SysutilCameraOverrides get_sysutil_camera_overrides() {
   SysutilCameraOverrides overrides{};
   std::optional<openhd::SysutilSettings> settings_opt;
@@ -79,11 +95,25 @@ static SysutilCameraOverrides get_sysutil_camera_overrides() {
   return overrides;
 }
 
+static const std::optional<openhd::SysutilSettings>& get_x20_provisioning() {
+  static const auto settings = openhd::request_sysutil_settings();
+  return settings;
+}
+
 std::optional<AirCameraGenericSettings>
 AirCameraGenericSettingsHolder::impl_deserialize(
     const std::string &file_as_string) const {
   auto parsed = openhd_json_parse<AirCameraGenericSettings>(file_as_string);
   if (!parsed.has_value()) {
+    return parsed;
+  }
+  if (OHDPlatform::instance().is_x20()) {
+    // Image provisioning can select the RunCam profile even when an older
+    // build already saved the generic profile to disk.
+    const auto& settings = get_x20_provisioning();
+    select_x20_camera(*parsed, settings && settings->has_camera_type
+                                   ? std::optional<int>{settings->camera_type}
+                                   : std::nullopt);
     return parsed;
   }
   // Saved camera settings are authoritative across restarts and reboots.
@@ -122,6 +152,18 @@ AirCameraGenericSettings AirCameraGenericSettingsHolder::create_default()
   ret.primary_camera_type = X_CAM_TYPE_DUMMY_SW;
   ret.secondary_camera_type = X_CAM_TYPE_DISABLED;
 
+  if (OHDPlatform::instance().is_x20()) {
+    const auto& settings = get_x20_provisioning();
+    if (settings && settings->has_ip_camera_bitrate_mbits &&
+        is_valid_ip_camera_bitrate_mbits(settings->ip_camera_bitrate_mbits)) {
+      ret.ip_camera_bitrate_mbits = settings->ip_camera_bitrate_mbits;
+    }
+    select_x20_camera(ret, settings && settings->has_camera_type
+                               ? std::optional<int>{settings->camera_type}
+                               : std::nullopt);
+    return ret;
+  }
+
   const auto sysutil_overrides = get_sysutil_camera_overrides();
   if (sysutil_overrides.ip_camera_bitrate_mbits.has_value()) {
     ret.ip_camera_bitrate_mbits =
@@ -158,8 +200,6 @@ AirCameraGenericSettings AirCameraGenericSettingsHolder::create_default()
     } else {
       ret.primary_camera_type = rpi_get_default_primary_cam_type();
     }
-  } else if (OHDPlatform::instance().is_x20()) {
-    ret.primary_camera_type = openhd::x20::detect_camera_type();
   } else if (OHDPlatform::instance().is_a733()) {
     ret.primary_camera_type = X_CAM_TYPE_A733_IMX415;
   } else if ((OHDPlatform::instance().platform_type ==
@@ -201,14 +241,4 @@ AirCameraGenericSettings AirCameraGenericSettingsHolder::create_default()
   }
 
   return ret;
-}
-
-void AirCameraGenericSettingsHolder::x20_only_discover_and_save_camera_type() {
-  // On the X20, every time openhd is started, we (newly) detect the camera
-  // type. This is in contrast to pretty much any other platform (where we do
-  // not have camera auto detection and therefore rely on the user setting the
-  // camera)
-  unsafe_get_settings().primary_camera_type = openhd::x20::detect_camera_type();
-  unsafe_get_settings().secondary_camera_type = X_CAM_TYPE_DISABLED;
-  persist(false);
 }

@@ -944,7 +944,7 @@ std::string GStreamerStream::create_source_encode_pipeline(
   if (OHDPlatform::instance().is_x20()) {
     openhd::log::get_default()->debug(
         "Platform is x20. Applying x20 RunCam IQ settings.");
-    openhd::x20::apply_x20_runcam_iq_settings(setting);
+    openhd::x20::apply_x20_runcam_iq_settings(camera.camera_type, setting);
   } else if (camera.requires_rpi_mmal_pipeline() && RPI_HDMI_TO_CSI_USE_V4l2) {
     openhd::log::get_default()->debug(
         "Initializing resolution for RPI MMAL pipeline with V4l2.");
