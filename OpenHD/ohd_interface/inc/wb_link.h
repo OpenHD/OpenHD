@@ -218,6 +218,7 @@ class WBLink : public OHDLink {
   // to this frequency if found. continuously broadcasts progress via mavlink.
   void perform_channel_scan(
       const openhd::LinkActionHandler::ScanChannelsParam& scan_channels_params);
+  bool lock_to_scanned_air_channel(int frequency, int rx_width, int tx_width);
   // similar to channel scan, analyze channel(s) for interference
   void perform_channel_analyze(int channels_to_scan, int scan_profile = 0);
   void perform_nexmon_scan(

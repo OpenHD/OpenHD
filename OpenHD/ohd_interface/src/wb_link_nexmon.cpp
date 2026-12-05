@@ -117,19 +117,21 @@ void WBLink::perform_nexmon_scan(
       throw std::runtime_error("No requested channels are available on the internal radio");
     if (progress.success) {
       // Only the successful, authenticated discovery changes the video radio.
-      if (!apply_frequency_and_channel_width(progress.channel_mhz,
-              progress.channel_width_mhz, progress.channel_width_mhz))
+      if (!lock_to_scanned_air_channel(progress.channel_mhz,
+                                       progress.channel_width_mhz,
+                                       progress.channel_width_mhz)) {
+        apply_frequency_and_channel_width_from_settings();
         throw std::runtime_error("Cannot apply the discovered air channel");
-      m_settings->unsafe_get_settings().wb_frequency = progress.channel_mhz;
-      m_settings->unsafe_get_settings().wb_gnd_rx_channel_width = progress.channel_width_mhz;
-      m_settings->persist();
-      m_gnd_curr_rx_channel_width = progress.channel_width_mhz;
+      }
     }
   } catch (const std::exception& error) {
     progress.success = false;
     m_console->warn("Internal Wi-Fi scan failed: {}", error.what());
   }
-  if (!progress.success) progress.channel_mhz = 0;
+  if (!progress.success) {
+    progress.channel_mhz = 0;
+    progress.channel_width_mhz = 0;
+  }
   progress.progress = 100;
   actions.add_scan_channels_progress(progress);
 }

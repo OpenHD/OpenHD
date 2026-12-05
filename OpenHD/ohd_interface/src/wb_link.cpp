@@ -3031,6 +3031,28 @@ openhd::WifiSpace WBLink::get_current_frequency_channel_space() const {
       m_settings->get_settings().wb_frequency);
 }
 
+bool WBLink::lock_to_scanned_air_channel(int frequency, int rx_width,
+                                         int tx_width) {
+  if (!apply_frequency_and_channel_width(frequency, rx_width, tx_width)) {
+    m_console->warn("Could not lock Ground to scanned Air channel {}@{}MHz",
+                    frequency, rx_width);
+    return false;
+  }
+  // The explicitly discovered channel supersedes an earlier manual handover.
+  m_gnd_pending_frequency = -1;
+  m_gnd_switch_rollback_state.active = false;
+  m_gnd_curr_rx_frequency = frequency;
+  m_gnd_curr_rx_channel_width = rx_width;
+  m_management_gnd->m_air_reported_curr_frequency = -1;
+  m_management_gnd->m_air_reported_curr_channel_width = -1;
+  m_gnd_last_valid_rx_count = m_wb_txrx->get_rx_stats().count_p_valid;
+  m_gnd_last_valid_rx = std::chrono::steady_clock::now();
+  m_settings->unsafe_get_settings().wb_frequency = frequency;
+  m_settings->unsafe_get_settings().wb_gnd_rx_channel_width = rx_width;
+  m_settings->persist();
+  return true;
+}
+
 void WBLink::perform_channel_scan(
     const openhd::LinkActionHandler::ScanChannelsParam& scan_channels_params) {
   if (scan_channels_params.use_nexmon) {
@@ -3195,22 +3217,18 @@ void WBLink::perform_channel_scan(
       }
     }
   }
-  re_enable_injection_unless_user_passive_mode_enabled();
+  if (result.success) {
+    result.success = lock_to_scanned_air_channel(
+        result.frequency, result.channel_width, openhd::DEFAULT_GND_RX_CHANNEL_WIDTH);
+  }
   if (!result.success) {
     m_console->warn("Channel scan failure, restore local settings");
     apply_frequency_and_channel_width_from_settings();
-    result.success = false;
     result.frequency = 0;
+    result.channel_width = 0;
   } else {
     m_console->debug("Channel scan success, {}@{}Mhz", result.frequency,
                      result.channel_width);
-    m_settings->unsafe_get_settings().wb_frequency = result.frequency;
-    m_settings->unsafe_get_settings().wb_gnd_rx_channel_width =
-        result.channel_width;
-    m_settings->persist();
-    m_gnd_curr_rx_frequency = result.frequency;
-    m_gnd_curr_rx_channel_width = result.channel_width;
-    apply_frequency_and_channel_width_from_settings();
   }
   openhd::LinkActionHandler::ScanChannelsProgress tmp{};
   tmp.channel_mhz = (int)result.frequency;
