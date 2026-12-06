@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location(
     "zerocd", Path(__file__).resolve().parents[1] / "openhd-zerocd-switch.py"
@@ -22,6 +23,9 @@ class ZeroCdSwitchTest(unittest.TestCase):
         self.state.mkdir()
         self.enumerate("1a2b", "7")
         self.commands = []
+        sysutils = patch.object(zerocd, "SYSUTILS_SOCKET", str(root / "sysutils.sock"))
+        sysutils.start()
+        self.addCleanup(sysutils.stop)
 
     def enumerate(self, product, address):
         for name, value in (("idVendor", "0bda"), ("idProduct", product),
@@ -70,6 +74,22 @@ class ZeroCdSwitchTest(unittest.TestCase):
     def test_defers_to_active_udev_service(self):
         self.switch(lambda args, **_: subprocess.CompletedProcess(args, 0))
         self.assertFalse((self.state / self.port.name).read_text())
+
+    def test_defers_standard_zerocd_to_active_sysutils(self):
+        with zerocd.socket.socket(zerocd.socket.AF_UNIX) as server:
+            server.bind(zerocd.SYSUTILS_SOCKET)
+            server.listen()
+            self.switch()
+            self.assertFalse(self.commands)
+            self.enumerate("a192", "8")
+            self.switch()
+            self.assertEqual(self.actions(), ["-K", "-R", "-K"])
+
+    def test_stale_sysutils_socket_does_not_block_recovery(self):
+        with zerocd.socket.socket(zerocd.socket.AF_UNIX) as server:
+            server.bind(zerocd.SYSUTILS_SOCKET)
+        self.switch()
+        self.assertEqual(self.actions(), ["-K", "-R", "-K"])
 
 
 if __name__ == "__main__":

@@ -785,6 +785,21 @@ void DWifiCards::recover_zerocd_adapters() {
 #endif
 }
 
+static bool realtek_zerocd_present() {
+#ifdef __linux__
+  std::error_code error;
+  for (std::filesystem::directory_iterator device("/sys/bus/usb/devices", error),
+       end; !error && device != end; device.increment(error)) {
+    std::string vendor, product;
+    std::ifstream(device->path() / "idVendor") >> vendor;
+    if (vendor != "0bda") continue;
+    std::ifstream(device->path() / "idProduct") >> product;
+    if (product == "1a2b" || product == "a192") return true;
+  }
+#endif
+  return false;
+}
+
 void DWifiCards::main_discover_an_process_wifi_cards(
     const openhd::Config& config, const OHDProfile& m_profile,
     std::shared_ptr<spdlog::logger>& m_console,
@@ -809,6 +824,7 @@ void DWifiCards::main_discover_an_process_wifi_cards(
     }
     return;
   }
+  bool seen_zerocd = config.WIFI_ENABLE_AUTODETECT && realtek_zerocd_present();
   recover_zerocd_adapters();
   if (!config.WIFI_ENABLE_AUTODETECT) {
     // Much easier to do, no weird trying to figure out what to use the card(s)
@@ -859,6 +875,12 @@ void DWifiCards::main_discover_an_process_wifi_cards(
     if (m_profile.is_ground() && n_openhd_supported_cards >= 2) {
       break;
     }
+    seen_zerocd = seen_zerocd || realtek_zerocd_present();
+    // Keep polling through USB re-enumeration even while the old device is
+    // absent. SysUtils allows udev to try first, then runs bounded retries.
+    const auto timeout = seen_zerocd && n_openhd_supported_cards == 0
+                             ? std::chrono::seconds(100)
+                             : std::chrono::seconds(10);
     const auto elapsed = std::chrono::steady_clock::now() - begin;
     if (debug) {
       const auto message = fmt::format("Waiting for supported WiFi, Found:{}",
@@ -872,9 +894,7 @@ void DWifiCards::main_discover_an_process_wifi_cards(
     std::this_thread::sleep_for(std::chrono::seconds(1));
     recover_zerocd_adapters();
     connected_cards = DWifiCards::discover_connected_wifi_cards();
-    // after 10 seconds, we stop - if we didn't find a openhd wifibroadcast
-    // supported card, we are not functional
-    if (elapsed > std::chrono::seconds(10)) {
+    if (elapsed > timeout) {
       if (DWifiCards::n_cards_openhd_wifibroadcast_supported(connected_cards) <=
           0) {
         m_console->warn("No openhd wifibroadcast card found");

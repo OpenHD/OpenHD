@@ -5,11 +5,13 @@ import fcntl
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import time
 
 USB_DEVICES = Path("/sys/bus/usb/devices")
 STATE = Path("/run/openhd-zerocd-switch")
+SYSUTILS_SOCKET = "/run/openhd/openhd_sys.sock"
 ZEROCD = {"1a2b", "a192"}
 USB_PORT = re.compile(r"[0-9]+-[0-9]+(?:\.[0-9]+)*")
 
@@ -41,9 +43,23 @@ def wait_for_port(port, sleep=time.sleep):
     return device_at(port)
 
 
+def sysutils_listening():
+    # A connection succeeds even while SysUtils is handling the switch.
+    # Testing the path alone would also accept a socket left by a crash.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(0.1)
+        try:
+            client.connect(SYSUTILS_SOCKET)
+        except OSError:
+            return False
+    return True
+
+
 def switch(port, state, run=subprocess.run, sleep=time.sleep):
     current = device_at(port)
     if not current or current[0] != "0bda" or current[1] not in ZEROCD:
+        return
+    if current[1] == "1a2b" and sysutils_listening():
         return
     try:
         with (state / port.name).open("a+") as lock:
