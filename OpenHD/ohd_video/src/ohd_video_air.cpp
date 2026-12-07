@@ -787,8 +787,8 @@ std::vector<XCamera> OHDVideoAir::discover_cameras() {
 
   const int num_active_cameras =
       global_settings.secondary_camera_type == X_CAM_TYPE_DISABLED ? 1 : 2;
-  std::vector<int> usb_cam_bus_names;
 #ifdef ENABLE_USB_CAMERAS
+  std::vector<int> usb_cam_bus_names;
   const int num_usb_cameras =
       get_num_usb_cameras(global_settings.primary_camera_type,
                           global_settings.secondary_camera_type);
@@ -796,16 +796,21 @@ std::vector<XCamera> OHDVideoAir::discover_cameras() {
     // ONLY usb cameras we need to discover
     usb_cam_bus_names = x_discover_usb_cameras(num_usb_cameras);
   }
+  int usb_cameras_offset = 0;
 #endif
   std::vector<XCamera> ret;
-  int usb_cameras_offset = 0;
   for (int i = 0; i < num_active_cameras; i++) {
     auto cam_type = i == 0 ? global_settings.primary_camera_type
                            : global_settings.secondary_camera_type;
     if (is_usb_camera(cam_type)) {
+#ifdef ENABLE_USB_CAMERAS
       ret.push_back(
           XCamera{cam_type, i, usb_cam_bus_names[usb_cameras_offset]});
       usb_cameras_offset++;
+#else
+      console->warn("USB camera type {} is unavailable in this build", cam_type);
+      ret.push_back(XCamera{X_CAM_TYPE_DUMMY_SW, i, 0});
+#endif
     } else {
       ret.push_back(XCamera{cam_type, i, 0});
     }
@@ -814,6 +819,9 @@ std::vector<XCamera> OHDVideoAir::discover_cameras() {
 }
 
 bool OHDVideoAir::x_set_camera_type(bool primary, int cam_type) {
+#ifndef ENABLE_USB_CAMERAS
+  if (is_usb_camera(cam_type)) return false;
+#endif
   // Validation depends on primary / secondary -we are quite lazy here
   if (primary) {
     if (!is_valid_primary_cam_type(cam_type)) return false;

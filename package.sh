@@ -527,8 +527,8 @@ build_package() {
       echo 'The Zero 3W binary must include GStreamer audio capture.' >&2
       exit 1
     fi
-    if grep -Eq 'NEEDED.*libgst(video|sdp)-' <<<"${needed}"; then
-      echo 'The Zero 3W binary must use the native MPP video stack.' >&2
+    if ! grep -aFq 'Isolated GStreamer worker for Camera index:' "${OPENHD_ZERO3W_BINARY}"; then
+      echo 'The Zero 3W binary must include GStreamer video for USB cameras.' >&2
       exit 1
     fi
     packages+=(alsa-utils)

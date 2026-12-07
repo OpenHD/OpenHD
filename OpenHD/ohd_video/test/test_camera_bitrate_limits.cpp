@@ -25,6 +25,11 @@ int main() {
   const auto imx415_mode = camera.get_default_resolution_fps();
   assert(imx415_mode.width_px == 1920 && imx415_mode.height_px == 1080 &&
          imx415_mode.fps == 30);
+  camera.camera_type = X_CAM_TYPE_USB_GENERIC;
+  assert(is_usb_camera(camera.camera_type));
+  assert(is_valid_primary_cam_type(camera.camera_type));
+  assert(is_valid_secondary_cam_type(camera.camera_type));
+  assert(!camera.uses_zero3w_native_mpp(zero3w));
   camera.camera_type = X_CAM_TYPE_EXTERNAL_IP;
   assert(!camera.uses_zero3w_native_mpp(zero3w));
   camera.camera_type = X_CAM_TYPE_LUCKFOX_AURA_IMX662;
