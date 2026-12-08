@@ -912,6 +912,16 @@
       ]
     },
     {
+      "key": "X_CAM_TYPE_LUCKFOX_SC3336",
+      "id": 153,
+      "name": "LUCKFOX_SC3336",
+      "ui_label": "SC3336",
+      "resolutions": [
+        {"width": 1920, "height": 1080, "fps": 30},
+        {"width": 1280, "height": 720, "fps": 30}
+      ]
+    },
+    {
       "key": "X_CAM_TYPE_ROCKCHIP_RV1126_CSI",
       "id": 141,
       "name": "RV1126B_CSI",
@@ -1286,7 +1296,8 @@
       "key": "LUCKFOX",
       "name": "LUCKFOX",
       "cameras": [
-        "X_CAM_TYPE_ROCKCHIP_RV110X"
+        "X_CAM_TYPE_ROCKCHIP_RV110X",
+        "X_CAM_TYPE_LUCKFOX_SC3336"
       ]
     },
     {

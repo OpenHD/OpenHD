@@ -15,11 +15,11 @@
 
 #include <algorithm>
 #include <chrono>
-#include <fstream>
 #include <stdexcept>
 #include <vector>
 
 #include "air_recording_helper.hpp"
+#include "luckfox_camera_detection.h"
 #include "matroska_recorder.h"
 #include "openhd_rtp.h"
 #include "openhd_spdlog.h"
@@ -43,28 +43,32 @@ class RockchipMppStream::Impl {
   }
 
   void sensor_mode(int width, int height) {
-    // Preserve the Pico MIS5001's existing binned/full readout selection.
-    // Configure the sensor through its own subdevice, never an assumed index.
-    for (int i = 0; i < 32; ++i) {
-      const auto name = "v4l-subdev" + std::to_string(i);
-      std::ifstream input("/sys/class/video4linux/" + name + "/name");
-      std::string sensor;
-      std::getline(input, sensor);
-      if (sensor.find("mis5001") == std::string::npos) continue;
-      const int fd = open(("/dev/" + name).c_str(), O_RDWR | O_CLOEXEC);
-      if (fd < 0) throw std::runtime_error("Cannot open MIS5001 sensor");
-      v4l2_subdev_format fmt{};
-      fmt.which = V4L2_SUBDEV_FORMAT_ACTIVE;
-      fmt.format.width = width > 1296 || height > 968 ? 2592 : 1296;
-      fmt.format.height = width > 1296 || height > 968 ? 1944 : 968;
+    const auto sensor = openhd::luckfox::detect_sensor();
+    const auto type = owner.m_camera_holder->get_camera().camera_type;
+    const bool sc3336 = type == X_CAM_TYPE_LUCKFOX_SC3336;
+    if (!sensor && !sc3336) return;
+    if (!sensor || sensor->type != type)
+      throw std::runtime_error("Pico CSI sensor does not match the camera profile");
+
+    const int fd = open(sensor->device.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) throw std::runtime_error("Cannot open " + sensor->device);
+    v4l2_subdev_format fmt{};
+    fmt.which = V4L2_SUBDEV_FORMAT_ACTIVE;
+    auto request = VIDIOC_SUBDEV_G_FMT;
+    if (!sc3336) {
+      // Preserve the MIS5001's binned/full readout selection. SC3336 uses
+      // the active raw sensor format while VI produces the configured output.
+      const bool full = width > 1296 || height > 968;
+      fmt.format.width = full ? 2592 : 1296;
+      fmt.format.height = full ? 1944 : 968;
       fmt.format.code = MEDIA_BUS_FMT_SGRBG10_1X10;
-      const int result = ioctl(fd, VIDIOC_SUBDEV_S_FMT, &fmt);
-      close(fd);
-      if (result < 0) throw std::runtime_error("MIS5001 rejected capture mode");
-      sensor_width = fmt.format.width;
-      sensor_height = fmt.format.height;
-      return;
+      request = VIDIOC_SUBDEV_S_FMT;
     }
+    const int result = ioctl(fd, request, &fmt);
+    close(fd);
+    if (result < 0) throw std::runtime_error("Cannot configure " + sensor->device);
+    sensor_width = fmt.format.width;
+    sensor_height = fmt.format.height;
   }
 
   void setup() {

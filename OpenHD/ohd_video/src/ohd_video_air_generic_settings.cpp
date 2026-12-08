@@ -22,6 +22,8 @@
  ******************************************************************************/
 
 #include "ohd_video_air_generic_settings.h"
+
+#include "luckfox_camera_detection.h"
 #include "x21_camera_detection.h"
 
 #include <stdexcept>
@@ -116,6 +118,11 @@ AirCameraGenericSettingsHolder::impl_deserialize(
                                    : std::nullopt);
     return parsed;
   }
+  if (OHDPlatform::instance().is_luckfox_pico() &&
+      XCamera{parsed->primary_camera_type, 0, 0}.requires_rockchip_rv_pipeline()) {
+    if (const auto sensor = openhd::luckfox::detect_sensor())
+      parsed->primary_camera_type = sensor->type;
+  }
   // Saved camera settings are authoritative across restarts and reboots.
   // SysUtils only seeds create_default(); never reapply provisioning values
   // over settings subsequently changed by the user.
@@ -189,6 +196,16 @@ AirCameraGenericSettings AirCameraGenericSettingsHolder::create_default()
         x_cam_type_to_string(ret.secondary_camera_type));
   }
 
+  if (OHDPlatform::instance().is_luckfox_pico() &&
+      (!sysutil_overrides.primary ||
+       XCamera{ret.primary_camera_type, 0, 0}.requires_rockchip_rv_pipeline())) {
+    if (const auto sensor = openhd::luckfox::detect_sensor())
+      ret.primary_camera_type = sensor->type;
+    else if (!sysutil_overrides.primary)
+      ret.primary_camera_type = X_CAM_TYPE_ROCKCHIP_RV110X;
+    return ret;
+  }
+
   if (sysutil_overrides.primary.has_value()) {
     return ret;
   }
@@ -227,9 +244,6 @@ AirCameraGenericSettings AirCameraGenericSettingsHolder::create_default()
   } else if (OHDPlatform::instance().platform_type ==
              X_PLATFORM_TYPE_NXP_IMX8) {
     ret.primary_camera_type = X_CAM_TYPE_NXP_IMX8_OS08A20;
-  } else if (OHDPlatform::instance().platform_type ==
-             X_PLATFORM_TYPE_LUCKFOX_RV110X) {
-    ret.primary_camera_type = X_CAM_TYPE_ROCKCHIP_RV110X;
   } else if (OHDPlatform::instance().platform_type ==
              X_PLATFORM_TYPE_OPENHD_X21) {
     ret.primary_camera_type = X_CAM_TYPE_ROCKCHIP_RV1126_CSI;

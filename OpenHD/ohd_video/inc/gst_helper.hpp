@@ -1258,21 +1258,18 @@ static std::string create_nvidia_xavier_stream(const CameraSettings& settings) {
  * For rkmpih Rockchips (rv1103/1106)
  */
 
-static std::string createRv1106Stream(const CameraSettings& settings) {
+static std::string createRv1106Stream(const CameraSettings& settings,
+                                      bool mis5001) {
   std::stringstream ss;
 
-  // HACK: Set right cam mode manually
-  if (settings.streamed_video_format.width > 1296 ||
-      settings.streamed_video_format.height > 968)
+  if (mis5001) {
+    const bool full = settings.streamed_video_format.width > 1296 ||
+                      settings.streamed_video_format.height > 968;
     OHDUtil::run_command(
-        "media-ctl -d /dev/media0 -V \"'m00_b_mis5001 4-0031':0 "
-        "[fmt:SGRBG10_1X10/2592x1944]\"",
+        fmt::format("media-ctl -d /dev/media0 -V \"'m00_b_mis5001 4-0031':0 "
+                    "[fmt:SGRBG10_1X10/{}]\"", full ? "2592x1944" : "1296x968"),
         {});
-  else
-    OHDUtil::run_command(
-        "media-ctl -d /dev/media0 -V \"'m00_b_mis5001 4-0031':0 "
-        "[fmt:SGRBG10_1X10/1296x968]\"",
-        {});
+  }
 
   ss << fmt::format("rkvisrc do-timestamp=1 ! ");
   ss << fmt::format(

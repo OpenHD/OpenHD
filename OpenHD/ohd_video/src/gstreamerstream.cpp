@@ -1141,9 +1141,10 @@ std::string GStreamerStream::create_source_encode_pipeline(
   } else if (camera.camera_type == X_CAM_TYPE_ORQA_HORNET) {
     openhd::log::get_default()->warn("Using ORQA HORNET camera type.");
     pipeline << OHDGstHelper::create_orqa_camera1_stream(3, setting);
-  } else if (camera.camera_type == X_CAM_TYPE_ROCKCHIP_RV110X) {
+  } else if (camera.requires_rockchip_rv_pipeline()) {
     openhd::log::get_default()->warn("Using Rockchip RV camera type.");
-    pipeline << OHDGstHelper::createRv1106Stream(setting);
+    pipeline << OHDGstHelper::createRv1106Stream(
+        setting, camera.camera_type == X_CAM_TYPE_ROCKCHIP_RV110X);
   } else if (camera.requires_rockchip1126_mpp_csi_pipeline()) {
     openhd::log::get_default()->warn("Using Rockchip RV1126 CSI camera type.");
     pipeline << OHDGstHelper::createRv1126Stream(setting);

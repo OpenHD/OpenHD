@@ -106,6 +106,19 @@ std::optional<CameraSettings> CameraHolder::impl_deserialize(
     parsed_settings->ip_camera_address = DEFAULT_IP_CAMERA_ADDRESS;
   }
   if (parsed_settings.has_value()) {
+    if (m_camera.camera_type == X_CAM_TYPE_LUCKFOX_SC3336) {
+      auto& format = parsed_settings->streamed_video_format;
+      const auto supported = m_camera.get_supported_resolutions();
+      if (std::none_of(supported.begin(), supported.end(), [&](const auto& mode) {
+            return mode.width_px == format.width &&
+                   mode.height_px == format.height && mode.fps == format.framerate;
+          })) {
+        const auto fallback = create_default().streamed_video_format;
+        format.width = fallback.width;
+        format.height = fallback.height;
+        format.framerate = fallback.framerate;
+      }
+    }
     if (!valid_scale(parsed_settings->video_scale)) parsed_settings->video_scale = 0;
     if (missing_rpi_libcamera_sensor_mode) {
       parsed_settings->rpi_libcamera_sensor_mode =

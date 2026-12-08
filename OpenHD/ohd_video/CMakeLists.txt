@@ -270,6 +270,13 @@ target_include_directories(test_x21_camera_detection PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../ohd_common/inc
         ${CMAKE_CURRENT_SOURCE_DIR}/../settings/generated)
 add_dependencies(test_x21_camera_detection generate_camera_registry)
+add_executable(test_luckfox_camera_detection test/test_luckfox_camera_detection.cpp)
+target_include_directories(test_luckfox_camera_detection PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/inc ${CMAKE_CURRENT_BINARY_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../ohd_common/inc
+        ${CMAKE_CURRENT_SOURCE_DIR}/../settings/generated)
+add_dependencies(test_luckfox_camera_detection generate_camera_registry)
+target_compile_options(test_luckfox_camera_detection PRIVATE -UNDEBUG)
 add_executable(test_rtp_nalu_bounds test/test_rtp_nalu_bounds.cpp
         ../ohd_common/src/config_paths.cpp)
 target_link_libraries(test_rtp_nalu_bounds OHDVideoLib)

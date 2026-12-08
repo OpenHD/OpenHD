@@ -131,7 +131,10 @@ struct XCamera {
   bool requires_nxp_imx8_v4l2_pipeline() const {
     return camera_type >= 130 && camera_type < 140;
   }
-  bool requires_rockchip_rv_pipeline() const { return camera_type == 140; }
+  bool requires_rockchip_rv_pipeline() const {
+    return camera_type == X_CAM_TYPE_ROCKCHIP_RV110X ||
+           camera_type == X_CAM_TYPE_LUCKFOX_SC3336;
+  }
   bool requires_rockchip1126_mpp_csi_pipeline() const {
     return camera_type == X_CAM_TYPE_ROCKCHIP_RV1126_CSI ||
            camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY ||

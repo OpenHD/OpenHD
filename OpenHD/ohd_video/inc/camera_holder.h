@@ -295,7 +295,8 @@ class CameraHolder :
         m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462 &&
         std::filesystem::exists(zero3w_imx290_media_helper);
     const bool rk356x_imx477 = m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477;
-    if (zero3w_imx519 || zero3w_imx290 || rk356x_imx477) {
+    if (zero3w_imx519 || zero3w_imx290 || rk356x_imx477 ||
+        m_camera.camera_type == X_CAM_TYPE_LUCKFOX_SC3336) {
       const auto supported = m_camera.get_supported_resolutions();
       if (std::none_of(supported.begin(), supported.end(), [&](const auto& mode) {
             return mode.width_px == width && mode.height_px == height &&
