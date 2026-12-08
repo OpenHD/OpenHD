@@ -52,6 +52,7 @@ struct AirCameraGenericSettings {
   int ip_camera_bitrate_mbits = 2;
   // Default camera type(s) depend on platform - see below
   int primary_camera_type = 0;
+  bool pico_camera_manual = false;
   int secondary_camera_type = 0;
   // Audio can be enabled, in which case gstreamer hopefully picks up the right
   // audio source via autoaudiosrc

@@ -85,7 +85,7 @@ def outputs(doc):
     imagewriter['camera']['firmwareDefaults'] = {
         board['id']: {'label': by_id[default_types[board['platformId']]].get('ui_label', by_id[default_types[board['platformId']]]['name']),
                       'resolution': default_resolution(by_id[default_types[board['platformId']]]),
-                      'autoDetect': board['platformId'] in (28, 30, 51)}
+                      'autoDetect': board['platformId'] in (25, 28, 30, 51)}
         for board in boards
     }
     imagewriter['cameraResolution']['defaultByCameraValue'] = {

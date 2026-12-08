@@ -41,7 +41,7 @@ extern AirCameraGenericSettings g_airCameraGenericSettings;
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     AirCameraGenericSettings, switch_primary_and_secondary, auto_link_bitrate,
     dualcam_primary_video_allocated_bandwidth_perc, primary_camera_type,
-    secondary_camera_type, enable_audio, audio_device,
+    secondary_camera_type, pico_camera_manual, enable_audio, audio_device,
     audio_mic_gain_percent, ip_camera_bitrate_mbits);
 
 struct SysutilCameraOverrides {
@@ -118,7 +118,7 @@ AirCameraGenericSettingsHolder::impl_deserialize(
                                    : std::nullopt);
     return parsed;
   }
-  if (OHDPlatform::instance().is_luckfox_pico() &&
+  if (OHDPlatform::instance().is_luckfox_pico() && !parsed->pico_camera_manual &&
       XCamera{parsed->primary_camera_type, 0, 0}.requires_rockchip_rv_pipeline()) {
     if (const auto sensor = openhd::luckfox::detect_sensor())
       parsed->primary_camera_type = sensor->type;
@@ -196,13 +196,12 @@ AirCameraGenericSettings AirCameraGenericSettingsHolder::create_default()
         x_cam_type_to_string(ret.secondary_camera_type));
   }
 
-  if (OHDPlatform::instance().is_luckfox_pico() &&
-      (!sysutil_overrides.primary ||
-       XCamera{ret.primary_camera_type, 0, 0}.requires_rockchip_rv_pipeline())) {
-    if (const auto sensor = openhd::luckfox::detect_sensor())
-      ret.primary_camera_type = sensor->type;
-    else if (!sysutil_overrides.primary)
-      ret.primary_camera_type = X_CAM_TYPE_ROCKCHIP_RV110X;
+  if (OHDPlatform::instance().is_luckfox_pico()) {
+    ret.pico_camera_manual = sysutil_overrides.primary.has_value();
+    if (!ret.pico_camera_manual) {
+      const auto sensor = openhd::luckfox::detect_sensor();
+      ret.primary_camera_type = sensor ? sensor->type : X_CAM_TYPE_ROCKCHIP_RV110X;
+    }
     return ret;
   }
 

@@ -907,7 +907,7 @@
       "luckfox-pico": {
         "label": "MIS5001",
         "resolution": "1280x720@60",
-        "autoDetect": false
+        "autoDetect": true
       },
       "luckfox-lyra": {
         "label": "Dummy (debug)",

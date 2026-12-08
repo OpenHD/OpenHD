@@ -286,9 +286,7 @@ OHDVideoAir::get_all_camera_settings() {
     auto cb1 = [this, detected_primary](std::string, int value) {
       if (detected_primary)
         return value == m_generic_settings->get_settings().primary_camera_type;
-      if (OHDPlatform::instance().is_x20() ||
-          OHDPlatform::instance().is_luckfox_pico())
-        return false;
+      if (OHDPlatform::instance().is_x20()) return false;
       return x_set_camera_type(true, value);
     };
     auto cb2 = [this](std::string, int value) {
@@ -327,7 +325,8 @@ OHDVideoAir::get_all_camera_settings() {
         seen.push_back(camera.type);
         choices.push_back({{"value",camera.type},{"label",camera.label}});
       }
-      const bool fixed=detected_primary || OHDPlatform::instance().is_x20() || OHDPlatform::instance().is_luckfox_pico();
+      const bool fixed = detected_primary || OHDPlatform::instance().is_x20() ||
+                         (i == 1 && OHDPlatform::instance().is_luckfox_pico());
       return nlohmann::json{{"choices",choices},{"readOnly",fixed},{"enforce",true},
           {"minimum",0},{"maximum",255},{"apply","restart-or-reboot"}};
     };
@@ -832,6 +831,11 @@ bool OHDVideoAir::x_set_camera_type(bool primary, int cam_type) {
   bool reboot_required = false;
   const auto& old = m_generic_settings->get_settings();
   const auto& platform = OHDPlatform::instance();
+  if (platform.is_luckfox_pico() &&
+      (!primary || (cam_type != X_CAM_TYPE_EXTERNAL_IP &&
+                    !XCamera{cam_type, 0, 0}.requires_rockchip_rv_pipeline()))) {
+    return false;
+  }
   const bool ochin = platform.platform_type == X_PLATFORM_TYPE_RADXA_CM3_OCHIN;
   // SysUtils must also remove the previous Zero 3W overlay when leaving CSI.
   const bool zero3w_csi_change =
@@ -865,7 +869,9 @@ bool OHDVideoAir::x_set_camera_type(bool primary, int cam_type) {
   }
 
   if (primary) {
-    m_generic_settings->unsafe_get_settings().primary_camera_type = cam_type;
+    auto& settings = m_generic_settings->unsafe_get_settings();
+    settings.primary_camera_type = cam_type;
+    if (platform.is_luckfox_pico()) settings.pico_camera_manual = true;
     openhd::LinkActionHandler::instance().set_cam_info_type(0, cam_type);
   } else {
     m_generic_settings->unsafe_get_settings().secondary_camera_type = cam_type;
