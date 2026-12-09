@@ -447,3 +447,80 @@
 
      /* two pass register patch */
      if (frm->save_pass1)
+--- a/mpp/hal/rkenc/h265e/hal_h265e_vepu511.c
++++ b/mpp/hal/rkenc/h265e/hal_h265e_vepu511.c
+@@ -2122,6 +2122,64 @@
+     regs->reg_param.common.prmd_intra_lamb_ofst.lambda_chroma_offset = 11;
+ }
+
++static void setup_vepu511_hevc_refresh_roi(H265eV511HalContext *ctx,
++                                            H265eV511RegSet *regs, RK_U32 phase)
++{
++    const MppEncRcCfg *rc = &ctx->cfg->rc;
++    const MppEncROICfg *quality = ctx->roi_data;
++    const RK_U32 w = ctx->cfg->prep.width;
++    const RK_U32 h = ctx->cfg->prep.height;
++    const RK_U32 columns = rc->refresh_mode == MPP_ENC_RC_INTRA_REFRESH_COL;
++    const RK_U32 extent = columns ? w : h;
++    const RK_U32 step = 64 * rc->refresh_num;
++    const RK_U32 start = phase * step;
++    const RK_U32 begin = start - MPP_MIN(start, 128);
++    const RK_U32 end = MPP_MIN(start + step, extent);
++    Vepu511RoiCfg *hw_roi = &regs->reg_rc_roi.roi_cfg;
++    MppEncROIRegion regions[VEPU511_MAX_ROI_NUM] = { 0 };
++    MppEncROICfg roi = { .number = 1, .regions = regions };
++
++    if (start >= extent)
++        return;
++
++    regions[0].x = columns ? begin : 0;
++    regions[0].y = columns ? 0 : begin;
++    regions[0].w = columns ? end - begin : w;
++    regions[0].h = columns ? h : end - begin;
++    regions[0].intra = 1;
++    regions[0].area_map_en = 1;
++
++    if (quality && quality->regions && quality->number) {
++        const MppEncROIRegion *first = &quality->regions[0];
++        const RK_U32 count = MPP_MIN(quality->number, VEPU511_MAX_ROI_NUM - 2);
++        const RK_U32 left = MPP_MAX(first->x, regions[0].x);
++        const RK_U32 top = MPP_MAX(first->y, regions[0].y);
++        const RK_U32 right = MPP_MIN(first->x + first->w, regions[0].x + regions[0].w);
++        const RK_U32 bottom = MPP_MIN(first->y + first->h, regions[0].y + regions[0].h);
++
++        memcpy(&regions[1], quality->regions, count * sizeof(*regions));
++        roi.number += count;
++        if (right > left && bottom > top) {
++            /* OpenHD's main quality region also retains its QP inside the sweep. */
++            MppEncROIRegion *overlap = &regions[roi.number++];
++            *overlap = *first;
++            overlap->x = left;
++            overlap->y = top;
++            overlap->w = right - left;
++            overlap->h = bottom - top;
++            overlap->intra = 1;
++        }
++    }
++
++    if (vepu511_set_roi(hw_roi, &roi, w, h))
++        return;
++
++    /* Highest priority for the intersection, then the strip, then quality ROIs. */
++    hw_roi->regions[0].roi_base.roi_pri = 0x1e;
++    for (RK_U32 i = 1; i < roi.number; i++)
++        hw_roi->regions[i].roi_base.roi_pri = regions[i].intra ? 0x1f : 0x1d;
++}
++
+ MPP_RET hal_h265e_vepu511_gen_regs(void *hal, HalEncTask *task)
+ {
+     H265eV511HalContext *ctx = (H265eV511HalContext *)hal;
+@@ -2173,6 +2231,8 @@
+     if (ctx->osd_cfg.osd_data3)
+         vepu511_set_osd(&ctx->osd_cfg);
+
+-    if (ctx->roi_data)
++    if (frm->is_i_refresh)
++        setup_vepu511_hevc_refresh_roi(ctx, regs, frm->seq_idx % ctx->cfg->rc.gop);
++    else if (ctx->roi_data)
+         vepu511_set_roi(&regs->reg_rc_roi.roi_cfg, ctx->roi_data,
+                         ctx->cfg->prep.width, ctx->cfg->prep.height);
