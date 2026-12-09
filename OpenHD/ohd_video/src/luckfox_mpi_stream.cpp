@@ -189,14 +189,40 @@ class RockchipMppStream::Impl {
       check(RK_MPI_VENC_GetRcParam(0, &parameters), "Read encoder QP");
       const auto minimum = std::clamp(qp_min.load(), 0, 48);
       const auto maximum = std::clamp(qp_max.load(), std::max(8, minimum), 51);
-      if (h265) {
-        parameters.stParamH265.u32MinQp = parameters.stParamH265.u32MinIQp = minimum;
-        parameters.stParamH265.u32MaxQp = parameters.stParamH265.u32MaxIQp = maximum;
-      } else {
-        parameters.stParamH264.u32MinQp = parameters.stParamH264.u32MinIQp = minimum;
-        parameters.stParamH264.u32MaxQp = parameters.stParamH264.u32MaxIQp = maximum;
-      }
+      const bool sc3336 = owner.m_camera_holder->get_camera().camera_type ==
+                          X_CAM_TYPE_LUCKFOX_SC3336;
+      const auto set_qp = [&](auto& qp) {
+        qp.u32MinQp = qp.u32MinIQp = minimum;
+        qp.u32MaxQp = qp.u32MaxIQp = maximum;
+        if (sc3336) {
+          // Keep the keyframe from consuming most of a short GOP's bit
+          // budget. The user's QP bounds still take precedence.
+          const auto keyframe_floor = std::clamp(30, minimum, maximum);
+          qp.u32MinIQp = keyframe_floor;
+          qp.u32FrmMinIQp = keyframe_floor;
+          qp.u32FrmMaxIQp = std::clamp(
+              qp.u32FrmMaxIQp, static_cast<RK_U32>(keyframe_floor),
+              static_cast<RK_U32>(maximum));
+        }
+      };
+      if (h265) set_qp(parameters.stParamH265);
+      else set_qp(parameters.stParamH264);
       check(RK_MPI_VENC_SetRcParam(0, &parameters), "Set encoder QP");
+      if (sc3336) {
+        // Bound scene-change bursts in proportion to the current bitrate.
+        // Allow one re-encode through the SDK's default rate control and keep
+        // the frame even if it still exceeds the threshold.
+        const auto frame_bits = static_cast<RK_U32>(bitrate.load()) * 1000 / fps;
+        VENC_SUPERFRAME_CFG_S strategy{};
+        strategy.enSuperFrmMode = SUPERFRM_REENCODE;
+        strategy.u32SuperIFrmBitsThr = frame_bits * 3;
+        strategy.u32SuperPFrmBitsThr = frame_bits * 2;
+        strategy.u32SuperBFrmBitsThr = strategy.u32SuperPFrmBitsThr;
+        strategy.enRcPriority = VENC_RC_PRIORITY_FRAMEBITS_FIRST;
+        const auto result = RK_MPI_VENC_SetSuperFrameStrategy(0, &strategy);
+        if (result != RK_SUCCESS)
+          log->warn("Could not configure Pico encoder burst limits: {}", result);
+      }
     }
     if (orientation_dirty.exchange(false)) {
       const int value = orientation;
