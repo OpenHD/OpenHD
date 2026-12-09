@@ -469,8 +469,17 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
       return set_keyframe_interval(value);
     };
     ret.push_back(openhd::Setting{
-        "KEYFRAME_I", openhd::IntSetting{get_settings().h26x_keyframe_interval,
-                                         c_keyframe_interval}});
+        "KEYFRAME_I", openhd::IntSetting{keyframe_interval_setting(),
+                                         c_keyframe_interval,
+                                         [this]() { return keyframe_interval_setting(); }},
+        [this]() {
+          if (uses_continuous_refresh_policy(get_settings().rockchip_impl) &&
+              get_settings().mpp_intra_refresh_enable) {
+            return nlohmann::json{{"minimum", 1}, {"maximum", 32},
+                                  {"description", "Intra-refresh blocks per frame while rolling refresh is enabled."}};
+          }
+          return nlohmann::json::object();
+        }});
   }
   if (true) {
     auto c_qp_min = [this](std::string, int value) {
@@ -564,7 +573,8 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
 #endif
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
   const bool zero3w_mpp =
-      m_camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type);
+      m_camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
+      m_camera.uses_rk356x_imx477(OHDPlatform::instance().platform_type);
   has_mpp_intra_refresh |= zero3w_mpp;
   if ((rv1126_mpp_camera &&
        get_settings().rockchip_impl == ROCKCHIP_IMPL_NATIVE_MPP) ||
@@ -584,10 +594,13 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
                   [this](std::string, int value) {
                     return set_mpp_intra_refresh_mode(value);
                   });
-    add_mpp_param("MPP_IR_NUM", get_settings().mpp_intra_refresh_num,
-                  [this](std::string, int value) {
-                    return set_mpp_intra_refresh_num(value);
-                  });
+    ret.push_back(openhd::Setting{
+        "MPP_IR_NUM", openhd::IntSetting{
+                          get_settings().mpp_intra_refresh_num,
+                          [this](std::string, int value) {
+                            return set_mpp_intra_refresh_num(value);
+                          },
+                          [this]() { return get_settings().mpp_intra_refresh_num; }}});
   }
   if (true) {  // Always show intra, on libcamera without sw encode it
                // unfortunately is 'just not mapped' and ignored.

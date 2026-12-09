@@ -1,3 +1,20 @@
+--- a/mpp/base/mpp_enc_refs.c
++++ b/mpp/base/mpp_enc_refs.c
+@@ -314,5 +314,6 @@
+     if (p->refresh_length) {
+-        frm->is_i_refresh = ((frm->seq_idx  % p->igop) < p->refresh_length) && p->cpb.seq_cnt > 1;
+-        frm->is_i_recovery = !(frm->seq_idx  % p->igop)  && p->cpb.seq_cnt > 1;
++        RK_U32 phase = frm->seq_idx % p->igop;
++        frm->is_i_refresh = !frm->is_idr && phase < p->refresh_length;
++        frm->is_i_recovery = !frm->is_idr && !phase;
+     } else
+         frm->is_i_refresh = 0;
+@@ -716,4 +717,4 @@
+-    if (len < p->igop) {
++    if (len <= p->igop) {
+         p->refresh_length = len;
+     } else {
+         p->refresh_length = p->igop;
 --- a/mpp/codec/enc/h264/h264e_sei.c
 +++ b/mpp/codec/enc/h264/h264e_sei.c
 @@ -85,4 +85,6 @@

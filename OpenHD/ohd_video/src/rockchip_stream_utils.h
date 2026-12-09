@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <cstdint>
 #include <deque>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -24,12 +23,11 @@ struct IntraRefreshPlan {
   int gop;
   uint32_t idr_period;
 
-  // Skip the first GOP after an IDR. Each subsequent sweep reuses the
-  // previous two coding blocks to cover the boundary between strips.
+  // An IDR starts a new refresh cycle. Overlap the last two coding blocks
+  // at each strip boundary.
   std::optional<std::pair<int, int>> strip(int frame_in_idr_period) const {
-    if (frame_in_idr_period < gop) return std::nullopt;
-    const int phase = frame_in_idr_period % gop;
-    if (phase >= sweep_frames) return std::nullopt;
+    if (frame_in_idr_period <= 0) return std::nullopt;
+    const int phase = (frame_in_idr_period - 1) % sweep_frames;
     const int step = units * block_size;
     const int first = phase * step;
     const int start = std::max(0, first - 2 * block_size);
@@ -37,16 +35,15 @@ struct IntraRefreshPlan {
   }
 };
 
-inline IntraRefreshPlan intra_refresh_plan(int extent, bool h265, int units,
-                                          int requested_gop, int fps) {
+inline IntraRefreshPlan intra_refresh_plan(int extent, bool h265, int units) {
   const int block = h265 ? 64 : 16;
   const int blocks = std::max(1, (extent + block - 1) / block);
   units = std::clamp(units, 1, blocks);
   const int sweep_frames = (blocks + units - 1) / units;
-  const int gop = std::max({2, requested_gop, sweep_frames});
-  const auto idr_period = std::max(2LL * fps, gop + 1LL + sweep_frames);
-  return {extent, block, units, sweep_frames, gop,
-          static_cast<uint32_t>(std::min<long long>(idr_period, std::numeric_limits<int>::max()))};
+  // X20's default full-keyframe interval is separate from refresh density.
+  // Leave room for a complete sweep when using very narrow strips.
+  return {extent, block, units, sweep_frames, sweep_frames,
+          static_cast<uint32_t>(std::max(300, sweep_frames + 1))};
 }
 
 // Rockit carries capture PTS in monotonic microseconds. Preserve the sensor

@@ -490,7 +490,7 @@ class RockchipMppStream::Impl {
       const int extent = columns ? width : height;
       const auto refresh = openhd::mpp::intra_refresh_plan(
           extent, coding == MPP_VIDEO_CodingHEVC,
-          settings.mpp_intra_refresh_num, gop, configured_fps);
+          settings.mpp_intra_refresh_num);
       gop = refresh.gop;
       refresh_idr_period = refresh.idr_period;
       frames_until_refresh_idr = refresh_idr_period;

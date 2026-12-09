@@ -653,10 +653,35 @@ class CameraHolder :
     return true;
   }
   bool set_keyframe_interval(int value) {
+    if (uses_continuous_refresh_policy(get_settings().rockchip_impl) &&
+        get_settings().mpp_intra_refresh_enable)
+      return set_mpp_intra_refresh_num(value);
     if (!openhd::validate_rpi_keyframe_interval(value)) return false;
     unsafe_get_settings().h26x_keyframe_interval = value;
     persist();
     return true;
+  }
+  int keyframe_interval_setting() const {
+    const auto& settings = get_settings();
+    return uses_continuous_refresh_policy(settings.rockchip_impl) &&
+                   settings.mpp_intra_refresh_enable
+               ? settings.mpp_intra_refresh_num : settings.h26x_keyframe_interval;
+  }
+  bool uses_continuous_refresh_policy([[maybe_unused]] int backend) const {
+#ifdef OPENHD_ROCKCHIP_MPP_PRESENT
+    const auto& platform = OHDPlatform::instance();
+#ifdef OPENHD_PICO_MPI_PRESENT
+    if (m_camera.requires_rockchip_rv_pipeline()) return true;
+#endif
+    return m_camera.uses_zero3w_native_mpp(platform.platform_type) ||
+           m_camera.uses_rk356x_imx477(platform.platform_type) ||
+           (platform.is_x21() &&
+            backend == ROCKCHIP_IMPL_NATIVE_MPP &&
+            (m_camera.requires_rockchip1126_mpp_csi_pipeline() ||
+             m_camera.requires_rockchip1126_mpp_testsrc_pipeline()));
+#else
+    return false;
+#endif
   }
   bool set_intra_refresh_type(int value) {
     if (!openhd::validate_rpi_intra_refresh_type(value)) return false;
@@ -993,6 +1018,10 @@ class CameraHolder :
     if (OHDPlatform::instance().is_x20()) {
       // Better choice for the x20
       ret.h26x_keyframe_interval = 8;
+    }
+    if (uses_continuous_refresh_policy(ret.rockchip_impl)) {
+      ret.mpp_intra_refresh_enable = true;
+      ret.mpp_intra_refresh_num = 8;
     }
     if (m_camera.requires_rockchip3_mpp_pipeline() ||
         m_camera.requires_rockchip5_mpp_pipeline()) {

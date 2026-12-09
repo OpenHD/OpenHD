@@ -141,8 +141,7 @@ class RockchipMppStream::Impl {
     rate.u32Gop = std::max(1, s.h26x_keyframe_interval);
     if (refresh_enabled) {
       refresh = openhd::mpp::intra_refresh_plan(
-          refresh_columns ? width : height, h265, s.mpp_intra_refresh_num,
-          s.h26x_keyframe_interval, fps);
+          refresh_columns ? width : height, h265, s.mpp_intra_refresh_num);
       rate.u32Gop = std::min<RK_U32>(refresh.idr_period, 65536);
       log->info("Pico cyclic intra refresh: {} {} per frame, {} frames per sweep, "
                 "sweep every {} frames, IDR every {} frames",
@@ -179,7 +178,7 @@ class RockchipMppStream::Impl {
       const auto& settings = owner.m_camera_holder->get_settings();
       owner.m_output_cb(owner.m_camera_holder->get_camera().index,
           openhd::FragmentedVideoFrame{std::move(fragments), capture_time,
-              settings.enable_ultra_secure_encryption, nullptr, false, keyframe});
+              settings.enable_ultra_secure_encryption, nullptr, refresh_enabled, keyframe});
     });
     const auto& camera = owner.m_camera_holder->get_camera();
     openhd::LinkActionHandler::CamInfo info{true, static_cast<uint8_t>(camera.index),
