@@ -700,15 +700,19 @@ void OHDVideoAir::on_video_data(
     // {}",stream_index,fragmented_video_frame.rtp_fragments.size());
     auto& forwarder = stream_index == 0 ? m_primary_video_forwarder
                                         : m_secondary_video_forwarder;
+    // An unresolved USB peer can fill its transmit socket during a burst.
+    // Keep that peer from holding up the camera worker and other receivers.
     for (auto& fragment : fragmented_video_frame.rtp_fragments) {
-      forwarder->forwardPacketViaUDP(fragment->data(), fragment->size());
+      forwarder->forwardPacketViaUDP(fragment->data(), fragment->size(),
+                                     /*nonblocking=*/true);
     }
     if (fragmented_video_frame.dirty_frame) {
       auto fragments =
           make_fragments(fragmented_video_frame.dirty_frame->data(),
                          fragmented_video_frame.dirty_frame->size());
       for (auto& fragment : fragments) {
-        forwarder->forwardPacketViaUDP(fragment->data(), fragment->size());
+        forwarder->forwardPacketViaUDP(fragment->data(), fragment->size(),
+                                       /*nonblocking=*/true);
       }
     }
   }

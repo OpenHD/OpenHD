@@ -25,6 +25,7 @@
 #include "openhd_udp.h"
 #include <spdlog/spdlog.h>
 #include <array>
+#include <cerrno>
 #include <stdexcept>
 #include <utility>
 #ifndef _WIN32
@@ -43,12 +44,21 @@ sockaddr_in destination(const std::string& address, int port) {
   return result;
 }
 bool send_packet(openhd::net::Socket socket, const sockaddr_in& address,
-                 const uint8_t* packet, std::size_t size) {
+                 const uint8_t* packet, std::size_t size,
+                 bool nonblocking = false) {
   if (size > openhd::UDPReceiver::UDP_PACKET_MAX_SIZE)
     throw std::invalid_argument("UDP datagram too large");
+  int flags = 0;
+#ifndef _WIN32
+  if (nonblocking) flags = MSG_DONTWAIT;
+#endif
   const auto sent = sendto(socket, reinterpret_cast<const char*>(packet),
-                           static_cast<int>(size), 0,
+                           static_cast<int>(size), flags,
                            reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+#ifndef _WIN32
+  if (sent < 0 && nonblocking && (errno == EAGAIN || errno == EWOULDBLOCK))
+    return false;
+#endif
   if (sent < 0 || static_cast<std::size_t>(sent) != size)
     get_console()->warn("UDP send failed: {}", openhd::net::error_message());
   return sent >= 0 && static_cast<std::size_t>(sent) == size;
@@ -64,8 +74,10 @@ openhd::UDPForwarder::UDPForwarder(std::string address, int port)
     throw std::runtime_error("UDP socket: " + net::error_message());
 }
 openhd::UDPForwarder::~UDPForwarder() { net::close_socket(sockfd); }
-bool openhd::UDPForwarder::forwardPacketViaUDP(const uint8_t* packet, std::size_t size) const {
-  return send_packet(sockfd, saddr, packet, size);
+bool openhd::UDPForwarder::forwardPacketViaUDP(const uint8_t* packet,
+                                             std::size_t size,
+                                             bool nonblocking) const {
+  return send_packet(sockfd, saddr, packet, size, nonblocking);
 }
 
 void openhd::UDPMultiForwarder::addForwarder(const std::string &client_addr,
@@ -98,10 +110,10 @@ void openhd::UDPMultiForwarder::removeForwarder(const std::string &client_addr,
 }
 
 void openhd::UDPMultiForwarder::forwardPacketViaUDP(
-    const uint8_t *packet, const std::size_t packetSize) {
+    const uint8_t *packet, const std::size_t packetSize, bool nonblocking) {
   std::lock_guard<std::mutex> guard(udpForwardersLock);
   for (const auto &udpForwarder : udpForwarders) {
-    udpForwarder->forwardPacketViaUDP(packet, packetSize);
+    udpForwarder->forwardPacketViaUDP(packet, packetSize, nonblocking);
   }
 }
 

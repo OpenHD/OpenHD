@@ -50,7 +50,8 @@ class UDPForwarder {
   UDPForwarder(const UDPForwarder &) = delete;
   UDPForwarder &operator=(const UDPForwarder &) = delete;
   ~UDPForwarder();
-  bool forwardPacketViaUDP(const uint8_t *packet, std::size_t packetSize) const;
+  bool forwardPacketViaUDP(const uint8_t *packet, std::size_t packetSize,
+                           bool nonblocking = false) const;
 
  private:
   struct sockaddr_in saddr {};
@@ -82,7 +83,8 @@ class UDPMultiForwarder {
   /**
    * Forward data to all added IP::Port tuples via UDP
    */
-  void forwardPacketViaUDP(const uint8_t *packet, std::size_t packetSize);
+  void forwardPacketViaUDP(const uint8_t *packet, std::size_t packetSize,
+                           bool nonblocking = false);
   [[nodiscard]] const std::list<std::unique_ptr<UDPForwarder>> &getForwarders()
       const;
 
