@@ -209,13 +209,24 @@ class RockchipMppStream::Impl {
       check(RK_MPI_VENC_GetRcParam(0, &parameters), "Read encoder QP");
       const auto minimum = std::clamp(qp_min.load(), 0, 48);
       const auto maximum = std::clamp(qp_max.load(), std::max(8, minimum), 51);
-      if (h265) {
-        parameters.stParamH265.u32MinQp = parameters.stParamH265.u32MinIQp = minimum;
-        parameters.stParamH265.u32MaxQp = parameters.stParamH265.u32MaxIQp = maximum;
-      } else {
-        parameters.stParamH264.u32MinQp = parameters.stParamH264.u32MinIQp = minimum;
-        parameters.stParamH264.u32MaxQp = parameters.stParamH264.u32MaxIQp = maximum;
-      }
+      // Periodic IDRs still serve late joiners. Raise their minimum QP during
+      // cyclic refresh so a single IDR spends less of the CBR budget.
+      const auto intra_minimum =
+          refresh_enabled ? std::clamp(30, minimum, maximum) : minimum;
+      const auto set_qp_limits = [minimum, maximum, intra_minimum](auto& qp) {
+        qp.u32MinQp = minimum;
+        qp.u32MinIQp = intra_minimum;
+        qp.u32MaxQp = qp.u32MaxIQp = maximum;
+        // The frame limits are separate in Rockit. The stock limits clamp
+        // frame QP even when the configured range allows CBR to adjust further.
+        qp.u32FrmMinQp = minimum;
+        qp.u32FrmMinIQp = intra_minimum;
+        qp.u32FrmMaxQp = qp.u32FrmMaxIQp = maximum;
+      };
+      if (h265)
+        set_qp_limits(parameters.stParamH265);
+      else
+        set_qp_limits(parameters.stParamH264);
       check(RK_MPI_VENC_SetRcParam(0, &parameters), "Set encoder QP");
     }
     if (orientation_dirty.exchange(false)) {
