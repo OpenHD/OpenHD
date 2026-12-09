@@ -281,3 +281,169 @@
      mpp_buffer_sync_end(ctx->roi_buf);
  
  RET:
+--- a/mpp/hal/rkenc/h264e/hal_h264e_vepu511.c
++++ b/mpp/hal/rkenc/h264e/hal_h264e_vepu511.c
+@@ -95,9 +95,6 @@
+
+     /* roi */
+     void                    *roi_data;
+-    MppBufferGroup          roi_grp;
+-    MppBuffer               roi_base_cfg_buf;
+-    RK_S32                  roi_base_buf_size;
+
+     /* two-pass deflicker */
+     MppBuffer               buf_pass1;
+@@ -189,17 +186,6 @@
+     if (p->hw_recn) {
+         hal_bufs_deinit(p->hw_recn);
+         p->hw_recn = NULL;
+-    }
+-
+-    if (p->roi_base_cfg_buf) {
+-        mpp_buffer_put(p->roi_base_cfg_buf);
+-        p->roi_base_cfg_buf = NULL;
+-        p->roi_base_buf_size = 0;
+-    }
+-
+-    if (p->roi_grp) {
+-        mpp_buffer_group_put(p->roi_grp);
+-        p->roi_grp = NULL;
+     }
+
+     if (p->offsets) {
+@@ -1315,88 +1301,33 @@
+     hal_h264e_dbg_func("leave\n");
+ }
+
+-static MPP_RET setup_vepu511_intra_refresh(HalVepu511RegSet *regs, HalH264eVepu511Ctx *ctx, RK_U32 refresh_idx)
+-{
+-    MPP_RET ret = MPP_OK;
+-    RK_U32 mb_w = ctx->sps->pic_width_in_mbs;
+-    RK_U32 mb_h = ctx->sps->pic_height_in_mbs;
+-    RK_U32 w = mb_w * 16;
+-    RK_U32 h = mb_h * 16;
+-    MppEncROIRegion *region = NULL;
+-    RK_U32 refresh_num = ctx->cfg->rc.refresh_num;
+-    RK_U32 stride_h = MPP_ALIGN(mb_w, 4);
+-    RK_U32 stride_v = MPP_ALIGN(mb_h, 4);
+-    RK_U32 roi_base_buf_size = stride_h * stride_v * 8;
+-    RK_U32 i = 0;
+-
+-    hal_h264e_dbg_func("enter\n");
+-
+-    if (!ctx->cfg->rc.refresh_en) {
+-        ret = MPP_ERR_VALUE;
+-        goto RET;
+-    }
+-
+-    if (NULL == ctx->roi_base_cfg_buf) {
+-        if (NULL == ctx->roi_grp)
+-            mpp_buffer_group_get_internal(&ctx->roi_grp, MPP_BUFFER_TYPE_ION);
+-        mpp_buffer_get(ctx->roi_grp, &ctx->roi_base_cfg_buf, roi_base_buf_size);
+-        ctx->roi_base_buf_size = roi_base_buf_size;
+-    }
+-
+-    mpp_assert(ctx->roi_base_cfg_buf);
+-    void *base_cfg_buf = mpp_buffer_get_ptr(ctx->roi_base_cfg_buf);
+-    Vepu511RoiH264BsCfg base_cfg;
+-    Vepu511RoiH264BsCfg *base_cfg_ptr = (Vepu511RoiH264BsCfg *)base_cfg_buf;
+-
+-    base_cfg.force_intra = 0;
+-    base_cfg.qp_adj_en   = 1;
+-
+-    for (i = 0; i < stride_h * stride_v; i++, base_cfg_ptr++)
+-        memcpy(base_cfg_ptr, &base_cfg, sizeof(base_cfg));
+-
+-    region = mpp_calloc(MppEncROIRegion, 1);
+-
+-    if (NULL == region) {
+-        mpp_err_f("Failed to calloc for MppEncROIRegion !\n");
+-        ret = MPP_ERR_MALLOC;
+-    }
+-
+-    if (ctx->cfg->rc.refresh_mode == MPP_ENC_RC_INTRA_REFRESH_ROW) {
+-        region->x = 0;
+-        region->w = w;
+-        if (refresh_idx > 0) {
+-            region->y = refresh_idx * 16 * refresh_num - 32;
+-            region->h = 16 * refresh_num + 32;
+-        } else {
+-            region->y = refresh_idx * 16 * refresh_num;
+-            region->h = 16 * refresh_num;
+-        }
+-        regs->reg_frm.common.me_rnge.cime_srch_uph = 1;
+-    } else if (ctx->cfg->rc.refresh_mode == MPP_ENC_RC_INTRA_REFRESH_COL) {
+-        region->y = 0;
+-        region->h = h;
+-        if (refresh_idx > 0) {
+-            region->x = refresh_idx * 16 * refresh_num - 32;
+-            region->w = 16 * refresh_num + 32;
+-        } else {
+-            region->x = refresh_idx * 16 * refresh_num;
+-            region->w = 16 * refresh_num;
+-        }
+-        regs->reg_frm.common.me_rnge.cime_srch_dwnh = 1;
+-    }
+-
+-    region->intra = 1;
+-    region->quality = -ctx->cfg->rc.qp_delta_ip;
+-
+-    region->area_map_en = 1;
+-    region->qp_area_idx = 1;
+-    region->abs_qp_en = 0;
+-
+-    vepu5xx_h264_set_one_roi(base_cfg_buf, region, w, h);
+-    mpp_free(region);
+-RET:
+-    hal_h264e_dbg_func("leave, ret %d\n", ret);
+-    return ret;
++static void setup_vepu511_intra_refresh(HalVepu511RegSet *regs,
++                                       HalH264eVepu511Ctx *ctx, RK_U32 phase)
++{
++    const MppEncRcCfg *rc = &ctx->cfg->rc;
++    const MppEncROICfg *roi = ctx->roi_data;
++    const RK_U32 w = ctx->sps->pic_width_in_mbs;
++    const RK_U32 h = ctx->sps->pic_height_in_mbs;
++    const RK_U32 columns = rc->refresh_mode == MPP_ENC_RC_INTRA_REFRESH_COL;
++    const RK_U32 extent = columns ? w : h;
++    const RK_U32 start = phase * rc->refresh_num;
++    const RK_U32 begin = start - MPP_MIN(start, 2);
++    const RK_U32 end = MPP_MIN(extent, start + rc->refresh_num);
++    const RK_U32 slot = roi ? MPP_MIN(roi->number, VEPU511_MAX_ROI_NUM - 1) : 0;
++    Vepu511RoiRegion *reg = &regs->reg_rc_roi.roi_cfg.regions[slot];
++
++    if (start >= extent)
++        return;
++
++    /* Program the register ROI table that VEPU511 actually consumes. */
++    memset(reg, 0, sizeof(*reg));
++    reg->roi_pos_lt.roi_lt_x = columns ? begin : 0;
++    reg->roi_pos_lt.roi_lt_y = columns ? 0 : begin;
++    reg->roi_pos_rb.roi_rb_x = columns ? end : w;
++    reg->roi_pos_rb.roi_rb_y = columns ? h : end;
++    reg->roi_base.roi_en = 1;
++    reg->roi_base.roi_pri = 0x1f;
++    reg->roi_mdc0.h264.roi_mdc_intra16 = 1;
+ }
+
+ static void setup_vepu511_recn_refr(HalH264eVepu511Ctx *ctx, HalVepu511RegSet *regs)
+@@ -2073,9 +2004,6 @@
+     setup_vepu511_split(regs, cfg);
+     setup_vepu511_me(ctx);
+
+-    if (frm->is_i_refresh)
+-        setup_vepu511_intra_refresh(regs, ctx, frm->seq_idx % cfg->rc.gop);
+-
+     setup_vepu511_ext_line_buf(regs, ctx);
+
+     if (ctx->osd_cfg.osd_data3)
+@@ -2084,6 +2012,9 @@
+     if (ctx->roi_data)
+         vepu511_set_roi(&ctx->regs_set->reg_rc_roi.roi_cfg, ctx->roi_data,
+                         ctx->cfg->prep.width, ctx->cfg->prep.height);
++
++    if (frm->is_i_refresh)
++        setup_vepu511_intra_refresh(regs, ctx, frm->seq_idx % cfg->rc.gop);
+
+     /* two pass register patch */
+     if (frm->save_pass1)
