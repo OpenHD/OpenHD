@@ -52,6 +52,8 @@
 #include <vector>
 #include <atomic>
 #include <cerrno>
+#include <dirent.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <poll.h>
 #include <sys/socket.h>
@@ -889,9 +891,12 @@ int main(int argc, char *argv[]) {
       ohdInterface.reset();
       m_console->debug("Terminating ohd_interface - end");
     }
-    // X21 starts OpenHD directly from its firmware launcher without a service
-    // supervisor. Re-exec after teardown when a setting requests a restart.
-    if (terminate_due_to_internal_error && !quit && platform.is_x21()) {
+    // These firmware launchers start OpenHD without a service supervisor.
+    // Re-exec after teardown and keep the launcher's PID valid.
+    if (terminate_due_to_internal_error && !quit &&
+        (platform.is_x21() ||
+         (platform.is_luckfox_pico() &&
+          openhd::TerminateHelper::instance().terminate_reason() == "CameraType"))) {
       dashboard_action = openhd::ui::DashboardAction::Restart;
     } else if (terminate_due_to_internal_error) {
       reporter.report(openhd::State::Error);
@@ -912,6 +917,19 @@ int main(int argc, char *argv[]) {
   openhd::remove_currently_running_file();
   openhd::ui::shutdown_ncurses();
   if (dashboard_action == openhd::ui::DashboardAction::Restart) {
+    if (platform.is_luckfox_pico()) {
+      // Start with fresh sockets and device handles while keeping the PID and
+      // the firmware launcher's log redirection.
+      if (auto* descriptors = opendir("/proc/self/fd")) {
+        while (const auto* entry = readdir(descriptors)) {
+          char* end = nullptr;
+          const auto fd = std::strtol(entry->d_name, &end, 10);
+          if (*end == '\0' && fd > STDERR_FILENO)
+            fcntl(static_cast<int>(fd), F_SETFD, FD_CLOEXEC);
+        }
+        closedir(descriptors);
+      }
+    }
     execv("/proc/self/exe", argv);
     std::cerr << "Unable to restart OpenHD\n";
     return EXIT_FAILURE;
