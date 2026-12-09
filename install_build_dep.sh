@@ -64,7 +64,8 @@ fi
 }
 function install_x86_packages {
 # good, ugly and libav provide the encoders and decoders the video unit tests use.
-PLATFORM_PACKAGES="libunwind-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav"
+# python3-venv lets `make setup` create .venv on a fresh system.
+PLATFORM_PACKAGES="python3-venv libunwind-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav"
 PLATFORM_PACKAGES_REMOVE=""
 }
 function install_rock_packages {

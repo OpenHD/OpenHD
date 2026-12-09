@@ -56,7 +56,10 @@ function(openhd_collect_test_executables dir)
     endforeach()
     get_property(subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
     foreach(subdir IN LISTS subdirs)
-        if(NOT subdir MATCHES "/lib/")
+        # Compare inside the source tree only, so a checkout below some
+        # .../lib/... directory is not mistaken for third-party code.
+        file(RELATIVE_PATH relative "${CMAKE_SOURCE_DIR}" "${subdir}")
+        if(NOT relative MATCHES "(^|/)lib(/|$)")
             openhd_collect_test_executables("${subdir}")
         endif()
     endforeach()
