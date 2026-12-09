@@ -341,6 +341,9 @@ if(ENABLE_AIR AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
     openhd_add_test(test_video_output NAME test_video_output_raw)
     openhd_add_test(test_video_output NAME test_video_output_encoded ARGS encoded)
     openhd_add_test(test_video_output NAME test_video_output_rtp ARGS rtp)
+    # All three cases use UDP port 15600; never run them in parallel.
+    set_tests_properties(test_video_output_raw test_video_output_encoded test_video_output_rtp
+        PROPERTIES RESOURCE_LOCK udp_15600)
 endif()
 
 # Unit tests run by `make test` (ctest -L unit)

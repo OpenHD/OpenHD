@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Fetch MAVLink headers
         run: git submodule update --init OpenHD/ohd_telemetry/lib/mavlink-headers
       - run: make setup
