@@ -366,7 +366,9 @@ openhd_add_test(test_video_worker_log)
 if(ENABLE_AIR)
     openhd_add_test(test_hdmi_edid)
     openhd_add_test(test_rtp_nalu_bounds)
-    openhd_add_test(test_rtp_stream_isolation)
+    # Pushes about 640 MB through two packetizers at once: 0.3 s in Release,
+    # 20-60 s in the Debug coverage build with atomic counters (sonar.yml).
+    openhd_add_test(test_rtp_stream_isolation TIMEOUT 300)
 endif()
 if(ENABLE_AIR AND ENABLE_USB_CAMERAS AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
     openhd_add_test(test_usb_output)
