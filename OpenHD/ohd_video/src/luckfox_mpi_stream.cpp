@@ -78,6 +78,12 @@ class RockchipMppStream::Impl {
     height = f.height;
     fps = f.framerate;
     h265 = f.videoCodec == VideoCodec::H265;
+    refresh_enabled = s.mpp_intra_refresh_enable;
+    refresh_columns = s.mpp_intra_refresh_mode == 1;
+    refresh_position = 0;
+    const int block = h265 ? 64 : 16;
+    refresh_extent = refresh_columns ? width : height;
+    refresh_step = std::clamp(s.mpp_intra_refresh_num, 1, 32) * block;
     const bool sc3336 = owner.m_camera_holder->get_camera().camera_type ==
                         X_CAM_TYPE_LUCKFOX_SC3336;
     if (width <= 0 || height <= 0 || fps <= 0)
@@ -115,6 +121,7 @@ class RockchipMppStream::Impl {
     channel.stSize.u32Height = height;
     channel.enPixelFormat = RK_FMT_YUV420SP;
     channel.enCompressMode = COMPRESS_MODE_NONE;
+    channel.u32Depth = refresh_enabled ? 1 : 0;
     channel.stFrameRate.s32SrcFrameRate = -1;
     channel.stFrameRate.s32DstFrameRate = fps;
     check(RK_MPI_VI_SetChnAttr(0, 0, &channel), "Configure VI channel");
@@ -134,6 +141,15 @@ class RockchipMppStream::Impl {
     encoder.stRcAttr.enRcMode = h265 ? VENC_RC_MODE_H265CBR : VENC_RC_MODE_H264CBR;
     auto& rate = h265 ? encoder.stRcAttr.stH265Cbr : encoder.stRcAttr.stH264Cbr;
     rate.u32Gop = std::max(1, s.h26x_keyframe_interval);
+    if (refresh_enabled) {
+      // The rolling strip spreads intra coding across P-frames. Keep regular
+      // IDRs for receivers joining the stream or recovering after packet loss.
+      const int sweep_frames = (refresh_extent + refresh_step - 1) / refresh_step;
+      rate.u32Gop = std::max({static_cast<int>(rate.u32Gop), 2 * fps, sweep_frames + 1});
+      log->info("Pico cyclic intra refresh: {} pixels per {}, {} frames per sweep, IDR every {} frames",
+                refresh_step, refresh_columns ? "column strip" : "row strip",
+                sweep_frames, rate.u32Gop);
+    }
     rate.u32BitRate = bitrate;
     rate.u32StatTime = 1;
     rate.u32SrcFrameRateNum = rate.fr32DstFrameRateNum = fps;
@@ -152,8 +168,10 @@ class RockchipMppStream::Impl {
     receiving = true;
     source = {RK_ID_VI, 0, 0};
     destination = {RK_ID_VENC, 0, 0};
-    check(RK_MPI_SYS_Bind(&source, &destination), "Bind VI to VENC");
-    bound = true;
+    if (!refresh_enabled) {
+      check(RK_MPI_SYS_Bind(&source, &destination), "Bind VI to VENC");
+      bound = true;
+    }
     rate_dirty = true;
     orientation_dirty = true;
     rtp = std::make_unique<openhd::RTPHelper>(h265);
@@ -169,7 +187,7 @@ class RockchipMppStream::Impl {
         static_cast<uint8_t>(camera.camera_type), CameraStream::CAM_STATUS_RESTARTING,
         static_cast<uint8_t>(s.air_recording), static_cast<uint8_t>(video_codec_to_int(f.videoCodec)),
         static_cast<uint16_t>(bitrate.load()), static_cast<uint16_t>(bitrate.load()),
-        static_cast<uint8_t>(s.h26x_keyframe_interval), static_cast<uint16_t>(width),
+        static_cast<uint8_t>(std::min<RK_U32>(rate.u32Gop, 255)), static_cast<uint16_t>(width),
         static_cast<uint16_t>(height), static_cast<uint16_t>(fps), 0, 0, 0,
         static_cast<uint8_t>(s.qp_max), static_cast<uint8_t>(s.qp_min)};
     auto& actions = openhd::LinkActionHandler::instance();
@@ -215,6 +233,10 @@ class RockchipMppStream::Impl {
     if (bound) RK_MPI_SYS_UnBind(&source, &destination);
     if (receiving) RK_MPI_VENC_StopRecvFrame(0);
     if (venc) RK_MPI_VENC_DestroyChn(0);
+    if (refresh_frame_pending) {
+      RK_MPI_VI_ReleaseChnFrame(0, 0, &refresh_input);
+      refresh_frame_pending = false;
+    }
     if (vi_channel) RK_MPI_VI_DisableChn(0, 0);
     if (vi_dev) RK_MPI_VI_DisableDev(0);
     if (aiq_started) rk_aiq_uapi2_sysctl_stop(aiq, false);
@@ -230,6 +252,26 @@ class RockchipMppStream::Impl {
     actions.set_cam_info_recording_active(index, false);
   }
 
+  RK_S32 submit_refresh_frame() {
+    const auto result = RK_MPI_VI_GetChnFrame(0, 0, &refresh_input, 200);
+    if (result != RK_SUCCESS) return result;
+    refresh_frame_pending = true;
+    // The RV110x Rockit build ignores SetIntraRefresh. The VEPU540C encoder
+    // does honor a forced-intra ROI in both codecs. Set it before submitting
+    // the original DMA buffer, with exactly one input in flight.
+    const int length = std::min(refresh_step, refresh_extent - refresh_position);
+    VENC_ROI_ATTR_S roi{};
+    roi.bEnable = RK_TRUE;
+    roi.bIntra = RK_TRUE;
+    roi.stRect = refresh_columns ? RECT_S{refresh_position, 0, static_cast<RK_U32>(length),
+                                         static_cast<RK_U32>(height)}
+                                 : RECT_S{0, refresh_position, static_cast<RK_U32>(width),
+                                          static_cast<RK_U32>(length)};
+    check(RK_MPI_VENC_SetRoiAttr(0, &roi), "Set VENC intra-refresh strip");
+    check(RK_MPI_VENC_SendFrame(0, &refresh_input, 200), "Submit intra-refresh frame");
+    return RK_SUCCESS;
+  }
+
   void capture() {
     VENC_PACK_S pack{};
     VENC_STREAM_S stream{};
@@ -242,7 +284,9 @@ class RockchipMppStream::Impl {
     uint64_t report_frames = 0, report_bytes = 0, age_us_sum = 0, age_us_max = 0;
     while (running) {
       controls();
-      const auto result = RK_MPI_VENC_GetStream(0, &stream, 200);
+      const bool ready = !refresh_enabled || refresh_frame_pending ||
+                         submit_refresh_frame() == RK_SUCCESS;
+      const auto result = ready ? RK_MPI_VENC_GetStream(0, &stream, 200) : RK_FAILURE;
       if (result != RK_SUCCESS) {
         if (Clock::now() - last_frame > std::chrono::seconds(5))
           throw std::runtime_error("Native Pico VENC produced no camera frames for 5 seconds");
@@ -264,6 +308,15 @@ class RockchipMppStream::Impl {
         throw;
       }
       check(RK_MPI_VENC_ReleaseStream(0, &stream), "Release encoded frame");
+      if (refresh_frame_pending) {
+        check(RK_MPI_VI_ReleaseChnFrame(0, 0, &refresh_input),
+              "Release intra-refresh input");
+        refresh_frame_pending = false;
+        if (refresh_position + refresh_step >= refresh_extent)
+          refresh_position = 0;
+        else
+          refresh_position += refresh_step;
+      }
       last_frame = Clock::now();
       const auto age_us = static_cast<uint64_t>(std::max<int64_t>(0,
           std::chrono::duration_cast<std::chrono::microseconds>(last_frame - capture_time).count()));
@@ -347,6 +400,9 @@ class RockchipMppStream::Impl {
   std::atomic<bool> running{false}, armed{false}, rate_dirty{true}, orientation_dirty{true}, force_keyframe{false};
   std::atomic<int> bitrate{8000}, qp_min{5}, qp_max{51}, orientation{0}, record_mode{0};
   int width = 0, height = 0, fps = 0, sensor_width = 0, sensor_height = 0;
+  int refresh_position = 0, refresh_extent = 0, refresh_step = 0;
+  bool refresh_enabled = false, refresh_columns = false, refresh_frame_pending = false;
+  VIDEO_FRAME_INFO_S refresh_input{};
   bool h265 = false, system_started = false, aiq_started = false, vi_dev = false;
   bool vi_channel = false, venc = false, receiving = false, bound = false;
   rk_aiq_sys_ctx_t* aiq = nullptr;

@@ -559,6 +559,9 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
                   });
   }
   bool has_mpp_intra_refresh = rv1126_mpp_camera;
+#ifdef OPENHD_PICO_MPI_PRESENT
+  has_mpp_intra_refresh |= m_camera.requires_rockchip_rv_pipeline();
+#endif
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
   const bool zero3w_mpp =
       m_camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type);
