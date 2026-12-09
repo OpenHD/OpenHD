@@ -227,10 +227,22 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
           arducam_modes::default_value(control,get_settings().arducam_hdr):stored->second;
       ret.push_back(openhd::Setting{control.id,openhd::IntSetting{value,
         [this,control](std::string,int value) {
-          if (control.index == 8 && value == 0 && get_settings().arducam_hdr) return false;
-          if(!arducam_modes::write_control(control,value))return false;
+          const auto& settings = get_settings();
+          const auto& format = settings.streamed_video_format;
+          if (control.index == 8 && value == 0 && settings.arducam_hdr) return false;
+          const bool worker_exposure = m_arducam_controls_callback &&
+              arducam_modes::exposure_control(control) &&
+              arducam_modes::fixed_rate_exposure_supported(
+                  format.width, format.height, format.framerate,
+                  settings.arducam_hdr);
+          if (value < control.min || value > control.max ||
+              (value - control.min) % control.step) return false;
+          if (!worker_exposure && !arducam_modes::write_control(control, value))
+            return false;
           unsafe_get_settings().arducam_isp[control.id]=value;
-          persist(false);return true;
+          persist(false);
+          if (m_arducam_controls_callback) m_arducam_controls_callback();
+          return true;
         },[this,control]() {
           auto it=get_settings().arducam_isp.find(control.id);
           return it==get_settings().arducam_isp.end()?

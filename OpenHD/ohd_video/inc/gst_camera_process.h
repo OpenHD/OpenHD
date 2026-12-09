@@ -47,6 +47,7 @@ class CameraProcess : public CameraStream {
   int m_rotation_degree = -1;
   int m_detection_model = -1;
   int m_flip = -1;
+  openhd::ground_ae::ExposureSettings m_arducam_exposure;
 };
 
 // Must be called before starting the ordinary application's services/threads.

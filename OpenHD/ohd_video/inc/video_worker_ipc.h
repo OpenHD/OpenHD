@@ -9,6 +9,8 @@
 #include <cstring>
 #include <vector>
 
+#include "ground_ae.hpp"
+
 namespace openhd::video_worker {
 // Private, same-executable IPC, deliberately not a network/wire protocol.
 constexpr std::size_t kChunkSize = 48 * 1024;
@@ -44,6 +46,7 @@ struct Control {
   bool automatic_allocation = false;
   unsigned autofocus_revision = 0;
   int npu_detection_model = -1;
+  ground_ae::ExposureSettings arducam_exposure;
 };
 
 inline bool send_packet(int fd, Header header, const void* data = nullptr,

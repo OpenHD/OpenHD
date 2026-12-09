@@ -83,6 +83,13 @@ CameraProcess::CameraProcess(std::shared_ptr<CameraHolder> camera,
         [this]() { refresh_settings(true); });
     m_camera_holder->register_video_force_keyframe_listener(
         [this]() { ++m_keyframe_revision; });
+    m_camera_holder->register_arducam_controls_listener([this]() {
+      std::lock_guard<std::mutex> lock(m_control_mutex);
+      m_arducam_exposure = arducam_modes::exposure_settings(
+          m_camera_holder->get_settings().arducam_isp);
+      // Include live changes if the camera worker later has to restart.
+      m_snapshot = m_camera_holder->settings_snapshot();
+    });
   }
 }
 
@@ -92,6 +99,7 @@ void CameraProcess::refresh_settings(bool restart) {
   m_streaming_enabled = m_camera_holder->get_settings().enable_streaming;
   m_rotation_degree = m_camera_holder->get_settings().camera_rotation_degree;
   const auto& settings = m_camera_holder->get_settings();
+  m_arducam_exposure = arducam_modes::exposure_settings(settings.arducam_isp);
   m_detection_model = openhd::detection::active_configuration(
       settings.npu_detection, settings.npu_detection_model,
       settings.npu_detection_detector, settings.npu_detection_filter);
@@ -110,6 +118,7 @@ CameraProcess::~CameraProcess() {
     m_camera_holder->register_video_recording_listener(nullptr);
     m_camera_holder->register_video_debug_listener(nullptr);
     m_camera_holder->register_video_force_keyframe_listener(nullptr);
+    m_camera_holder->register_arducam_controls_listener(nullptr);
   }
   terminate_looping();
 }
@@ -249,7 +258,7 @@ void CameraProcess::run() {
                    m_armed,   m_capacity_limit, m_keyframe_revision.load(),
                    m_rotation_degree, m_flip, m_automatic_allocation,
                    actions.camera_autofocus_revision[camera.index].load(),
-                   m_detection_model};
+                   m_detection_model, m_arducam_exposure};
       }
       send_packet(child.fd, {Type::Control}, &control, sizeof(control));
       pollfd event{child.fd, POLLIN, 0};
@@ -501,6 +510,9 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
           if (use_mpp && control.npu_detection_model != applied.npu_detection_model)
             static_cast<RockchipMppStream*>(stream.get())
                 ->set_detection_model(control.npu_detection_model);
+          if (use_mpp && !(control.arducam_exposure == applied.arducam_exposure))
+            static_cast<RockchipMppStream*>(stream.get())
+                ->set_arducam_exposure(control.arducam_exposure);
 #endif
 #endif
         }

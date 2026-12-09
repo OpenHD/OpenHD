@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -858,10 +859,15 @@ class RockchipMppStream::Impl {
         log->error("Arducam HDR mode rejected by sensor driver");
         close(fd); return false;
       }
+      auto isp = owner.m_camera_holder->get_settings().arducam_isp;
+      fixed_rate_ae = arducam_modes::fixed_rate_exposure_supported(
+          width, height, configured_fps, hdr.value != 0);
+      // The sensor's native Auto changes readout timing. Use the already
+      // qualified linear readout and meter the actual captured image instead.
+      if (fixed_rate_ae) isp["ISP_AE_MODE"] = V4L2_EXPOSURE_MANUAL;
       v4l2_queryctrl iq_query{}; iq_query.id = V4L2_CID_EXPOSURE_ABSOLUTE;
       if (retry_ioctl(fd, VIDIOC_QUERYCTRL, &iq_query) == 0 &&
-          !arducam_modes::restore_controls(fd, owner.m_camera_holder->get_settings().arducam_isp,
-                                          hdr.value != 0)) {
+          !arducam_modes::restore_controls(fd, isp, hdr.value != 0)) {
         log->error("Cannot restore Arducam ISP image controls");close(fd);return false;
       }
       // Bridge format changes may propagate back into Pivariety and reset its
@@ -1229,12 +1235,62 @@ class RockchipMppStream::Impl {
     sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
     if (buffer.dma_fd < 0 || ioctl(buffer.dma_fd, DMA_BUF_IOCTL_SYNC, &sync) < 0)
       return;
+    const int applied = orientation.load();
+    const auto region = (applied & 4) && fixed_rate_ae
+        ? openhd::ground_ae::Region::Center : ae_region.load();
     const int luma = openhd::ground_ae::meter(
         static_cast<const uint8_t*>(buffer.data) + offset, bytes,
-        capture_stride, width, height, orientation.load());
+        capture_stride, width, height, applied, region);
     sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
     if (ioctl(buffer.dma_fd, DMA_BUF_IOCTL_SYNC, &sync) == 0)
       ground_luma = luma;
+  }
+
+  void run_fixed_rate_ae(int fd) {
+    using openhd::ground_ae::Exposure;
+    using openhd::ground_ae::ExposureSettings;
+    using openhd::ground_ae::Region;
+    Exposure current;
+    v4l2_control shutter{V4L2_CID_EXPOSURE_ABSOLUTE, current.shutter};
+    v4l2_control gain{V4L2_CID_GAIN, current.gain};
+    if (retry_ioctl(fd, VIDIOC_G_CTRL, &shutter) == 0)
+      current.shutter = std::clamp(shutter.value, 1, 40);
+    if (retry_ioctl(fd, VIDIOC_G_CTRL, &gain) == 0)
+      current.gain = std::clamp(gain.value, 256, 2048);
+    bool reported_error = false;
+    log->info("X21 720p120 fixed readout exposure control active");
+    const auto apply = [&](v4l2_control& control, int& active, int desired) {
+      if (active == desired) return true;
+      control.value = desired;
+      if (retry_ioctl(fd, VIDIOC_S_CTRL, &control) < 0) return false;
+      active = desired;
+      return true;
+    };
+    while (ground_ae_running) {
+      ExposureSettings settings;
+      {
+        std::lock_guard<std::mutex> lock(exposure_mutex);
+        settings = requested_exposure;
+      }
+      const auto region = settings.profile == 2 ? Region::Ground : Region::Center;
+      const bool automatic = settings.mode == V4L2_EXPOSURE_AUTO;
+      const auto old_region = ae_region.exchange(region);
+      const bool was_sampling = ground_ae_sampling.exchange(automatic);
+      const int sample = ground_luma.exchange(-1);
+      const int luma = was_sampling && old_region == region ? sample : -1;
+      const Exposure desired = automatic
+          ? openhd::ground_ae::fixed_rate_exposure(luma, current, settings.profile)
+          : Exposure{std::clamp(settings.shutter_us / 100, 1, 40),
+                     std::clamp(settings.gain_percent, 100, 800) * 256 / 100};
+      const bool exposure_ok = apply(shutter, current.shutter, desired.shutter);
+      const bool gain_ok = apply(gain, current.gain, desired.gain);
+      if ((!exposure_ok || !gain_ok) && !reported_error)
+        log->warn("X21 fixed readout exposure update failed");
+      reported_error = !exposure_ok || !gain_ok;
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    ground_ae_sampling = false;
+    close(fd);
   }
 
   void start_ground_ae() {
@@ -1243,6 +1299,11 @@ class RockchipMppStream::Impl {
     const auto node = arducam_modes::sensor_node();
     const int fd = open(node.c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) return;
+    if (fixed_rate_ae) {
+      ground_ae_running = true;
+      ground_ae_thread = std::thread([this, fd]() { run_fixed_rate_ae(fd); });
+      return;
+    }
     v4l2_queryctrl query{};
     query.id = V4L2_CID_AUTO_EXPOSURE_BIAS;
     if (ioctl(fd, VIDIOC_QUERYCTRL, &query) < 0 || query.minimum != 0 ||
@@ -2144,6 +2205,10 @@ class RockchipMppStream::Impl {
   std::thread ground_ae_thread;
   std::atomic_bool ground_ae_running{false}, ground_ae_sampling{false};
   std::atomic<int> ground_luma{-1};
+  bool fixed_rate_ae = false;
+  std::atomic<openhd::ground_ae::Region> ae_region{openhd::ground_ae::Region::Ground};
+  std::mutex exposure_mutex;
+  openhd::ground_ae::ExposureSettings requested_exposure;
   Clock::time_point next_ground_sample{};
   std::atomic_bool rate_dirty{false};
   std::optional<openhd::detection::RockchipDetectionTap> detection_tap;
@@ -2261,6 +2326,8 @@ RockchipMppStream::RockchipMppStream(
     : CameraStream(std::move(camera_holder), std::move(out_cb)),
       m_impl(std::make_unique<Impl>(
           *this, openhd::log::create_or_get("mpp_stream"))) {
+  set_arducam_exposure(arducam_modes::exposure_settings(
+      m_camera_holder->get_settings().arducam_isp));
   m_camera_holder->register_listener(
       [this]() { terminate_looping(); start_looping(); });
   m_camera_holder->register_video_bitrate_listener([this](int bitrate_kbits) {
@@ -2309,6 +2376,12 @@ void RockchipMppStream::set_orientation(int rotation_degree, int flip) {
 
 void RockchipMppStream::set_detection_model(int model) {
   m_impl->detection_model = model;
+}
+
+void RockchipMppStream::set_arducam_exposure(
+    openhd::ground_ae::ExposureSettings settings) {
+  std::lock_guard<std::mutex> lock(m_impl->exposure_mutex);
+  m_impl->requested_exposure = settings;
 }
 
 void RockchipMppStream::set_qp_limits(int minimum, int maximum) {

@@ -10,6 +10,8 @@
 #include <optional>
 #include <cstring>
 
+#include "ground_ae.hpp"
+
 namespace arducam_modes {
 struct Control { const char* id; int index, min, max, step, def; };
 inline constexpr Control controls[] = {
@@ -62,6 +64,30 @@ inline bool custom_arducam_openhd_profile() {
   std::ifstream f("/sys/class/video4linux/"+name+"/device/of_node/compatible");
   const std::string compatible((std::istreambuf_iterator<char>(f)),{});
   return compatible.find("openhd,x21-arducam_openhd")!=std::string::npos;
+}
+inline bool fixed_rate_exposure_supported(int width, int height, int fps,
+                                          bool hdr) {
+  if (width != 1280 || height != 720 || fps != 120 || hdr ||
+      !custom_arducam_openhd_profile())
+    return false;
+  std::ifstream enabled("/sys/module/arducam_pivariety/parameters/x21_linear_720p120");
+  char value = '\0';
+  return (enabled >> value) && value == 'Y';
+}
+
+inline bool exposure_control(const Control& control) {
+  return control.index == 0 || control.index == 1 ||
+         control.index == 8 || control.index == 9;
+}
+
+inline openhd::ground_ae::ExposureSettings exposure_settings(
+    const std::map<std::string, int>& values) {
+  const auto saved = [&](const Control& control) {
+    const auto found = values.find(control.id);
+    return found == values.end() ? control.def : found->second;
+  };
+  return {saved(controls[8]), saved(controls[9]), saved(controls[0]),
+          saved(controls[1])};
 }
 inline bool control_supported(const Control& c) {
   const auto node=sensor_node();if(node.empty())return false;

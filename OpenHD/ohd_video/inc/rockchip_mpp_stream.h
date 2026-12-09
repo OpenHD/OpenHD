@@ -22,6 +22,7 @@ class RockchipMppStream final : public CameraStream {
   void set_qp_limits(int minimum, int maximum);
   void set_orientation(int rotation_degree, int flip);
   void set_detection_model(int model);
+  void set_arducam_exposure(openhd::ground_ae::ExposureSettings settings);
   int recording_setting() const;
   void handle_change_bitrate_request(
       openhd::LinkActionHandler::LinkBitrateInformation lb) override;
