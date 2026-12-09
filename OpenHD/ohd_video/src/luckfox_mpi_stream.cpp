@@ -78,6 +78,8 @@ class RockchipMppStream::Impl {
     height = f.height;
     fps = f.framerate;
     h265 = f.videoCodec == VideoCodec::H265;
+    const bool sc3336 = owner.m_camera_holder->get_camera().camera_type ==
+                        X_CAM_TYPE_LUCKFOX_SC3336;
     if (width <= 0 || height <= 0 || fps <= 0)
       throw std::runtime_error("Invalid Pico video format");
     sensor_mode(width, height);
@@ -105,7 +107,9 @@ class RockchipMppStream::Impl {
     pipe.PipeId[0] = 0;
     check(RK_MPI_VI_SetDevBindPipe(0, &pipe), "Bind VI pipe");
     VI_CHN_ATTR_S channel{};
-    channel.stIspOpt.u32BufCount = 3;
+    // The full-resolution SC3336 ISP input shares the Pico's DMA heap with
+    // VI and VENC. Keep two capture buffers and share encoder references.
+    channel.stIspOpt.u32BufCount = sc3336 ? 2 : 3;
     channel.stIspOpt.enMemoryType = VI_V4L2_MEMORY_TYPE_DMABUF;
     channel.stSize.u32Width = width;
     channel.stSize.u32Height = height;
@@ -123,7 +127,10 @@ class RockchipMppStream::Impl {
     encoder.stVencAttr.u32PicWidth = encoder.stVencAttr.u32VirWidth = width;
     encoder.stVencAttr.u32PicHeight = encoder.stVencAttr.u32VirHeight = height;
     encoder.stVencAttr.u32StreamBufCnt = 3;
-    encoder.stVencAttr.u32BufSize = std::max(width * height * 3 / 2, 256 * 1024);
+    // Size SC3336's output ring for compressed data, as in the Pico SDK.
+    const int stream_buffer_size =
+        sc3336 ? width * height / 2 : width * height * 3 / 2;
+    encoder.stVencAttr.u32BufSize = std::max(stream_buffer_size, 256 * 1024);
     encoder.stRcAttr.enRcMode = h265 ? VENC_RC_MODE_H265CBR : VENC_RC_MODE_H264CBR;
     auto& rate = h265 ? encoder.stRcAttr.stH265Cbr : encoder.stRcAttr.stH264Cbr;
     rate.u32Gop = std::max(1, s.h26x_keyframe_interval);
@@ -133,6 +140,12 @@ class RockchipMppStream::Impl {
     rate.u32SrcFrameRateDen = rate.fr32DstFrameRateDen = 1;
     check(RK_MPI_VENC_CreateChn(0, &encoder), "Create VENC encoder");
     venc = true;
+    if (sc3336) {
+      VENC_CHN_REF_BUF_SHARE_S references{};
+      references.bEnable = RK_TRUE;
+      check(RK_MPI_VENC_SetChnRefBufShareAttr(0, &references),
+            "Share VENC reference buffers");
+    }
     VENC_RECV_PIC_PARAM_S receive{};
     receive.s32RecvPicNum = -1;
     check(RK_MPI_VENC_StartRecvFrame(0, &receive), "Start VENC");
