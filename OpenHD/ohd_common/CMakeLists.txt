@@ -76,7 +76,8 @@ if(OPENHD_ENABLE_NCURSES)
         find_program(OPENHD_SCRIPT_EXECUTABLE script)
         if(OPENHD_SCRIPT_EXECUTABLE)
             openhd_add_test(test_ncurses_ui
-                COMMAND ${OPENHD_SCRIPT_EXECUTABLE} -q -e -c $<TARGET_FILE:test_ncurses_ui> /dev/null
+                # script -c takes shell text, so quote the path for build dirs with spaces.
+                COMMAND ${OPENHD_SCRIPT_EXECUTABLE} -q -e -c "'$<TARGET_FILE:test_ncurses_ui>'" /dev/null
                 ENVIRONMENT TERM=xterm)
         endif()
     else()
