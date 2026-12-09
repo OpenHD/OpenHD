@@ -15,6 +15,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Suppress warnings related to nlohmann::json on some compilers
 add_compile_options(-Wno-psabi)
 
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/OpenHDTests.cmake)
+
 add_library(OHDCommonLib STATIC) # Initialized below
 add_library(OHDCommonLib::OHDCommonLib ALIAS OHDCommonLib)
 
@@ -69,6 +71,13 @@ if(OPENHD_ENABLE_NCURSES)
         target_link_libraries(test_ncurses_ui PRIVATE OHDCommonLib ${CURSES_LIBRARIES} Threads::Threads)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
             target_link_libraries(test_ncurses_ui PRIVATE stdc++fs)
+        endif()
+        # The dashboard needs a terminal; script(1) provides a pseudo-terminal.
+        find_program(OPENHD_SCRIPT_EXECUTABLE script)
+        if(OPENHD_SCRIPT_EXECUTABLE)
+            openhd_add_test(test_ncurses_ui
+                COMMAND ${OPENHD_SCRIPT_EXECUTABLE} -q -e -c $<TARGET_FILE:test_ncurses_ui> /dev/null
+                ENVIRONMENT TERM=xterm)
         endif()
     else()
         message(STATUS "Curses unavailable: using plain console logging")
@@ -160,9 +169,7 @@ target_link_libraries(test_tcp_server OHDCommonLib)
 add_executable(test_tcp_host_lifetime test/test_tcp_host_lifetime.cpp)
 target_link_libraries(test_tcp_host_lifetime OHDCommonLib)
 
-add_executable(test_openhd_plugin
-    test/test_openhd_plugin.cpp
-   )
+add_executable(test_openhd_plugin test/test_openhd_plugin.cpp)
 target_link_libraries(test_openhd_plugin OHDCommonLib)
 
 add_executable(test_analyze_results test/test_analyze_results.cpp)
@@ -175,3 +182,32 @@ target_compile_options(test_bandwidth_allocation PRIVATE -UNDEBUG)
 add_executable(test_arming_state test/test_arming_state.cpp)
 target_link_libraries(test_arming_state OHDCommonLib)
 target_compile_options(test_arming_state PRIVATE -UNDEBUG)
+
+# The headless fallback (no curses in the sysroot) must stay warning-free.
+add_library(openhd_ncurses_headless_check OBJECT EXCLUDE_FROM_ALL src/openhd_ncurses_ui.cpp)
+target_include_directories(openhd_ncurses_headless_check PRIVATE inc lib/spdlog/include)
+target_compile_options(openhd_ncurses_headless_check PRIVATE -Wall -Wextra -Werror)
+add_dependencies(openhd_tests openhd_ncurses_headless_check)
+
+#----------------------------------------------------------------------------------------------------------------------
+# Unit tests run by `make test` (ctest -L unit)
+#----------------------------------------------------------------------------------------------------------------------
+openhd_add_test(test_openhd_util)
+openhd_add_test(test_config)
+openhd_add_test(test_analyze_results)
+openhd_add_test(test_arming_state)
+openhd_add_test(test_bandwidth_allocation)
+openhd_add_test(test_metadata_ftp)
+openhd_add_test(test_openhd_plugin)
+openhd_add_test(test_tcp_host_lifetime)
+# Fresh directories and forced persistent logs, so a failed initialisation
+# fails the test instead of silently skipping its checks.
+set(OPENHD_TEST_LOGGING_DIR ${CMAKE_CURRENT_BINARY_DIR}/test_logging.d)
+add_test(NAME test_logging_clean
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${OPENHD_TEST_LOGGING_DIR})
+set_tests_properties(test_logging_clean PROPERTIES LABELS unit FIXTURES_SETUP test_logging_dirs)
+openhd_add_test(test_logging ARGS enabled ENVIRONMENT
+    OPENHD_TEST_RECORDINGS_DIR=${OPENHD_TEST_LOGGING_DIR}/rec
+    OPENHD_LOG_CONTROL_DIR=${OPENHD_TEST_LOGGING_DIR}/ctl
+    OPENHD_FORCE_PERSISTENT_LOGS=1)
+set_tests_properties(test_logging PROPERTIES FIXTURES_REQUIRED test_logging_dirs)

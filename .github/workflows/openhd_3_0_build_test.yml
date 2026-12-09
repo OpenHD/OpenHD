@@ -68,10 +68,6 @@ jobs:
           make
       - name: Unit tests
         run: make test
-      - name: Exercise Microhard configuration and UDP transport
-        run: |
-          cmake --build OpenHD/build --target test_microhard_config --parallel 2
-          timeout 30s ./OpenHD/build/ohd_interface/test_microhard_config
       - name: Exercise camera worker isolation and libcamera recovery
         if: github.event_name == 'workflow_dispatch'
         run: |

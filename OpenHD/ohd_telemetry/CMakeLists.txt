@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD 17)
 add_library(OHDTelemetryLib STATIC) # initialized below
 add_library(OHDTelemetryLib::OHDTelemetryLib ALIAS OHDTelemetryLib)
 
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/OpenHDTests.cmake)
+
 # Only needed when building this submodule manually
 add_subdirectory(../ohd_common commonlib EXCLUDE_FROM_ALL)
 
@@ -138,18 +140,15 @@ target_link_libraries(OHDTelemetryLib PUBLIC mavlink)
 # All the test files for development
 add_executable(test_cpu_usage test/test_cpu_usage.cpp)
 target_include_directories(test_cpu_usage PRIVATE src)
-add_test(NAME cpu_usage COMMAND test_cpu_usage)
 
 add_executable(test_fc_firmware_detector test/test_fc_firmware_detector.cpp)
 target_include_directories(test_fc_firmware_detector PRIVATE src)
 target_link_libraries(test_fc_firmware_detector PRIVATE mavlink)
-add_test(NAME fc_firmware_detector COMMAND test_fc_firmware_detector)
 
 add_executable(test_serial_endpoint test/test_serial_endpoint.cpp)
 target_link_libraries(test_serial_endpoint OHDTelemetryLib)
 add_executable(test_serial_async test/test_serial_async.cpp)
 target_link_libraries(test_serial_async OHDTelemetryLib util)
-add_test(NAME serial_async COMMAND test_serial_async)
 
 add_executable(test_udp_endpoint test/test_udp_endpoint.cpp)
 target_link_libraries(test_udp_endpoint OHDTelemetryLib)
@@ -193,4 +192,13 @@ target_link_libraries(OHDTelemetryLib PUBLIC dump1090)
 
 add_executable(test_channel_mapping test/test_channel_mapping.cpp)
 target_include_directories(test_channel_mapping PRIVATE src)
-add_test(NAME channel_mapping COMMAND test_channel_mapping)
+
+# Unit tests run by `make test` (ctest -L unit)
+openhd_add_test(test_cpu_usage)
+openhd_add_test(test_fc_firmware_detector)
+openhd_add_test(test_serial_async)
+openhd_add_test(test_channel_mapping)
+openhd_add_test(test_legacy_radio_settings)
+openhd_add_test(test_statistics_contract)
+openhd_add_test(test_parameter_reapply)
+openhd_add_test(test_settings_registry)

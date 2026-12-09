@@ -22,9 +22,9 @@ VENV_PYTHON := .venv/bin/python3
 PYTHON      ?= $(if $(wildcard $(VENV_PYTHON)),$(VENV_PYTHON),python3)
 KCONFIG      = $(PYTHON) scripts/kconfig.py --config $(CONFIG_FILE)
 
-UNIT_TESTS  := test_openhd_util test_config test_logging
+CTEST_ARGS  ?=
 
-.PHONY: help setup menuconfig config build air ground debug test \
+.PHONY: help setup menuconfig config build air ground debug test check \
         install clean distclean orqa portable rk3588 x21 luckfox lyra
 
 help:
@@ -36,7 +36,8 @@ help:
 	@echo "  make <name>_defconfig  load configs/<name>_defconfig into .config"
 	@echo "  make [build]           configure and build into $(BUILD_DIR)"
 	@echo "  make air|ground|debug  load the matching defconfig and build"
-	@echo "  make test              build and run the ohd_common unit tests"
+	@echo "  make test              build all test programs, run the unit tests (ctest -L unit)"
+	@echo "  make check             fast checks without a build (settings, MAVLink, fleet, OTA)"
 	@echo "  make install           cmake --install $(BUILD_DIR)"
 	@echo ""
 	@echo "Cross/platform (wrap scripts/, ignore .config):"
@@ -45,7 +46,7 @@ help:
 	@echo "  make rk3588"
 	@echo "  make x21|luckfox|lyra SDK=<sdk> OUT=<output-dir>"
 	@echo ""
-	@echo "Variables: BUILD_DIR NPROC GENERATOR CMAKE_ARGS PYTHON"
+	@echo "Variables: BUILD_DIR NPROC GENERATOR CMAKE_ARGS CTEST_ARGS PYTHON"
 
 setup:
 	@if [ ! -x "$(VENV_PYTHON)" ]; then \
@@ -93,13 +94,25 @@ debug: debug_defconfig
 	@$(MAKE) --no-print-directory build
 
 test: build
-	@cmake --build "$(BUILD_DIR)" --parallel $(NPROC) --target $(UNIT_TESTS)
-	@set -e; for t in test_openhd_util test_config; do echo "== $$t"; "$(BUILD_DIR)/ohd_common/$$t"; done
-	@# Isolated directories and forced logging, so a failed initialisation
-	@# fails the test instead of silently skipping its checks.
-	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; echo "== test_logging"; \
-	OPENHD_TEST_RECORDINGS_DIR="$$tmp/rec" OPENHD_LOG_CONTROL_DIR="$$tmp/ctl" \
-	OPENHD_FORCE_PERSISTENT_LOGS=1 "$(BUILD_DIR)/ohd_common/test_logging" enabled
+	@cmake --build "$(BUILD_DIR)" --parallel $(NPROC) --target openhd_tests
+	@cd "$(BUILD_DIR)" && ctest -L unit --output-on-failure $(CTEST_ARGS)
+
+# Checks that need no compiler or system libraries; `make setup` installs
+# their Python dependencies.
+check:
+	@echo "== settings catalog"
+	@$(PYTHON) OpenHD/settings/tools/generate.py --check
+	@$(PYTHON) OpenHD/settings/tests/validate_schemas.py \
+		OpenHD/settings/tests/fixtures OpenHD/settings/upstream/baseline
+	@echo "== MAVLink statistics wire format"
+	@cmp OpenHD/ohd_common/inc/mavlink_statistics.hpp \
+		OpenHD/ohd_telemetry/lib/mavlink-headers/wire/mavlink_statistics.hpp
+	@cmp OpenHD/ohd_telemetry/src/mavlink_statistics_encode.hpp \
+		OpenHD/ohd_telemetry/lib/mavlink-headers/wire/mavlink_statistics_encode.hpp
+	@echo "== fleet profiles"
+	@$(PYTHON) scripts/test_fleet_setup.py
+	@echo "== signed OTA"
+	@$(PYTHON) -m unittest discover -s OpenHD/tests -p test_wb_ota.py
 
 install:
 	@cmake --install "$(BUILD_DIR)"

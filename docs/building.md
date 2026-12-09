@@ -9,12 +9,26 @@ path unchanged.
 
 ```bash
 sudo ./install_build_dep.sh ubuntu-x86
-make setup          # .venv with kconfiglib (uses uv when installed)
+make setup          # .venv with kconfiglib and the check dependencies (uses uv when installed)
 make air            # full binary (air and ground at runtime)
 make ground         # ground-only binary without the camera stack
 make menuconfig     # adjust .config, then: make
-make test           # ohd_common unit tests (also run by openhd_3_0_build_test)
+make test           # build all test programs, run the unit tests with ctest
+make check          # fast checks without a build (settings, MAVLink, fleet, OTA)
 ```
+
+## Tests
+
+`make test` builds the `openhd_tests` target, which contains every `test_*`
+program, including manual and hardware tests, so none of them stops compiling
+unnoticed. CTest then runs the self-contained ones (label `unit`); pass extra
+options with `CTEST_ARGS`, e.g. `make test CTEST_ARGS="-R rtp"`. Register a new
+unit test next to its `add_executable` with `openhd_add_test(<target>)` from
+`OpenHD/cmake/OpenHDTests.cmake`; it keeps `assert()` active in Release builds.
+Tests that need hardware, root, the network or arguments stay unregistered.
+
+`make check` needs only Python and runs in `checks.yml`; `make test` runs in
+`openhd_3_0_build_test.yml` and, with coverage, in `sonar.yml`.
 
 `make` writes `.config` (Kconfig) and turns it into
 `OpenHD/build/openhd-config.cmake`, which is passed to CMake with `-C`. Kconfig
