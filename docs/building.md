@@ -5,6 +5,37 @@ CMake project in `OpenHD/`: `cmake -S OpenHD -B OpenHD/build` keeps working
 with the `option()` defaults, and Buildroot, Yocto and the CI scripts use that
 path unchanged.
 
+## Sources
+
+All submodules a native build needs are public:
+
+```bash
+git clone https://github.com/OpenHD/OpenHD.git && cd OpenHD
+git submodule update --init
+# Devourer is marked update=none; fetch it explicitly, without --recursive,
+# which would also pull its large reference-driver submodules.
+git submodule update --init --checkout OpenHD/ohd_interface/lib/devourer
+```
+
+Two parts are private and skipped by default:
+
+- `OpenHD/ohd_interface/video_crypto_private` (`update=none`); the build does
+  not need it.
+- The Artosyn SDK, resolved only with `CONFIG_MAKE_ARTOSYN=y`, which only
+  `ci_defconfig` sets. Without access, use `default_defconfig` or
+  `ground_defconfig`: the binary then lacks the Artosyn link backend, and all
+  unit tests still run. `make ci_defconfig && make` needs the `ARTLINK_*` /
+  `OPENHD_SUBMODULE_TOKEN` credentials.
+
+So without access to the private repositories, this runs everything CI
+checks apart from the Artosyn backend:
+
+```bash
+sudo ./install_build_dep.sh ubuntu-x86
+make setup check
+make default_defconfig test
+```
+
 ## Native builds
 
 ```bash
