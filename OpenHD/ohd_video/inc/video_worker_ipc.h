@@ -18,7 +18,7 @@ enum class Type : uint32_t {
   Settings,
   Status,
   FrameBegin,
-  Fragment,
+  FragmentBatch,
   Raw,
   FrameEnd,
   Stop,

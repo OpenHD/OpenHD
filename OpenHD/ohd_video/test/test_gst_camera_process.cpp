@@ -76,21 +76,48 @@ void test_frames() {
               assembler.frame.is_idr_frame && assembler.frame.is_intra_stream &&
               assembler.frame.enable_ultra_secure_encryption,
           "frame metadata changed");
+
+  // A motion-heavy 1080p keyframe can contain hundreds of RTP fragments.
+  // Send all of them before the receiver is scheduled on a bounded socket.
+  int capacity = 192 * 1024;
+  require(setsockopt(sockets[0], SOL_SOCKET, SO_SNDBUF, &capacity,
+                     sizeof(capacity)) == 0,
+          "cannot set a bounded send buffer");
+  source.dirty_frame.reset();
+  for (int i = 0; i < 199; ++i)
+    source.rtp_fragments.push_back(
+        std::make_shared<std::vector<uint8_t>>(1434, i));
+  require(send_frame(sockets[0], 2, source), "large RTP keyframe did not fit");
+  complete = false;
+  while (receive_packet(sockets[1], header, data) == 1)
+    complete = assembler.accept(header, data) || complete;
+  require(complete &&
+              assembler.frame.rtp_fragments.size() == source.rtp_fragments.size(),
+          "large RTP keyframe was incomplete");
+  for (std::size_t n = 0; n < source.rtp_fragments.size(); ++n)
+    require(*assembler.frame.rtp_fragments[n] == *source.rtp_fragments[n],
+            "batched RTP bytes or ordering changed");
+
   assembler.accept({Type::FrameBegin, 2}, {});
-  assembler.accept({Type::Fragment, 2}, {1, 2, 3});
+  assembler.accept({Type::Raw, 2}, {1, 2, 3});
   assembler.accept({Type::FrameBegin, 3}, {});
   require(!assembler.accept({Type::FrameEnd, 2}, {}), "partial frame escaped");
-  assembler.accept({Type::Fragment, 3}, {4});
+  assembler.accept({Type::Raw, 3}, {4});
   require(assembler.accept({Type::FrameEnd, 3}, {}),
           "next frame did not recover");
-  require(assembler.frame.rtp_fragments.size() == 1 &&
-              assembler.frame.rtp_fragments[0]->at(0) == 4,
+  require(assembler.frame.rtp_fragments.empty() &&
+              assembler.frame.dirty_frame->size() == 1 &&
+              assembler.frame.dirty_frame->at(0) == 4,
           "partial frame mixed in");
+  assembler.accept({Type::FrameBegin, 4}, {});
+  assembler.accept({Type::FragmentBatch, 4}, {1});
+  require(!assembler.accept({Type::FrameEnd, 4}, {}),
+          "malformed batch exposed a frame");
   // Fill the socket without draining it. Congestion must return immediately.
   const auto begin = Clock::now();
   int sent = 0;
   while (
-      send_packet(sockets[0], {Type::Fragment, 4}, data.data(), data.size())) {
+      send_packet(sockets[0], {Type::Raw, 5}, data.data(), data.size())) {
     require(++sent < 100000, "socket was not bounded");
   }
   require(Clock::now() - begin < 1s, "congested IPC blocked");
