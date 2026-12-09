@@ -8,6 +8,16 @@
 
 int main(int argc, char** argv) {
   gst_init(&argc, &argv);
+  // Decoder (gstreamer1.0-libav) and encoder (plugins-ugly) are not part of
+  // every build environment; 77 makes CTest report the test as skipped.
+  for (const char* element : {"avdec_h264", "x264enc"}) {
+    if (GstElementFactory* factory = gst_element_factory_find(element)) {
+      gst_object_unref(factory);
+    } else {
+      std::cerr << "GStreamer element " << element << " missing, skipping\n";
+      return 77;
+    }
+  }
   const bool direct_rtp = argc > 1 && std::string(argv[1]) == "rtp";
   const bool raw = argc < 2 || std::string(argv[1]) == "raw";
   GError* error = nullptr;
