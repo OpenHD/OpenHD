@@ -63,7 +63,7 @@ if(OPENHD_ENABLE_NCURSES)
         target_include_directories(OHDCommonLib PRIVATE ${CURSES_INCLUDE_DIRS})
         target_link_libraries(OHDCommonLib PUBLIC ${CURSES_LIBRARIES})
         add_executable(test_ncurses_ui EXCLUDE_FROM_ALL
-            test/test_ncurses_ui.cpp src/config_paths.cpp)
+            test/test_ncurses_ui.cpp)
         target_compile_definitions(test_ncurses_ui PRIVATE OPENHD_HAVE_CURSES)
         target_include_directories(test_ncurses_ui PRIVATE inc ${CURSES_INCLUDE_DIRS})
         target_link_libraries(test_ncurses_ui PRIVATE OHDCommonLib ${CURSES_LIBRARIES} Threads::Threads)
@@ -105,6 +105,7 @@ set(sources
     "src/openhd_bitrate.cpp"
     "src/openhd_thermal.cpp"
     "src/openhd_plugin_manager.cpp"
+    "src/config_paths.cpp"
 )
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${sources})
@@ -137,16 +138,16 @@ set_target_properties(OHDCommonLib PROPERTIES
 #----------------------------------------------------------------------------------------------------------------------
 # Test Executables
 #----------------------------------------------------------------------------------------------------------------------
-add_executable(test_openhd_util test/test_openhd_util.cpp src/config_paths.cpp)
+add_executable(test_openhd_util test/test_openhd_util.cpp)
 target_link_libraries(test_openhd_util OHDCommonLib)
 
 add_executable(test_ohd_reboot test/test_ohd_reboot.cpp)
 target_link_libraries(test_ohd_reboot OHDCommonLib)
 
-add_executable(test_config test/test_config.cpp src/config_paths.cpp)
+add_executable(test_config test/test_config.cpp)
 target_link_libraries(test_config OHDCommonLib)
 
-add_executable(test_logging test/test_logging.cpp src/config_paths.cpp)
+add_executable(test_logging test/test_logging.cpp)
 target_link_libraries(test_logging OHDCommonLib)
 
 # Not part of the main interface but useful for debugging
@@ -161,16 +162,16 @@ target_link_libraries(test_tcp_host_lifetime OHDCommonLib)
 
 add_executable(test_openhd_plugin
     test/test_openhd_plugin.cpp
-    src/config_paths.cpp)
+   )
 target_link_libraries(test_openhd_plugin OHDCommonLib)
 
-add_executable(test_analyze_results test/test_analyze_results.cpp src/config_paths.cpp)
+add_executable(test_analyze_results test/test_analyze_results.cpp)
 target_link_libraries(test_analyze_results OHDCommonLib)
 
 add_executable(test_bandwidth_allocation test/test_bandwidth_allocation.cpp)
 target_include_directories(test_bandwidth_allocation PRIVATE inc)
 target_compile_options(test_bandwidth_allocation PRIVATE -UNDEBUG)
 
-add_executable(test_arming_state test/test_arming_state.cpp src/config_paths.cpp)
+add_executable(test_arming_state test/test_arming_state.cpp)
 target_link_libraries(test_arming_state OHDCommonLib)
 target_compile_options(test_arming_state PRIVATE -UNDEBUG)

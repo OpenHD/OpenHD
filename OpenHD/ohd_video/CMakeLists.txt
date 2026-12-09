@@ -277,24 +277,20 @@ target_include_directories(test_luckfox_camera_detection PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../settings/generated)
 add_dependencies(test_luckfox_camera_detection generate_camera_registry)
 target_compile_options(test_luckfox_camera_detection PRIVATE -UNDEBUG)
-add_executable(test_rtp_nalu_bounds test/test_rtp_nalu_bounds.cpp
-        ../ohd_common/src/config_paths.cpp)
+add_executable(test_rtp_nalu_bounds test/test_rtp_nalu_bounds.cpp)
 target_link_libraries(test_rtp_nalu_bounds OHDVideoLib)
-add_executable(test_rtp_stream_isolation test/test_rtp_stream_isolation.cpp
-        ../ohd_common/src/config_paths.cpp)
+add_executable(test_rtp_stream_isolation test/test_rtp_stream_isolation.cpp)
 target_link_libraries(test_rtp_stream_isolation OHDVideoLib)
 if(ENABLE_AIR AND ENABLE_USB_CAMERAS AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
-    add_executable(test_usb_output test/test_usb_output.cpp
-            ../ohd_common/src/config_paths.cpp)
+    add_executable(test_usb_output test/test_usb_output.cpp)
     target_link_libraries(test_usb_output OHDVideoLib)
 endif()
 if(OPENHD_GSTREAMER_AUDIO_PRESENT)
-    add_executable(test_audio test/test_audio.cpp ../ohd_common/src/config_paths.cpp)
+    add_executable(test_audio test/test_audio.cpp)
     target_link_libraries(test_audio OHDVideoLib PkgConfig::gstreamer)
 endif()
 if(ENABLE_AIR AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
-    add_executable(test_gst_camera_process test/test_gst_camera_process.cpp
-            ../ohd_common/src/config_paths.cpp)
+    add_executable(test_gst_camera_process test/test_gst_camera_process.cpp)
     target_link_libraries(test_gst_camera_process OHDVideoLib PkgConfig::gstreamer-app)
     target_include_directories(test_gst_camera_process PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -327,7 +323,6 @@ add_executable(openhd_lan_test test/openhd_lan_test.cpp)
 target_link_libraries(openhd_lan_test OHDVideoLib)
 if(ENABLE_AIR)
     add_executable(test_nxp_v4l2
-            test/test_nxp_v4l2.cpp
-            ../ohd_common/src/config_paths.cpp)
+            test/test_nxp_v4l2.cpp)
     target_link_libraries(test_nxp_v4l2 OHDVideoLib)
 endif()

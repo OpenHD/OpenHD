@@ -55,9 +55,7 @@ add_compile_options(-Wno-address-of-packed-member -Wno-cast-align)
 
 # Here we build the single executable that makes up OpenHD.
 # It depends on all the libraries we have just added above
-add_executable(openhd main.cpp
-        ohd_common/inc/config_paths.h
-        ohd_common/src/config_paths.cpp)
+add_executable(openhd main.cpp)
 
 # Explicitly link stdc++fs for GCC 8.x compatibility with std::filesystem
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
