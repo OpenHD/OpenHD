@@ -80,10 +80,8 @@ class RockchipMppStream::Impl {
     h265 = f.videoCodec == VideoCodec::H265;
     refresh_enabled = s.mpp_intra_refresh_enable;
     refresh_columns = s.mpp_intra_refresh_mode == 1;
-    refresh_position = 0;
-    const int block = h265 ? 64 : 16;
-    refresh_extent = refresh_columns ? width : height;
-    refresh_step = std::clamp(s.mpp_intra_refresh_num, 1, 32) * block;
+    refresh_frame_index = 0;
+    refresh_roi_enabled = false;
     const bool sc3336 = owner.m_camera_holder->get_camera().camera_type ==
                         X_CAM_TYPE_LUCKFOX_SC3336;
     if (width <= 0 || height <= 0 || fps <= 0)
@@ -142,13 +140,14 @@ class RockchipMppStream::Impl {
     auto& rate = h265 ? encoder.stRcAttr.stH265Cbr : encoder.stRcAttr.stH264Cbr;
     rate.u32Gop = std::max(1, s.h26x_keyframe_interval);
     if (refresh_enabled) {
-      // The rolling strip spreads intra coding across P-frames. Keep regular
-      // IDRs for receivers joining the stream or recovering after packet loss.
-      const int sweep_frames = (refresh_extent + refresh_step - 1) / refresh_step;
-      rate.u32Gop = std::max({static_cast<int>(rate.u32Gop), 2 * fps, sweep_frames + 1});
-      log->info("Pico cyclic intra refresh: {} pixels per {}, {} frames per sweep, IDR every {} frames",
-                refresh_step, refresh_columns ? "column strip" : "row strip",
-                sweep_frames, rate.u32Gop);
+      refresh = openhd::mpp::intra_refresh_plan(
+          refresh_columns ? width : height, h265, s.mpp_intra_refresh_num,
+          s.h26x_keyframe_interval, fps);
+      rate.u32Gop = std::min<RK_U32>(refresh.idr_period, 65536);
+      log->info("Pico cyclic intra refresh: {} {} per frame, {} frames per sweep, "
+                "sweep every {} frames, IDR every {} frames",
+                refresh.units, refresh_columns ? "columns" : "rows",
+                refresh.sweep_frames, refresh.gop, rate.u32Gop);
     }
     rate.u32BitRate = bitrate;
     rate.u32StatTime = 1;
@@ -225,7 +224,8 @@ class RockchipMppStream::Impl {
       check(RK_MPI_VENC_SetChnAttr(0, &attributes), "Set encoder mirror");
       check(RK_MPI_VENC_SetChnRotation(0, static_cast<ROTATION_E>(value >> 2)), "Set encoder rotation");
     }
-    if (force_keyframe.exchange(false)) check(RK_MPI_VENC_RequestIDR(0, RK_FALSE), "Request IDR");
+    if (!refresh_enabled && force_keyframe.exchange(false))
+      check(RK_MPI_VENC_RequestIDR(0, RK_FALSE), "Request IDR");
   }
 
   void cleanup() {
@@ -259,15 +259,25 @@ class RockchipMppStream::Impl {
     // The RV110x Rockit build ignores SetIntraRefresh. The VEPU540C encoder
     // does honor a forced-intra ROI in both codecs. Set it before submitting
     // the original DMA buffer, with exactly one input in flight.
-    const int length = std::min(refresh_step, refresh_extent - refresh_position);
-    VENC_ROI_ATTR_S roi{};
-    roi.bEnable = RK_TRUE;
-    roi.bIntra = RK_TRUE;
-    roi.stRect = refresh_columns ? RECT_S{refresh_position, 0, static_cast<RK_U32>(length),
-                                         static_cast<RK_U32>(height)}
-                                 : RECT_S{0, refresh_position, static_cast<RK_U32>(width),
-                                          static_cast<RK_U32>(length)};
-    check(RK_MPI_VENC_SetRoiAttr(0, &roi), "Set VENC intra-refresh strip");
+    const bool request_idr = force_keyframe.exchange(false);
+    if (request_idr) check(RK_MPI_VENC_RequestIDR(0, RK_FALSE), "Request IDR");
+    const auto strip = request_idr ? std::nullopt : refresh.strip(refresh_frame_index);
+    if (strip) {
+      const auto [start, length] = *strip;
+      refresh_roi.bEnable = RK_TRUE;
+      refresh_roi.bIntra = RK_TRUE;
+      // These match the native MPP I/P QP deltas for the swept region.
+      refresh_roi.s32Qp = h265 ? -4 : -2;
+      refresh_roi.stRect = refresh_columns
+          ? RECT_S{start, 0, static_cast<RK_U32>(length), static_cast<RK_U32>(height)}
+          : RECT_S{0, start, static_cast<RK_U32>(width), static_cast<RK_U32>(length)};
+      check(RK_MPI_VENC_SetRoiAttr(0, &refresh_roi), "Set VENC intra-refresh strip");
+      refresh_roi_enabled = true;
+    } else if (refresh_roi_enabled) {
+      refresh_roi.bEnable = RK_FALSE;
+      check(RK_MPI_VENC_SetRoiAttr(0, &refresh_roi), "Clear VENC intra-refresh strip");
+      refresh_roi_enabled = false;
+    }
     check(RK_MPI_VENC_SendFrame(0, &refresh_input, 200), "Submit intra-refresh frame");
     return RK_SUCCESS;
   }
@@ -308,14 +318,12 @@ class RockchipMppStream::Impl {
         throw;
       }
       check(RK_MPI_VENC_ReleaseStream(0, &stream), "Release encoded frame");
+      keyframe = openhd::mpp::annex_b_keyframe(encoded.data(), encoded.size(), h265);
       if (refresh_frame_pending) {
         check(RK_MPI_VI_ReleaseChnFrame(0, 0, &refresh_input),
               "Release intra-refresh input");
         refresh_frame_pending = false;
-        if (refresh_position + refresh_step >= refresh_extent)
-          refresh_position = 0;
-        else
-          refresh_position += refresh_step;
+        refresh_frame_index = keyframe ? 1 : refresh_frame_index + 1;
       }
       last_frame = Clock::now();
       const auto age_us = static_cast<uint64_t>(std::max<int64_t>(0,
@@ -348,7 +356,6 @@ class RockchipMppStream::Impl {
         report_window = last_frame;
         report_frames = report_bytes = age_us_sum = age_us_max = 0;
       }
-      keyframe = openhd::mpp::annex_b_keyframe(encoded.data(), encoded.size(), h265);
       bytes += encoded.size();
       ++frames;
       rtp->feed_multiple_nalu(encoded.data(), encoded.size());
@@ -400,7 +407,10 @@ class RockchipMppStream::Impl {
   std::atomic<bool> running{false}, armed{false}, rate_dirty{true}, orientation_dirty{true}, force_keyframe{false};
   std::atomic<int> bitrate{8000}, qp_min{5}, qp_max{51}, orientation{0}, record_mode{0};
   int width = 0, height = 0, fps = 0, sensor_width = 0, sensor_height = 0;
-  int refresh_position = 0, refresh_extent = 0, refresh_step = 0;
+  openhd::mpp::IntraRefreshPlan refresh{};
+  VENC_ROI_ATTR_S refresh_roi{};
+  int refresh_frame_index = 0;
+  bool refresh_roi_enabled = false;
   bool refresh_enabled = false, refresh_columns = false, refresh_frame_pending = false;
   VIDEO_FRAME_INFO_S refresh_input{};
   bool h265 = false, system_started = false, aiq_started = false, vi_dev = false;

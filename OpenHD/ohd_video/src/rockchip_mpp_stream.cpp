@@ -488,25 +488,21 @@ class RockchipMppStream::Impl {
     if (intra_refresh_enabled) {
       const bool columns = settings.mpp_intra_refresh_mode == 1;
       const int extent = columns ? width : height;
-      const int block_size = coding == MPP_VIDEO_CodingHEVC ? 64 : 16;
-      const int blocks = (extent + block_size - 1) / block_size;
-      const int units = std::clamp(settings.mpp_intra_refresh_num, 1, blocks);
-      const int sweep_frames = (blocks + units - 1) / units;
-      // MPP uses rc:gop to schedule recovery points when refresh is enabled.
-      // A new sweep must not cut the previous one short.
-      gop = std::max({2, gop, sweep_frames});
-      // Leave time for a complete sweep after the initial GOP.
-      refresh_idr_period = std::max(2 * configured_fps, gop + sweep_frames + 1);
+      const auto refresh = openhd::mpp::intra_refresh_plan(
+          extent, coding == MPP_VIDEO_CodingHEVC,
+          settings.mpp_intra_refresh_num, gop, configured_fps);
+      gop = refresh.gop;
+      refresh_idr_period = refresh.idr_period;
       frames_until_refresh_idr = refresh_idr_period;
       if (mpp_enc_cfg_set_s32(cfg, "rc:refresh_mode", columns) ||
-          mpp_enc_cfg_set_s32(cfg, "rc:refresh_num", units) ||
+          mpp_enc_cfg_set_s32(cfg, "rc:refresh_num", refresh.units) ||
           mpp_enc_cfg_set_s32(cfg, "rc:refresh_en", 1)) {
         log->error("MPP does not accept native intra-refresh controls");
         return false;
       }
       log->info("MPP intra refresh: {} {} per frame, {} frames per sweep, "
                 "recovery point every {} frames",
-                units, columns ? "columns" : "rows", sweep_frames, gop);
+                refresh.units, columns ? "columns" : "rows", refresh.sweep_frames, gop);
     }
     return mpp_enc_cfg_set_s32(cfg, "rc:gop", gop) == MPP_OK;
   }

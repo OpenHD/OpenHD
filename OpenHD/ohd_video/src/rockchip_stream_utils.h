@@ -8,12 +8,46 @@
 #include <cstdint>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <utility>
 #include <vector>
 
 namespace openhd::mpp {
+
+struct IntraRefreshPlan {
+  int extent;
+  int block_size;
+  int units;
+  int sweep_frames;
+  int gop;
+  uint32_t idr_period;
+
+  // Skip the first GOP after an IDR. Each subsequent sweep reuses the
+  // previous two coding blocks to cover the boundary between strips.
+  std::optional<std::pair<int, int>> strip(int frame_in_idr_period) const {
+    if (frame_in_idr_period < gop) return std::nullopt;
+    const int phase = frame_in_idr_period % gop;
+    if (phase >= sweep_frames) return std::nullopt;
+    const int step = units * block_size;
+    const int first = phase * step;
+    const int start = std::max(0, first - 2 * block_size);
+    return std::pair{start, std::min(extent, first + step) - start};
+  }
+};
+
+inline IntraRefreshPlan intra_refresh_plan(int extent, bool h265, int units,
+                                          int requested_gop, int fps) {
+  const int block = h265 ? 64 : 16;
+  const int blocks = std::max(1, (extent + block - 1) / block);
+  units = std::clamp(units, 1, blocks);
+  const int sweep_frames = (blocks + units - 1) / units;
+  const int gop = std::max({2, requested_gop, sweep_frames});
+  const auto idr_period = std::max(2LL * fps, gop + 1LL + sweep_frames);
+  return {extent, block, units, sweep_frames, gop,
+          static_cast<uint32_t>(std::min<long long>(idr_period, std::numeric_limits<int>::max()))};
+}
 
 // Rockit carries capture PTS in monotonic microseconds. Preserve the sensor
 // timestamp instead of measuring latency only after the encoder returns data.

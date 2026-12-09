@@ -31,6 +31,21 @@ int main() {
   check(annex_b_keyframe(h265_idr, sizeof(h265_idr), true), "H265 IDR lost");
   check(!annex_b_keyframe(h264_p, sizeof(h264_p), false) &&
         !annex_b_keyframe(partial, sizeof(partial), false), "non-IDR/truncated data marked IDR");
+  const auto rows = intra_refresh_plan(1080, false, 4, 5, 30);
+  check(rows.gop == 17 && rows.sweep_frames == 17 && rows.idr_period == 60,
+        "H.264 sweep and compatibility IDR cadence differ");
+  check(!rows.strip(0) && !rows.strip(16), "refresh started in the first GOP");
+  check(rows.strip(17) == std::pair{0, 64} &&
+        rows.strip(18) == std::pair{32, 96} &&
+        rows.strip(33) == std::pair{992, 88},
+        "H.264 refresh overlap or bottom clipping differs");
+  const auto columns = intra_refresh_plan(1920, true, 1, 60, 30);
+  check(columns.gop == 60 && columns.sweep_frames == 30 && columns.idr_period == 91,
+        "HEVC sweep used the wrong coding block size");
+  check(columns.strip(61) == std::pair{0, 128} &&
+        columns.strip(62) == std::pair{0, 192} &&
+        !columns.strip(90), "HEVC refresh overlap or idle interval differs");
+
   Nv12Layout padded{32, 32 * 16};
   check(padded.fits(32 * 16 * 3 / 2, 16, 10), "padded NV12 rejected");
   check(padded.matches(32, 16), "compatible DMA layout rejected");
