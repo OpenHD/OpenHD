@@ -1,0 +1,491 @@
+#!/usr/bin/env python3
+################################################################################
+# OpenHD
+#
+# Licensed under the GNU General Public License (GPL) Version 3.
+#
+# This software is provided "as-is," without warranty of any kind, express or
+# implied, including but not limited to the warranties of merchantability,
+# fitness for a particular purpose, and non-infringement. For details, see the
+# full license in the LICENSE file provided with this source code.
+#
+# Non-Military Use Only:
+# This software and its associated components are explicitly intended for
+# civilian and non-military purposes. Use in any military or defense
+# applications is strictly prohibited unless explicitly and individually
+# licensed otherwise by the OpenHD Team.
+#
+# Contributors:
+# A full list of contributors can be found at the OpenHD GitHub repository:
+# https://github.com/OpenHD
+#
+# © OpenHD, All Rights Reserved.
+################################################################################
+"""Diagnostic reports for the OpenHD team, made with one command.
+
+  openhd-report collect [--text "what happened"] [--contact NAME] [--source qopenhd]
+      Gathers logs, versions, hardware and settings (without keys or passwords)
+      into one archive in the outbox and prints its manifest as JSON.
+  openhd-report send [--all | FILE]
+      Sends archives from the outbox to Igor. What cannot be sent now stays in the
+      outbox and goes later (openhd-report-upload.timer tries every 10 minutes).
+  openhd-report status CODE
+      What became of a report.
+  openhd-report crash-hook
+      For ExecStopPost of openhd.service: keeps an archive after a crash. It is only
+      sent when the user says so, or when auto_send_reports.txt exists.
+  openhd-report list
+      What waits in the outbox, as JSON (for QOpenHD).
+
+Only the standard library: it runs on every OpenHD image, also without internet.
+The format of the manifest is the one of Igor (/api/reports, format 1).
+"""
+import argparse
+import glob
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+VERSION = "1"
+CONFIG_DIR = Path(os.environ.get("OPENHD_CONFIG_DIR", "/Config/openhd"))
+REPORT_DIR = Path(os.environ.get("OPENHD_REPORT_DIR", str(CONFIG_DIR / "reports")))
+OUTBOX = REPORT_DIR / "outbox"
+PENDING = REPORT_DIR / "pending"  # after a crash: waits for the user's yes
+SENT = REPORT_DIR / "sent.json"
+SETTINGS = CONFIG_DIR / "report.json"  # {"igor": "...", "tester_token": "..."}
+DEFAULT_IGOR = "https://igor.openhdfpv.org"
+# Cloudflare in front of Igor refuses the default user agent of urllib
+USER_AGENT = "openhd-report/" + VERSION
+
+MAX_TEXT = 2 * 1024 * 1024  # of each log, the end is kept
+MAX_ARCHIVE = 25 * 1024 * 1024
+KEEP_PENDING = 3
+CRASH_PAUSE = 3600  # at most one crash report per hour …
+CRASH_PER_DAY = 5   # … and five a day, should openhd crash in a loop
+
+# Never in a report, whatever the file is called
+SECRET_FILES = re.compile(r"(\.key$|\.pem$|\.crt$|^txrx|^drone\.key|^gs\.key|wireguard|password|secret|token|wpa_supplicant|\.nmconnection$)", re.I)
+SECRET_KEYS = re.compile(r"(pass|psk|secret|token|key|bind_phrase|phrase|wifi_pw|wpa|credential)", re.I)
+# In text: "password=abc", "psk: abc", positions
+SECRET_TEXT = [
+    (re.compile(r"(?i)\b(pass(?:word|wd)?|psk|secret|token|api[_-]?key|bind[_ ]?phrase)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1\2<removed>"),
+    (re.compile(r"(?i)\b(lat(?:itude)?|lon(?:gitude)?|lng)(\s*[:=]\s*)(-?\d{1,3}\.\d+)"), r"\1\2<removed>"),
+    (re.compile(r"(?i)\b(home[_ ]?pos(?:ition)?)(\s*[:=]\s*)(.+)"), r"\1\2<removed>"),
+]
+
+
+def say(*parts):
+    print(*parts, file=sys.stderr)
+
+
+def run(cmd, timeout=15):
+    """Output of a command, or a short note why there is none. Never fails."""
+    try:
+        out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False)
+        return out.stdout.decode("utf-8", "replace")
+    except FileNotFoundError:
+        return f"({cmd[0]} not installed)\n"
+    except Exception as e:  # noqa: BLE001 - a report must still be made
+        return f"({' '.join(cmd)} failed: {e})\n"
+
+
+def read(path, limit=64 * 1024):
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace").strip("\x00\n ")
+    except OSError:
+        return ""
+
+
+def scrub(text):
+    for pattern, replacement in SECRET_TEXT:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def tail(text, limit=MAX_TEXT):
+    if len(text) <= limit:
+        return text
+    return f"(… {len(text) - limit} characters before this were left out)\n" + text[-limit:]
+
+
+def scrub_json(value):
+    if isinstance(value, dict):
+        return {k: ("<removed>" if SECRET_KEYS.search(str(k)) and not isinstance(v, (dict, list, bool)) else scrub_json(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_json(v) for v in value]
+    return value
+
+
+def load_settings():
+    try:
+        return json.loads(SETTINGS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+# What the device knows about itself
+
+def board():
+    model = read("/proc/device-tree/model") or read("/sys/firmware/devicetree/base/model")
+    if model:
+        return model
+    vendor, product = read("/sys/class/dmi/id/sys_vendor"), read("/sys/class/dmi/id/product_name")
+    return " ".join(x for x in (vendor, product) if x) or os.uname().machine
+
+
+def openhd_version():
+    for path in ("/usr/share/openhd/image-release", "/usr/local/share/openhd/image-release", "/etc/openhd-release"):
+        text = read(path)
+        if text:
+            return text.splitlines()[0].split("=")[-1].strip().strip('"')
+    out = run(["dpkg-query", "-W", "-f=${Version}", "openhd"])
+    return out.strip() if out and "(" not in out and "no packages" not in out.lower() else ""
+
+
+def side():
+    """air, ground or empty: from the running openhd, else from the marker files of older images"""
+    for cmdline in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            args = Path(cmdline).read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if args and args[0].endswith(b"openhd"):
+            if b"--air" in args or b"-a" in args:
+                return "air"
+            if b"--ground" in args or b"-g" in args:
+                return "ground"
+    for name, value in (("air.txt", "air"), ("ground.txt", "ground")):
+        if os.path.exists(f"/boot/openhd/{name}") or os.path.exists(f"/boot/{name}"):
+            return value
+    return ""
+
+
+def hardware():
+    wifi, cameras, usb = [], [], []
+    for dev in sorted(glob.glob("/sys/class/net/*/device/driver")):
+        iface = dev.split("/")[4]
+        if iface.startswith(("wl", "wlx")) or os.path.isdir(f"/sys/class/net/{iface}/wireless") or os.path.isdir(f"/sys/class/net/{iface}/phy80211"):
+            wifi.append(f"{iface}:{os.path.basename(os.path.realpath(dev))}")
+    for dev in sorted(glob.glob("/sys/class/video4linux/video*/name")):
+        name = read(dev)
+        if name and name not in cameras:
+            cameras.append(name)
+    for dev in sorted(glob.glob("/sys/bus/usb/devices/*/idVendor")):
+        folder = os.path.dirname(dev)
+        product = read(f"{folder}/product")
+        if product and "hub" not in product.lower() and "controller" not in product.lower():
+            usb.append(f"{read(dev)}:{read(folder + '/idProduct')} {product}")
+    return {k: v[:12] for k, v in (("wifi", wifi), ("camera", cameras), ("usb", usb)) if v}
+
+
+def throttled():
+    """Raspberry Pi: under-voltage or heat now or since the start. Explains many strange faults."""
+    out = run(["vcgencmd", "get_throttled"], timeout=5).strip()
+    return out if out.startswith("throttled=") else ""
+
+
+# Crashes
+
+def crash_signature(unit_result="", status=""):
+    """The same text for the same fault on every device: the top named frame of the last core dump, else the exit."""
+    info = run(["coredumpctl", "info", "--no-pager", "-n", "1", "openhd"], timeout=20)
+    if "Stack trace" in info or "#0" in info:
+        for line in info.splitlines():
+            m = re.search(r"#\d+\s+0x[0-9a-f]+\s+(\S+)\s+\((\S+?)(?:\s|\))", line)
+            if m and m.group(1) not in ("n/a", "__pthread_kill_implementation", "raise", "abort", "__GI_raise", "__GI_abort"):
+                signal = re.search(r"Signal:\s*\d+\s*\((\w+)\)", info)
+                return f"openhd: SIG{signal.group(1) if signal else '?'} in {m.group(1)} ({os.path.basename(m.group(2))})"
+    if status:
+        return f"openhd: {unit_result or 'exit'} {status}"
+    return ""
+
+
+# The archive
+
+def collect(text="", contact="", source="openhd", crash=False, signature="", minutes=0, out_dir=OUTBOX, app_name="", app_version=""):
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    host = re.sub(r"[^A-Za-z0-9-]", "", socket.gethostname())[:20] or "openhd"
+    name = f"openhd-report-{host}-{stamp}"
+    since = ["--since", f"-{minutes}min"] if minutes else ["-b"]
+    files = {}
+
+    def add(file_name, content, what):
+        files[file_name] = (tail(scrub(content)), what)
+
+    add("system.txt", "\n".join([
+        "# uname -a", run(["uname", "-a"]), "# os-release", read("/etc/os-release"),
+        "# board", board(), "# uptime", run(["uptime"]), "# throttled", throttled() or "(not a Raspberry Pi)",
+        "# temperatures", "\n".join(f"{os.path.basename(os.path.dirname(z))}: {read(z)}" for z in sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp"))),
+        "# memory", run(["free", "-m"]), "# disks", run(["df", "-h"]),
+        "# network", run(["ip", "-br", "link"]), run(["ip", "-br", "addr"]), "# wireless", run(["iw", "dev"]),
+        "# usb", run(["lsusb"]), "# modules", run(["lsmod"]), "# video", run(["v4l2-ctl", "--list-devices"]),
+    ]), "system")
+    add("versions.txt", "\n".join([
+        f"openhd: {openhd_version()}",
+        run(["sh", "-c", "dpkg -l 2>/dev/null | grep -Ei 'openhd|qopenhd|wifibroadcast|mavsdk|gstreamer1.0-plugins' | awk '{print $2, $3}'"]),
+        *(f"{p}: {read(p)}" for p in sorted(glob.glob("/usr/local/share/openhd/*.txt")) if os.path.getsize(p) < 4096),
+    ]), "versions")
+    add("journal-openhd.txt", run(["journalctl", "-u", "openhd", "--no-pager", "-o", "short-iso", *since], timeout=30), "log")
+    add("journal-qopenhd.txt", run(["journalctl", "-u", "qopenhd", "--no-pager", "-o", "short-iso", *since], timeout=30), "log")
+    add("kernel.txt", run(["journalctl", "-k", "--no-pager", "-o", "short-iso", *since], timeout=30) or run(["dmesg"]), "log")
+    if crash:
+        add("coredump.txt", run(["coredumpctl", "info", "--no-pager", "-n", "1", "openhd"], timeout=30), "crash")
+
+    # Logs of earlier starts (openhd-crashdump.service) and the persistent OpenHD logs, the newest first
+    earlier = sorted(glob.glob(str(CONFIG_DIR / "logs" / "last_crash_*")), key=os.path.getmtime, reverse=True)[:4]
+    persistent = sorted(glob.glob("/Video/logs/openhd/*") + glob.glob("/Videos/logs/openhd/*"), key=os.path.getmtime, reverse=True)[:3]
+    for path in earlier + persistent:
+        if os.path.isfile(path):
+            add("earlier/" + os.path.basename(path), read(path, MAX_TEXT * 2), "log")
+
+    # Settings: every JSON below /Config/openhd, with anything secret taken out. Key files never.
+    for path in sorted(glob.glob(str(CONFIG_DIR / "**" / "*.json"), recursive=True))[:80]:
+        rel = os.path.relpath(path, CONFIG_DIR)
+        if rel.startswith("reports") or SECRET_FILES.search(os.path.basename(path)) or os.path.getsize(path) > 512 * 1024:
+            continue
+        try:
+            data = scrub_json(json.loads(Path(path).read_text()))
+        except (OSError, ValueError):
+            continue
+        add("settings/" + rel, json.dumps(data, indent=2, sort_keys=True), "settings")
+    markers = sorted(os.path.basename(p) for p in glob.glob("/boot/openhd/*") if not SECRET_FILES.search(os.path.basename(p)))
+    add("settings/boot-files.txt", "Files in /boot/openhd (names only):\n" + "\n".join(markers), "settings")
+
+    if crash and not signature:
+        signature = crash_signature()
+    manifest = {
+        "format": 1, "source": source,
+        "app": {"name": app_name or "OpenHD", "version": app_version or openhd_version()},
+        "openhd": openhd_version(), "side": side(),
+        "platform": {"board": board()[:60], "os": (re.search(r'PRETTY_NAME="([^"]*)"', read("/etc/os-release")) or [None, ""])[1][:60],
+                     "kernel": os.uname().release[:60], "arch": os.uname().machine},
+        "hardware": hardware(), "crash": bool(crash), "signature": signature[:300],
+        "text": text[:4000], "contact": contact[:200],
+        "files": [{"name": n, "size": len(c.encode()), "what": w} for n, (c, w) in files.items()],
+        "createdAt": int(time.time()),
+    }
+    archive = out_dir / f"{name}.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        def put(file_name, data):
+            info = tarfile.TarInfo(f"{name}/{file_name}")
+            info.size, info.mtime, info.mode = len(data), int(time.time()), 0o644
+            tar.addfile(info, io.BytesIO(data))
+        put("manifest.json", json.dumps(manifest, indent=2).encode())
+        for file_name, (content, _) in files.items():
+            put(file_name, content.encode())
+    if archive.stat().st_size > MAX_ARCHIVE:
+        # Shorter logs instead of no report
+        archive.unlink()
+        shorter = 30 if not minutes else minutes // 3
+        return collect(text, contact, source, crash, signature, shorter, out_dir, app_name, app_version) if shorter >= 5 else None
+    (out_dir / f"{name}.json").write_text(json.dumps(manifest))
+    return archive, manifest
+
+
+# Sending
+
+def igor_url(override=None):
+    return (override or os.environ.get("OPENHD_IGOR_URL") or load_settings().get("igor") or DEFAULT_IGOR).rstrip("/")
+
+
+def http(method, url, body=None, headers=None, timeout=60):
+    request = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = response.read()
+        return json.loads(data) if data else None
+
+
+def send_one(archive, igor=None):
+    """Sends one archive. True when Igor has it; False to try again later. Removes it when Igor refuses it for good."""
+    archive = Path(archive)
+    meta = archive.with_suffix("").with_suffix(".json")
+    state = archive.with_suffix("").with_suffix(".sending")
+    try:
+        manifest = json.loads(meta.read_text())
+    except (OSError, ValueError):
+        with tarfile.open(archive) as tar:
+            member = next(m for m in tar.getmembers() if m.name.endswith("/manifest.json"))
+            manifest = json.load(tar.extractfile(member))
+    base = igor_url(igor)
+    token = load_settings().get("tester_token", "")
+    try:
+        # A first try may have reached Igor already: then only the archive is missing
+        got = json.loads(state.read_text()) if state.exists() else None
+        if not got:
+            headers = {"Content-Type": "application/json", **({"X-Igor-Tester": token} if token else {})}
+            got = http("POST", f"{base}/api/reports", json.dumps(manifest).encode(), headers, timeout=30)
+            state.write_text(json.dumps(got))
+        if archive.stat().st_size <= got.get("maxSize", MAX_ARCHIVE):
+            http("PUT", f"{base}/api/reports/{got['code']}/bundle?name={archive.name}", archive.read_bytes(),
+                 {"Content-Type": "application/octet-stream", "X-Igor-Report-Key": got["key"]}, timeout=300)
+    except urllib.error.HTTPError as e:
+        if e.code == 409:  # the archive is there already
+            pass
+        elif e.code in (400, 403, 404, 413):
+            say(f"Igor refused {archive.name} ({e.code}), it is removed")
+            remember(None, archive, manifest, f"refused {e.code}")
+            forget(archive)
+            return False
+        else:
+            say(f"Igor answered {e.code}, trying again later")
+            return False
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        say(f"No connection to Igor ({e}), trying again later")
+        return False
+    remember(got["code"], archive, manifest, "sent")
+    forget(archive)
+    print(json.dumps({"code": got["code"], "status": f"{base}/report/{got['code']}", "similar": got.get("similar", 0)}))
+    return True
+
+
+def remember(code, archive, manifest, result):
+    try:
+        sent = json.loads(SENT.read_text())
+    except (OSError, ValueError):
+        sent = []
+    sent.insert(0, {"code": code, "file": archive.name, "at": int(time.time()), "result": result, "text": manifest.get("text", "")[:120]})
+    SENT.parent.mkdir(parents=True, exist_ok=True)
+    SENT.write_text(json.dumps(sent[:50]))
+
+
+def forget(archive):
+    for path in (archive, archive.with_suffix("").with_suffix(".json"), archive.with_suffix("").with_suffix(".sending")):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def waiting(folder):
+    return sorted(Path(folder).glob("*.tar.gz"), key=os.path.getmtime)
+
+
+def summary(folder):
+    out = []
+    for archive in waiting(folder):
+        try:
+            m = json.loads(archive.with_suffix("").with_suffix(".json").read_text())
+        except (OSError, ValueError):
+            m = {}
+        out.append({"file": archive.name, "size": archive.stat().st_size, "crash": m.get("crash", False),
+                    "signature": m.get("signature", ""), "text": m.get("text", ""), "createdAt": m.get("createdAt", 0)})
+    return out
+
+
+# After a crash
+
+def crash_hook(now=False):
+    result, status = os.environ.get("SERVICE_RESULT", ""), os.environ.get("EXIT_STATUS", "")
+    # A normal stop or restart is no crash
+    if result in ("", "success") or status in ("0", "TERM", "INT", "15"):
+        return 0
+    if not now:
+        # Never hold up the restart of openhd, a pilot may be waiting for the picture: the work runs
+        # in a unit of its own, at low priority. Processes left in openhd.service would be killed.
+        started = run(["systemd-run", "--no-block", "--collect", "--unit", f"openhd-report-crash-{int(time.time())}",
+                       "--nice=19", "-p", "IOSchedulingClass=idle", "-E", f"SERVICE_RESULT={result}", "-E", f"EXIT_STATUS={status}",
+                       os.path.realpath(sys.argv[0]), "crash-hook", "--now"], timeout=10)
+        if "not installed" not in started and "failed" not in started:
+            return 0
+    PENDING.mkdir(parents=True, exist_ok=True)
+    marks = REPORT_DIR / "crash-times.json"
+    now = time.time()
+    try:
+        times = [t for t in json.loads(marks.read_text()) if now - t < 86400]
+    except (OSError, ValueError):
+        times = []
+    if (times and now - max(times) < CRASH_PAUSE) or len(times) >= CRASH_PER_DAY:
+        return 0
+    marks.write_text(json.dumps(times + [now]))
+    auto = (CONFIG_DIR / "auto_send_reports.txt").exists()
+    made = collect(source="openhd", crash=True, signature=crash_signature(result, status), minutes=15, out_dir=OUTBOX if auto else PENDING)
+    for old in waiting(PENDING)[:-KEEP_PENDING]:
+        forget(old)
+    if made and auto:
+        send_one(made[0])
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="openhd-report", description="Diagnostic reports for the OpenHD team")
+    sub = parser.add_subparsers(dest="command", required=True)
+    c = sub.add_parser("collect", help="make a report")
+    c.add_argument("--text", default="")
+    c.add_argument("--contact", default="")
+    c.add_argument("--source", default="openhd", help="what asked for it: openhd, qopenhd …")
+    c.add_argument("--app-name", default="")
+    c.add_argument("--app-version", default="")
+    c.add_argument("--minutes", type=int, default=0, help="logs of the last minutes; default: since the start")
+    c.add_argument("--send", action="store_true", help="send it right away (stays in the outbox without a connection)")
+    s = sub.add_parser("send", help="send what waits")
+    s.add_argument("file", nargs="?")
+    s.add_argument("--all", action="store_true")
+    s.add_argument("--pending", action="store_true", help="also those kept after a crash: the user said yes")
+    s.add_argument("--igor")
+    st = sub.add_parser("status", help="what became of a report")
+    st.add_argument("code")
+    st.add_argument("--igor")
+    sub.add_parser("list", help="what waits, as JSON")
+    h = sub.add_parser("crash-hook", help="for ExecStopPost of openhd.service")
+    h.add_argument("--now", action="store_true", help=argparse.SUPPRESS)
+    d = sub.add_parser("discard", help="delete what was kept after a crash")
+    d.add_argument("file", nargs="?")
+    args = parser.parse_args(argv)
+
+    if args.command == "collect":
+        made = collect(args.text, args.contact, args.source, minutes=args.minutes, app_name=args.app_name, app_version=args.app_version)
+        if not made:
+            say("Could not make a report small enough")
+            return 1
+        archive, manifest = made
+        print(json.dumps({"file": str(archive), "manifest": manifest}))
+        if args.send:
+            send_one(archive)
+        return 0
+    if args.command == "send":
+        if args.pending:
+            OUTBOX.mkdir(parents=True, exist_ok=True)
+            for archive in waiting(PENDING):
+                for path in (archive, archive.with_suffix("").with_suffix(".json")):
+                    if path.exists():
+                        shutil.move(str(path), OUTBOX / path.name)
+        targets = [Path(args.file)] if args.file else waiting(OUTBOX)
+        failed = sum(0 if send_one(t, args.igor) else 1 for t in targets)
+        return 1 if failed else 0
+    if args.command == "status":
+        try:
+            print(json.dumps(http("GET", f"{igor_url(args.igor)}/api/reports/{args.code.upper()}", timeout=20)))
+            return 0
+        except (urllib.error.URLError, OSError) as e:
+            say(f"Could not ask Igor: {e}")
+            return 1
+    if args.command == "list":
+        try:
+            sent = json.loads(SENT.read_text())
+        except (OSError, ValueError):
+            sent = []
+        print(json.dumps({"outbox": summary(OUTBOX), "pending": summary(PENDING), "sent": sent[:10]}))
+        return 0
+    if args.command == "crash-hook":
+        return crash_hook(args.now)
+    if args.command == "discard":
+        for archive in ([PENDING / args.file] if args.file else waiting(PENDING)):
+            forget(archive)
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
