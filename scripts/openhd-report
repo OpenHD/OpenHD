@@ -41,6 +41,7 @@ Only the standard library: it runs on every OpenHD image, also without internet.
 The format of the manifest is the one of Igor (/api/reports, format 1).
 """
 import argparse
+import fcntl
 import glob
 import io
 import json
@@ -50,9 +51,11 @@ import shutil
 import socket
 import subprocess
 import sys
+import secrets as random_bytes
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -79,6 +82,8 @@ SECRET_KEYS = re.compile(r"(pass|psk|secret|token|key|bind_phrase|phrase|wifi_pw
 # In text: "password=abc", "psk: abc", positions
 SECRET_TEXT = [
     (re.compile(r"(?i)\b(pass(?:word|wd)?|psk|secret|token|api[_-]?key|bind[_ ]?phrase)(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1\2<removed>"),
+    # nmcli and other command lines: `password "secret"`, `wifi-sec.psk secret`
+    (re.compile(r"(?i)\b(password|passwd|psk|wifi-sec\.psk|wep-key\d?)(\s+)(\"[^\"]*\"|'[^']*'|[^\s=:]\S*)"), r"\1\2<removed>"),
     (re.compile(r"(?i)\b(lat(?:itude)?|lon(?:gitude)?|lng)(\s*[:=]\s*)(-?\d{1,3}\.\d+)"), r"\1\2<removed>"),
     (re.compile(r"(?i)\b(home[_ ]?pos(?:ition)?)(\s*[:=]\s*)(.+)"), r"\1\2<removed>"),
 ]
@@ -105,6 +110,30 @@ def read(path, limit=64 * 1024):
             return f.read(limit).decode("utf-8", "replace").strip("\x00\n ")
     except OSError:
         return ""
+
+
+def read_tail(path, limit=MAX_TEXT):
+    """The end of a file: where the fault is"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - limit))
+            data = f.read()
+        prefix = f"(… {size - limit} bytes before this were left out)\n" if size > limit else ""
+        return prefix + data.decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def write_atomic(path, text):
+    """Never a half written file, even when the device loses power"""
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with open(temp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp, path)
 
 
 def scrub(text):
@@ -199,7 +228,7 @@ def throttled():
 
 def crash_signature(unit_result="", status=""):
     """The same text for the same fault on every device: the top named frame of the last core dump, else the exit."""
-    info = run(["coredumpctl", "info", "--no-pager", "-n", "1", "openhd"], timeout=20)
+    info = run(["coredumpctl", "info", "--no-pager", "-1", "openhd"], timeout=20)
     if "Stack trace" in info or "#0" in info:
         for line in info.splitlines():
             m = re.search(r"#\d+\s+0x[0-9a-f]+\s+(\S+)\s+\((\S+?)(?:\s|\))", line)
@@ -217,7 +246,8 @@ def collect(text="", contact="", source="openhd", crash=False, signature="", min
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     host = re.sub(r"[^A-Za-z0-9-]", "", socket.gethostname())[:20] or "openhd"
-    name = f"openhd-report-{host}-{stamp}"
+    # Unique also when two reports are made in the same second
+    name = f"openhd-report-{host}-{stamp}-{random_bytes.token_hex(3)}"
     since = ["--since", f"-{minutes}min"] if minutes else ["-b"]
     files = {}
 
@@ -241,14 +271,14 @@ def collect(text="", contact="", source="openhd", crash=False, signature="", min
     add("journal-qopenhd.txt", run(["journalctl", "-u", "qopenhd", "--no-pager", "-o", "short-iso", *since], timeout=30), "log")
     add("kernel.txt", run(["journalctl", "-k", "--no-pager", "-o", "short-iso", *since], timeout=30) or run(["dmesg"]), "log")
     if crash:
-        add("coredump.txt", run(["coredumpctl", "info", "--no-pager", "-n", "1", "openhd"], timeout=30), "crash")
+        add("coredump.txt", run(["coredumpctl", "info", "--no-pager", "-1", "openhd"], timeout=30), "crash")
 
     # Logs of earlier starts (openhd-crashdump.service) and the persistent OpenHD logs, the newest first
     earlier = sorted(glob.glob(str(CONFIG_DIR / "logs" / "last_crash_*")), key=os.path.getmtime, reverse=True)[:4]
     persistent = sorted(glob.glob("/Video/logs/openhd/*") + glob.glob("/Videos/logs/openhd/*"), key=os.path.getmtime, reverse=True)[:3]
     for path in earlier + persistent:
         if os.path.isfile(path):
-            add("earlier/" + os.path.basename(path), read(path, MAX_TEXT * 2), "log")
+            add("earlier/" + os.path.basename(path), read_tail(path), "log")
 
     # Settings: every JSON below /Config/openhd, with anything secret taken out. Key files never.
     for path in sorted(glob.glob(str(CONFIG_DIR / "**" / "*.json"), recursive=True))[:80]:
@@ -276,8 +306,10 @@ def collect(text="", contact="", source="openhd", crash=False, signature="", min
         "files": [{"name": n, "size": len(c.encode()), "what": w} for n, (c, w) in files.items()],
         "createdAt": int(time.time()),
     }
+    # Written under a name the queue does not see; published only when complete
     archive = out_dir / f"{name}.tar.gz"
-    with tarfile.open(archive, "w:gz") as tar:
+    partial = out_dir / f".{name}.tar.gz.part"
+    with tarfile.open(partial, "x:gz") as tar:
         def put(file_name, data):
             info = tarfile.TarInfo(f"{name}/{file_name}")
             info.size, info.mtime, info.mode = len(data), int(time.time()), 0o644
@@ -285,12 +317,13 @@ def collect(text="", contact="", source="openhd", crash=False, signature="", min
         put("manifest.json", json.dumps(manifest, indent=2).encode())
         for file_name, (content, _) in files.items():
             put(file_name, content.encode())
-    if archive.stat().st_size > MAX_ARCHIVE:
+    if partial.stat().st_size > MAX_ARCHIVE:
         # Shorter logs instead of no report
-        archive.unlink()
+        partial.unlink()
         shorter = 30 if not minutes else minutes // 3
         return collect(text, contact, source, crash, signature, shorter, out_dir, app_name, app_version) if shorter >= 5 else None
-    (out_dir / f"{name}.json").write_text(json.dumps(manifest))
+    write_atomic(out_dir / f"{name}.json", json.dumps(manifest))
+    os.replace(partial, archive)
     return archive, manifest
 
 
@@ -300,9 +333,26 @@ def igor_url(override=None):
     return (override or os.environ.get("OPENHD_IGOR_URL") or load_settings().get("igor") or DEFAULT_IGOR).rstrip("/")
 
 
+def safe_url(url):
+    """Logs and keys travel encrypted, or stay on this device (tests)"""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1"))
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Igor's API never redirects; following one could carry the key elsewhere"""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl} refused", headers, fp)
+
+
+OPENER = urllib.request.build_opener(NoRedirects)
+
+
 def http(method, url, body=None, headers=None, timeout=60):
+    if not safe_url(url):
+        raise ValueError(f"refusing to send over plain http: {url}")
     request = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with OPENER.open(request, timeout=timeout) as response:
         data = response.read()
         return json.loads(data) if data else None
 
@@ -310,38 +360,82 @@ def http(method, url, body=None, headers=None, timeout=60):
 def send_one(archive, igor=None):
     """Sends one archive. True when Igor has it; False to try again later. Removes it when Igor refuses it for good."""
     archive = Path(archive)
+    lock_path = archive.with_name(f".{archive.name}.lock")
+    try:
+        lock = open(lock_path, "w")
+    except OSError as e:
+        say(f"Cannot lock {archive.name}: {e}")
+        return False
+    with lock:
+        # One sender per archive (the timer and `collect --send` may meet); the lock goes with the process
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if not archive.exists():
+                return True  # the other sender finished it
+            return _send_locked(archive, igor)
+        finally:
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
+
+
+def _send_locked(archive, igor):
     meta = archive.with_suffix("").with_suffix(".json")
     state = archive.with_suffix("").with_suffix(".sending")
     try:
         manifest = json.loads(meta.read_text())
     except (OSError, ValueError):
-        with tarfile.open(archive) as tar:
-            member = next(m for m in tar.getmembers() if m.name.endswith("/manifest.json"))
-            manifest = json.load(tar.extractfile(member))
+        try:
+            with tarfile.open(archive) as tar:
+                member = next(m for m in tar.getmembers() if m.name.endswith("/manifest.json"))
+                manifest = json.load(tar.extractfile(member))
+        except (OSError, ValueError, EOFError, StopIteration, tarfile.TarError) as e:
+            say(f"{archive.name} is broken ({e}), it is removed")
+            forget(archive)
+            return False
     base = igor_url(igor)
+    if not safe_url(base):
+        say(f"Reports are only sent over https, not to {base}")
+        return False
     token = load_settings().get("tester_token", "")
+    # A first try may have reached Igor already: then only the archive is missing
     try:
-        # A first try may have reached Igor already: then only the archive is missing
         got = json.loads(state.read_text()) if state.exists() else None
+        if not (isinstance(got, dict) and got.get("code") and got.get("key")):
+            got = None
+    except (OSError, ValueError):
+        got = None
+    step = "manifest"
+    try:
         if not got:
             headers = {"Content-Type": "application/json", **({"X-Igor-Tester": token} if token else {})}
             got = http("POST", f"{base}/api/reports", json.dumps(manifest).encode(), headers, timeout=30)
-            state.write_text(json.dumps(got))
-        if archive.stat().st_size <= got.get("maxSize", MAX_ARCHIVE):
-            http("PUT", f"{base}/api/reports/{got['code']}/bundle?name={archive.name}", archive.read_bytes(),
-                 {"Content-Type": "application/octet-stream", "X-Igor-Report-Key": got["key"]}, timeout=300)
+            write_atomic(state, json.dumps(got))
+        if archive.stat().st_size > got.get("maxSize", MAX_ARCHIVE):
+            say(f"Igor takes at most {got.get('maxSize')} bytes; {archive.name} stays in the outbox")
+            return False
+        step = "archive"
+        http("PUT", f"{base}/api/reports/{got['code']}/bundle?name={urllib.parse.quote(archive.name)}", archive.read_bytes(),
+             {"Content-Type": "application/octet-stream", "X-Igor-Report-Key": got["key"]}, timeout=300)
     except urllib.error.HTTPError as e:
-        if e.code == 409:  # the archive is there already
+        if step == "archive" and e.code == 409:  # the archive is there already
             pass
-        elif e.code in (400, 403, 404, 413):
+        elif step == "archive" and e.code in (403, 404):
+            # Igor forgot the report (deleted, or another Igor): start again with a new one
+            say(f"Igor does not know report {got.get('code')} any more, sending it anew later")
+            state.unlink(missing_ok=True)
+            return False
+        elif step == "manifest" and e.code in (400, 413):
             say(f"Igor refused {archive.name} ({e.code}), it is removed")
             remember(None, archive, manifest, f"refused {e.code}")
             forget(archive)
             return False
         else:
+            # 404 on the manifest: an Igor without reports yet; 429/5xx: later
             say(f"Igor answered {e.code}, trying again later")
             return False
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
         say(f"No connection to Igor ({e}), trying again later")
         return False
     remember(got["code"], archive, manifest, "sent")
@@ -357,7 +451,7 @@ def remember(code, archive, manifest, result):
         sent = []
     sent.insert(0, {"code": code, "file": archive.name, "at": int(time.time()), "result": result, "text": manifest.get("text", "")[:120]})
     SENT.parent.mkdir(parents=True, exist_ok=True)
-    SENT.write_text(json.dumps(sent[:50]))
+    write_atomic(SENT, json.dumps(sent[:50]))
 
 
 def forget(archive):
@@ -408,7 +502,7 @@ def crash_hook(now=False):
         times = []
     if (times and now - max(times) < CRASH_PAUSE) or len(times) >= CRASH_PER_DAY:
         return 0
-    marks.write_text(json.dumps(times + [now]))
+    write_atomic(marks, json.dumps(times + [now]))
     auto = (CONFIG_DIR / "auto_send_reports.txt").exists()
     made = collect(source="openhd", crash=True, signature=crash_signature(result, status), minutes=15, out_dir=OUTBOX if auto else PENDING)
     for old in waiting(PENDING)[:-KEEP_PENDING]:
@@ -468,7 +562,7 @@ def main(argv=None):
         try:
             print(json.dumps(http("GET", f"{igor_url(args.igor)}/api/reports/{args.code.upper()}", timeout=20)))
             return 0
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, ValueError) as e:
             say(f"Could not ask Igor: {e}")
             return 1
     if args.command == "list":
