@@ -3,6 +3,7 @@ project(OHDVideoLib)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/OpenHDTests.cmake)
 
 # If we build this module standalone for testing, always support air -
 # otherwise, testing kinda doesn't make sense. The option might already be set to off
@@ -251,8 +252,10 @@ target_link_libraries(OHDVideoLib PUBLIC Threads::Threads)
 add_dependencies(OHDVideoLib generate_camera_registry)
 
 # Executables for testing manually, note that some might need to run after discovery
-add_executable(test_video test/test_video.cpp)
-target_link_libraries(test_video OHDVideoLib)
+if(ENABLE_AIR)
+    add_executable(test_video test/test_video.cpp)
+    target_link_libraries(test_video OHDVideoLib)
+endif()
 add_executable(test_video_worker_log test/test_video_worker_log.cpp)
 target_include_directories(test_video_worker_log PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/inc
@@ -277,24 +280,23 @@ target_include_directories(test_luckfox_camera_detection PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../settings/generated)
 add_dependencies(test_luckfox_camera_detection generate_camera_registry)
 target_compile_options(test_luckfox_camera_detection PRIVATE -UNDEBUG)
-add_executable(test_rtp_nalu_bounds test/test_rtp_nalu_bounds.cpp
-        ../ohd_common/src/config_paths.cpp)
-target_link_libraries(test_rtp_nalu_bounds OHDVideoLib)
-add_executable(test_rtp_stream_isolation test/test_rtp_stream_isolation.cpp
-        ../ohd_common/src/config_paths.cpp)
-target_link_libraries(test_rtp_stream_isolation OHDVideoLib)
+# rtp_eof_helper.cpp is part of OHDVideoLib only in air builds.
+if(ENABLE_AIR)
+    add_executable(test_rtp_nalu_bounds test/test_rtp_nalu_bounds.cpp)
+    target_link_libraries(test_rtp_nalu_bounds OHDVideoLib)
+    add_executable(test_rtp_stream_isolation test/test_rtp_stream_isolation.cpp)
+    target_link_libraries(test_rtp_stream_isolation OHDVideoLib)
+endif()
 if(ENABLE_AIR AND ENABLE_USB_CAMERAS AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
-    add_executable(test_usb_output test/test_usb_output.cpp
-            ../ohd_common/src/config_paths.cpp)
+    add_executable(test_usb_output test/test_usb_output.cpp)
     target_link_libraries(test_usb_output OHDVideoLib)
 endif()
 if(OPENHD_GSTREAMER_AUDIO_PRESENT)
-    add_executable(test_audio test/test_audio.cpp ../ohd_common/src/config_paths.cpp)
+    add_executable(test_audio test/test_audio.cpp)
     target_link_libraries(test_audio OHDVideoLib PkgConfig::gstreamer)
 endif()
 if(ENABLE_AIR AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
-    add_executable(test_gst_camera_process test/test_gst_camera_process.cpp
-            ../ohd_common/src/config_paths.cpp)
+    add_executable(test_gst_camera_process test/test_gst_camera_process.cpp)
     target_link_libraries(test_gst_camera_process OHDVideoLib PkgConfig::gstreamer-app)
     target_include_directories(test_gst_camera_process PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -326,8 +328,48 @@ target_link_libraries(test_async_matroska_recorder PRIVATE Threads::Threads)
 add_executable(openhd_lan_test test/openhd_lan_test.cpp)
 target_link_libraries(openhd_lan_test OHDVideoLib)
 if(ENABLE_AIR)
-    add_executable(test_nxp_v4l2
-            test/test_nxp_v4l2.cpp
-            ../ohd_common/src/config_paths.cpp)
+    add_executable(test_nxp_v4l2 test/test_nxp_v4l2.cpp)
     target_link_libraries(test_nxp_v4l2 OHDVideoLib)
+endif()
+
+# Independent UDP outputs for fleet relays. relay_video_output is the relay
+# tool itself; test_video_output exercises raw, encoded and RTP outputs.
+add_executable(test_fleet_video_lease test/test_fleet_video_lease.cpp)
+target_include_directories(test_fleet_video_lease PRIVATE inc ../ohd_common/inc)
+target_link_libraries(test_fleet_video_lease PRIVATE Threads::Threads)
+if(ENABLE_AIR AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
+    add_executable(test_video_output test/test_video_output.cpp)
+    target_link_libraries(test_video_output OHDVideoLib PkgConfig::gstreamer-app)
+    add_executable(relay_video_output EXCLUDE_FROM_ALL test/relay_video_output.cpp)
+    target_link_libraries(relay_video_output OHDVideoLib PkgConfig::gstreamer-app)
+    add_dependencies(openhd_tests relay_video_output)
+    openhd_add_test(test_video_output NAME test_video_output_raw)
+    openhd_add_test(test_video_output NAME test_video_output_encoded ARGS encoded)
+    openhd_add_test(test_video_output NAME test_video_output_rtp ARGS rtp)
+    # All three cases use UDP port 15600; never run them in parallel.
+    set_tests_properties(test_video_output_raw test_video_output_encoded test_video_output_rtp
+        PROPERTIES RESOURCE_LOCK udp_15600)
+endif()
+
+# Unit tests run by `make test` (ctest -L unit)
+openhd_add_test(test_fleet_video_lease)
+openhd_add_test(test_async_matroska_recorder)
+openhd_add_test(test_camera_bitrate_limits)
+openhd_add_test(test_ground_ae)
+openhd_add_test(test_luckfox_camera_detection)
+openhd_add_test(test_x21_camera_detection)
+openhd_add_test(test_rockchip_backend_policy)
+openhd_add_test(test_rockchip_stream_utils)
+openhd_add_test(test_v4l2_camera_selection)
+openhd_add_test(test_video_worker_descriptors)
+openhd_add_test(test_video_worker_log)
+if(ENABLE_AIR)
+    openhd_add_test(test_hdmi_edid)
+    openhd_add_test(test_rtp_nalu_bounds)
+    # Pushes about 640 MB through two packetizers at once: 0.3 s in Release,
+    # 20-60 s in the Debug coverage build with atomic counters (sonar.yml).
+    openhd_add_test(test_rtp_stream_isolation TIMEOUT 300)
+endif()
+if(ENABLE_AIR AND ENABLE_USB_CAMERAS AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
+    openhd_add_test(test_usb_output)
 endif()

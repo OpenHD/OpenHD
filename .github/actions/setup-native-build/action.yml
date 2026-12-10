@@ -22,7 +22,7 @@ runs:
         set -euo pipefail
         sudo mkdir -p /Videos/
         sudo apt-get update
-        sudo apt-get install -y libsodium-dev libpoco-dev ninja-build python3-venv ${{ inputs.extra-packages }}
+        sudo apt-get install -y ninja-build ${{ inputs.extra-packages }}
         sudo ./install_build_dep.sh ubuntu-x86
     - if: inputs.sysutils == 'true'
       shell: bash

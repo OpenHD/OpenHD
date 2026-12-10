@@ -11,6 +11,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Set the CMAKE_MODULE_PATH to include the directory where FindPoco.cmake is located
 set(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/modules" ${CMAKE_MODULE_PATH})
 
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/OpenHDTests.cmake)
+
 # Only needed when we build this submodule manually
 add_subdirectory(../ohd_common commonlib EXCLUDE_FROM_ALL)
 
@@ -357,17 +359,15 @@ if(OPENHD_ENABLE_DEVOURER)
     add_executable(test_devourer_usb_device_probe test/test_devourer_usb_device_probe.cpp)
     target_link_libraries(test_devourer_usb_device_probe OHDInterfaceLib)
     target_compile_options(test_devourer_usb_device_probe PRIVATE -UNDEBUG)
-    target_sources(test_devourer_usb_device_probe PRIVATE ../ohd_common/src/config_paths.cpp)
     add_executable(test_nexmon_scout test/test_nexmon_scout.cpp)
     target_link_libraries(test_nexmon_scout OHDInterfaceLib)
     target_compile_options(test_nexmon_scout PRIVATE -UNDEBUG)
-    target_sources(test_nexmon_scout PRIVATE ../ohd_common/src/config_paths.cpp)
     add_executable(test_nexmon_live test/test_nexmon_live.cpp)
     target_link_libraries(test_nexmon_live OHDInterfaceLib)
-    target_sources(test_nexmon_live PRIVATE ../ohd_common/src/config_paths.cpp)
     add_executable(test_nexmon_devourer test/test_nexmon_devourer.cpp)
     target_link_libraries(test_nexmon_devourer OHDInterfaceLib)
-    target_sources(test_nexmon_devourer PRIVATE ../ohd_common/src/config_paths.cpp)
+    openhd_add_test(test_devourer_usb_device_probe)
+    openhd_add_test(test_nexmon_scout)
 endif()
 
 add_executable(test_usb_tether_listener test/test_usb_tether_listener.cpp)
@@ -399,23 +399,6 @@ add_executable(test_wifi_card_recovery test/test_wifi_card_recovery.cpp)
 target_link_libraries(test_wifi_card_recovery OHDInterfaceLib)
 target_compile_options(test_wifi_card_recovery PRIVATE -UNDEBUG)
 
-# The production OpenHD executable supplies these platform paths at its top
-# level. Standalone interface tests need the same implementation themselves.
-set(OPENHD_INTERFACE_TEST_TARGETS
-    test_interface
-    test_usb_tether_listener
-    test_ethernet_listener
-    test_wifi_hotspot
-    test_wifi_commands
-    test_wifi_set_channel
-    test_wb_link_rate_helper
-    test_multi_link
-    test_microhard_config
-    test_wifi_card_recovery)
-foreach(test_target IN LISTS OPENHD_INTERFACE_TEST_TARGETS)
-    target_sources(${test_target} PRIVATE ../ohd_common/src/config_paths.cpp)
-endforeach()
-
 # Standalone Ethernet diagnostics tests require no radio hardware.
 add_executable(test_ethernet_metrics test/test_ethernet_metrics.cpp)
 target_include_directories(test_ethernet_metrics PRIVATE inc ../ohd_common/inc)
@@ -425,15 +408,21 @@ target_compile_options(test_ethernet_metrics PRIVATE -UNDEBUG)
 add_executable(test_channel_switch_announcement_guard test/test_channel_switch_announcement_guard.cpp)
 target_include_directories(test_channel_switch_announcement_guard PRIVATE inc)
 target_compile_options(test_channel_switch_announcement_guard PRIVATE -UNDEBUG)
-add_test(NAME test_channel_switch_announcement_guard COMMAND test_channel_switch_announcement_guard)
 
 add_executable(test_rc_range_mapping test/test_rc_range_mapping.cpp)
 target_include_directories(test_rc_range_mapping PRIVATE inc)
 target_compile_options(test_rc_range_mapping PRIVATE -UNDEBUG)
-add_test(NAME test_rc_range_mapping COMMAND test_rc_range_mapping)
 
 add_executable(test_rc_profile_persistence test/test_rc_profile_persistence.cpp)
 target_link_libraries(test_rc_profile_persistence PRIVATE OHDInterfaceLib)
-target_sources(test_rc_profile_persistence PRIVATE ../ohd_common/src/config_paths.cpp)
 target_compile_options(test_rc_profile_persistence PRIVATE -UNDEBUG)
-add_test(NAME test_rc_profile_persistence COMMAND test_rc_profile_persistence)
+
+# Unit tests run by `make test` (ctest -L unit)
+openhd_add_test(test_channel_switch_announcement_guard)
+openhd_add_test(test_rc_range_mapping)
+openhd_add_test(test_rc_profile_persistence)
+openhd_add_test(test_ethernet_metrics)
+openhd_add_test(test_microhard_config TIMEOUT 30)
+openhd_add_test(test_multi_link)
+openhd_add_test(test_wb_link_rate_helper)
+openhd_add_test(test_wifi_card_recovery)

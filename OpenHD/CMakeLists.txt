@@ -4,17 +4,16 @@ project(OpenHD)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+include(cmake/OpenHDTests.cmake)
 
 option(OPENHD_ENABLE_GUI "Build the in-process Qt touchscreen GUI" OFF)
 option(OPENHD_PORTABLE_GROUND "Build the portable Devourer ground backend" ${WIN32})
 if(OPENHD_ENABLE_GUI)
-    enable_testing()
     add_subdirectory(wifi_test)
     add_subdirectory(gui)
 endif()
 
 if(OPENHD_PORTABLE_GROUND)
-    enable_testing()
     add_subdirectory(platform/ground)
     return()
 endif()
@@ -49,15 +48,14 @@ add_subdirectory(ohd_interface EXCLUDE_FROM_ALL)
 include(ohd_interface/nexmon/install.cmake)
 add_subdirectory(ohd_telemetry EXCLUDE_FROM_ALL)
 add_subdirectory(ohd_video EXCLUDE_FROM_ALL)
+openhd_collect_test_executables(${CMAKE_CURRENT_SOURCE_DIR})
 
 # Suppress specific warnings
 add_compile_options(-Wno-address-of-packed-member -Wno-cast-align)
 
 # Here we build the single executable that makes up OpenHD.
 # It depends on all the libraries we have just added above
-add_executable(openhd main.cpp
-        ohd_common/inc/config_paths.h
-        ohd_common/src/config_paths.cpp)
+add_executable(openhd main.cpp)
 
 # Explicitly link stdc++fs for GCC 8.x compatibility with std::filesystem
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
