@@ -12,7 +12,8 @@ inline bool send_frame(int fd, uint32_t sequence,
   Header header{Type::FrameBegin, sequence};
   header.flags = (frame.enable_ultra_secure_encryption ? 1u : 0u) |
                  (frame.is_intra_stream ? 2u : 0u) |
-                 (frame.is_idr_frame ? 4u : 0u);
+                 (frame.is_idr_frame ? 4u : 0u) |
+                 (frame.is_subframe_batch ? 8u : 0u);
   header.created_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           frame.creation_time.time_since_epoch())
                           .count();
@@ -47,8 +48,8 @@ inline bool send_frame(int fd, uint32_t sequence,
         return false;
     }
   }
-  // A congested socket drops the entire frame. No incomplete frame is exposed
-  // to the radio; the next FrameBegin discards any partial assembly.
+  // A congested socket drops the in-progress batch. The next FrameBegin
+  // discards any partial IPC assembly; earlier RTP batches remain valid.
   return send_packet(fd, {Type::FrameEnd, sequence});
 }
 
@@ -66,6 +67,7 @@ class FrameAssembler {
       frame.enable_ultra_secure_encryption = header.flags & 1;
       frame.is_intra_stream = header.flags & 2;
       frame.is_idr_frame = header.flags & 4;
+      frame.is_subframe_batch = header.flags & 8;
       return false;
     }
     if (!m_active || header.sequence != m_sequence) return false;

@@ -73,6 +73,16 @@ openhd::RTPHelper::~RTPHelper() { rtp_payload_encode_destroy(encoder); }
 
 void openhd::RTPHelper::feed_multiple_nalu(const uint8_t* data, int data_len,
                                           bool include_recovery_point) {
+  collect_nalus(data, data_len, include_recovery_point);
+  if (!m_access_unit_data.empty()) {
+    // All slices and repeated configuration belong to one picture: one RTP
+    // timestamp, one final marker, and one wifibroadcast queue item.
+    feed_nalu(m_access_unit_data.data(), static_cast<int>(m_access_unit_data.size()));
+  }
+}
+
+void openhd::RTPHelper::collect_nalus(const uint8_t* data, int data_len,
+                                     bool include_recovery_point) {
   m_access_unit_data.clear();
   m_collect_access_unit = true;
   int offset = 0;
@@ -82,11 +92,53 @@ void openhd::RTPHelper::feed_multiple_nalu(const uint8_t* data, int data_len,
     offset += nalu_len;
   }
   m_collect_access_unit = false;
-  if (!m_access_unit_data.empty()) {
-    // All slices and repeated configuration belong to one picture: one RTP
-    // timestamp, one final marker, and one wifibroadcast queue item.
-    feed_nalu(m_access_unit_data.data(), static_cast<int>(m_access_unit_data.size()));
+}
+
+bool openhd::RTPHelper::feed_access_unit_part(const uint8_t* data, int data_len,
+                                            uint32_t timestamp, bool end_of_image,
+                                            bool include_recovery_point) {
+  if (data_len < 0 || (data_len > 0 && !data) ||
+      (data_len == 0 && (!end_of_image || !m_partial_access_unit_output)) ||
+      (m_partial_access_unit_timestamp &&
+       *m_partial_access_unit_timestamp != timestamp)) {
+    return false;
   }
+  m_partial_access_unit_timestamp = timestamp;
+  collect_nalus(data, data_len, include_recovery_point);
+  int result = 0;
+  if (!m_access_unit_data.empty()) {
+    result = rtp_payload_encode_input(encoder, m_access_unit_data.data(),
+                                      static_cast<int>(m_access_unit_data.size()), timestamp);
+  }
+  if (!result && end_of_image && m_frame_fragments.empty() &&
+      m_partial_access_unit_output) {
+    // The encoder can report EOI with zero bytes. A filler NAL carries the
+    // marker without holding back the last packet of an earlier slice.
+    constexpr uint8_t avc_filler[]{0, 0, 0, 1, 0x0c, 0x80};
+    constexpr uint8_t hevc_filler[]{0, 0, 0, 1, 0x4c, 0x01, 0x80};
+    result = rtp_payload_encode_input(encoder, m_is_h265 ? hevc_filler : avc_filler,
+                                      m_is_h265 ? sizeof(hevc_filler) : sizeof(avc_filler),
+                                      timestamp);
+  }
+  const bool emitted = !m_frame_fragments.empty();
+  if (!result && emitted) {
+    for (const auto& fragment : m_frame_fragments) (*fragment)[1] &= 0x7f;
+    if (end_of_image) (*m_frame_fragments.back())[1] |= 0x80;
+    if (m_out_cb) m_out_cb(m_frame_fragments);
+    m_partial_access_unit_output = true;
+  }
+  m_frame_fragments.clear();
+  if (end_of_image || result) {
+    m_partial_access_unit_timestamp.reset();
+    m_partial_access_unit_output = false;
+  }
+  return !result && (!end_of_image || emitted);
+}
+
+void openhd::RTPHelper::abort_access_unit() {
+  m_partial_access_unit_timestamp.reset();
+  m_partial_access_unit_output = false;
+  m_codec_config_sent = false;
 }
 
 void openhd::RTPHelper::feed_nalu(const uint8_t* data, int data_len) {

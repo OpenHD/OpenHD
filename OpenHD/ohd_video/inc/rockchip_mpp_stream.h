@@ -13,7 +13,7 @@
 class RockchipMppStream final : public CameraStream {
  public:
   RockchipMppStream(std::shared_ptr<CameraHolder> camera_holder,
-                    openhd::ON_ENCODE_FRAME_CB out_cb);
+                    openhd::ON_ENCODE_FRAME_CB out_cb, bool subframe_requested = false);
   ~RockchipMppStream();
 
   void start_looping() override;

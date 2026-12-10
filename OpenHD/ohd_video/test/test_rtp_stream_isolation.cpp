@@ -6,6 +6,68 @@
 
 #include "openhd_rtp.h"
 
+static bool check_access_unit_parts(bool hevc) {
+  openhd::RTPHelper helper(hevc);
+  std::vector<std::vector<std::vector<uint8_t>>> batches;
+  helper.set_out_cb([&](const auto& packets) {
+    auto& batch = batches.emplace_back();
+    for (const auto& packet : packets) batch.push_back(*packet);
+  });
+  const uint8_t avc_config[]{0, 0, 0, 1, 0x67, 0x42, 0x80,
+                             0, 0, 0, 1, 0x68, 0x81, 0x80};
+  const uint8_t hevc_config[]{0, 0, 0, 1, 0x40, 1, 0x80,
+                              0, 0, 0, 1, 0x42, 1, 0x80,
+                              0, 0, 0, 1, 0x44, 1, 0x80};
+  const auto* config = hevc ? hevc_config : avc_config;
+  const auto config_size = hevc ? sizeof(hevc_config) : sizeof(avc_config);
+  std::vector<uint8_t> slice(8000, 0x8a);
+  slice[0] = slice[1] = slice[2] = 0;
+  slice[3] = 1;
+  slice[4] = hevc ? 0x02 : 0x61;
+  if (hevc) slice[5] = 1;
+  constexpr uint32_t first_timestamp = 0xfffffff0;
+  constexpr uint32_t next_timestamp = 0x0020;
+  if (!helper.feed_access_unit_part(config, config_size, first_timestamp, false) ||
+      !batches.empty() ||
+      !helper.feed_access_unit_part(slice.data(), slice.size(), first_timestamp, false) ||
+      batches.size() != 1 ||
+      helper.feed_access_unit_part(slice.data(), slice.size(), next_timestamp, true) ||
+      batches.size() != 1 ||
+      !helper.feed_access_unit_part(slice.data(), slice.size(), first_timestamp, true) ||
+      !helper.feed_access_unit_part(slice.data(), slice.size(), next_timestamp, false) ||
+      !helper.feed_access_unit_part(nullptr, 0, next_timestamp, true) ||
+      helper.feed_access_unit_part(nullptr, 0, next_timestamp, true) ||
+      batches.size() != 4) {
+    return false;
+  }
+  uint16_t sequence = 0;
+  for (size_t batch = 0; batch < batches.size(); ++batch) {
+    if (batches[batch].empty()) return false;
+    for (size_t i = 0; i < batches[batch].size(); ++i) {
+      const auto& p = batches[batch][i];
+      const uint32_t timestamp = uint32_t(p[4]) << 24 | uint32_t(p[5]) << 16 |
+                                 uint32_t(p[6]) << 8 | p[7];
+      const bool last = i + 1 == batches[batch].size();
+      const bool marker = (p[1] & 0x80) != 0;
+      if (timestamp != (batch < 2 ? first_timestamp : next_timestamp) ||
+          (uint16_t(p[2]) << 8 | p[3]) != sequence++ ||
+          marker != (last && batch % 2 == 1)) return false;
+    }
+  }
+  for (const auto batch : {0, 1, 2}) {
+    const auto& last = batches[batch].back();
+    const int kind = hevc ? (last[12] >> 1) & 63 : last[12] & 31;
+    if (kind != (hevc ? 49 : 28) || !(last[hevc ? 14 : 13] & 0x40)) return false;
+  }
+  const auto& tail = batches.back().front();
+  if (batches.back().size() != 1 ||
+      (hevc ? (tail[12] >> 1) & 63 : tail[12] & 31) != (hevc ? 38 : 12)) return false;
+  if (!helper.feed_access_unit_part(slice.data(), slice.size(), 0x40, false)) return false;
+  helper.abort_access_unit();
+  return helper.feed_access_unit_part(slice.data(), slice.size(), 0x60, true) &&
+         batches.size() == 6 && (batches.back().back()[1] & 0x80) != 0;
+}
+
 int main() {
   std::atomic<unsigned> corrupt{0};
   std::atomic<unsigned> ready{0};
@@ -84,5 +146,8 @@ int main() {
 
   std::cout << "cross-stream corruption=" << corrupt << " grouped_slices="
             << grouped << " RTP_clock_ticks=" << elapsed << '\n';
-  return corrupt == 0 && grouped && clock_ok && recovery_grouped ? 0 : 1;
+  const bool avc_parts = check_access_unit_parts(false);
+  const bool hevc_parts = check_access_unit_parts(true);
+  std::cout << "AVC parts=" << avc_parts << " HEVC parts=" << hevc_parts << '\n';
+  return corrupt == 0 && grouped && clock_ok && recovery_grouped && avc_parts && hevc_parts ? 0 : 1;
 }

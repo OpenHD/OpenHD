@@ -8,6 +8,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "config_paths.h"
 #ifdef OPENHD_GSTREAMER_PRESENT
@@ -18,6 +19,7 @@
 #endif
 #include "libcamera_app_stream.h"
 #include "openhd_config.h"
+#include "openhd_platform.h"
 #include "video_worker_child.h"
 #include "video_worker_frame.h"
 #include "video_worker_log.h"
@@ -174,6 +176,16 @@ void CameraProcess::run() {
   const auto camera = m_camera_holder->get_camera();
   auto console = openhd::log::create_or_get(
       "cam" + std::to_string(camera.index) + "-supervisor");
+  const char* const subframe = std::getenv("OPENHD_X21_SUBFRAME");
+  bool try_subframe = false;
+  if (m_backend == Backend::Mpp && camera.index == 0 && subframe &&
+      std::strcmp(subframe, "1") == 0 && OHDPlatform::instance().is_x21()) {
+    std::ifstream capability("/proc/mpp_service/rkvenc0/vepu511_slice_output");
+    int supported = 0;
+    try_subframe = (capability >> supported) && supported == 1;
+    if (!try_subframe)
+      console->warn("X21 slice output requested but the encoder driver lacks the capability flag");
+  }
   while (m_running) {
     auto& actions = openhd::LinkActionHandler::instance();
     if (!m_streaming_enabled) {
@@ -218,6 +230,9 @@ void CameraProcess::run() {
         getVideoPath(),
         openhd::is_wifi_monitor_card_emulate_override_enabled() ? "1" : "0",
         std::to_string(getpid())};
+    const bool start_subframe = try_subframe;
+    try_subframe = false;
+    if (start_subframe) args.emplace_back("--x21-subframe");
     // Execute this process's inode, including while an update has replaced
     // its installed path. Parent and worker must use the same private ABI.
     if (!child.start("/proc/self/exe", std::move(args))) {
@@ -327,6 +342,8 @@ void CameraProcess::run() {
       send_packet(child.fd, {Type::Stop});
     else
       child.kill();
+    if (start_subframe && m_running && m_streaming_enabled)
+      console->warn("X21 slice worker stopped; restarting with whole-picture encoding");
     const auto graceful_deadline = Clock::now() + std::chrono::seconds(6);
     while (!child.reap()) {
       if (Clock::now() >= graceful_deadline) child.kill();
@@ -352,7 +369,9 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
   if (!use_mpp && !use_libcamera &&
       std::strcmp(argv[1], "--gst-camera-worker") != 0)
     return -1;
-  if (argc != 11) return EXIT_FAILURE;
+  const bool subframe_requested = argc == 12 && use_mpp &&
+                                  std::strcmp(argv[11], "--x21-subframe") == 0;
+  if (argc != 11 && !subframe_requested) return EXIT_FAILURE;
   // A parent's death must not leave a camera process holding the device open.
   prctl(PR_SET_PDEATHSIG, SIGKILL);
   if (getppid() != std::atoi(argv[10])) return EXIT_FAILURE;
@@ -401,7 +420,7 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
   auto create_stream = [&]() {
     if (use_mpp) {
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
-      stream = std::make_unique<RockchipMppStream>(holder, output);
+      stream = std::make_unique<RockchipMppStream>(holder, output, subframe_requested);
 #else
       std::_Exit(EXIT_FAILURE);
 #endif

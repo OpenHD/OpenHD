@@ -2978,8 +2978,9 @@ void WBLink::transmit_video_data(
   } else {
     // Pushes out previous enqueued frames if there is not enough space in the
     // queue
-    const bool use_dropping_enqueue = fragmented_video_frame.is_intra_stream ||
-                                      fragmented_video_frame.is_idr_frame;
+    // A later slice must not evict an earlier slice of the same picture.
+    const bool use_dropping_enqueue =
+        fragmented_video_frame.may_replace_queued_video();
 
     if (use_dropping_enqueue) {
       const auto count_removed = tx.enqueue_block_dropping(

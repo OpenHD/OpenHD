@@ -53,6 +53,14 @@ struct FragmentedVideoFrame {
   // Set to true if this frame is an IDR frame and therefore we can safely drop
   // previous frame(s) without having complete corruption
   bool is_idr_frame = false;
+  // RTP batch from an incrementally transmitted picture. Its timestamp and
+  // marker bits still identify the picture on the wire.
+  bool is_subframe_batch = false;
+
+  bool may_replace_queued_video() const {
+    return !is_subframe_batch && (is_intra_stream || is_idr_frame);
+  }
+
   std::string to_string() const {
     int total_bytes = 0;
     for (auto& fragment : rtp_fragments) total_bytes += fragment->size();

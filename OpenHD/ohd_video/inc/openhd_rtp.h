@@ -24,6 +24,8 @@
 #ifndef OPENHD_OPENHD_RTP_H
 #define OPENHD_OPENHD_RTP_H
 
+#include <optional>
+
 #include "nalu/CodecConfigFinder.hpp"
 #include "openhd_link.hpp"
 #include "openhd_spdlog.h"
@@ -57,6 +59,14 @@ class RTPHelper {
   void feed_multiple_nalu(const uint8_t* data, int data_len,
                           bool include_recovery_point = false);
 
+  // Dispatch a batch of complete Annex B NALUs before the rest of the picture
+  // is ready. Pass the same 90 kHz timestamp for each part, through EOI.
+  // A null, empty part is valid only at EOI after earlier NALUs were sent.
+  bool feed_access_unit_part(const uint8_t* data, int data_len,
+                            uint32_t timestamp, bool end_of_image,
+                            bool include_recovery_point = false);
+  void abort_access_unit();
+
   // Feeds one complete access unit (one or more Annex B NALUs).
   void feed_nalu(const uint8_t* data, int data_len);
 
@@ -66,6 +76,8 @@ class RTPHelper {
                            int last);
 
  private:
+  void collect_nalus(const uint8_t* data, int data_len,
+                     bool include_recovery_point);
   void on_new_split_nalu(const uint8_t* data, int data_len,
                          bool include_recovery_point);
   void on_new_nalu_frame(const uint8_t* data, int data_len);
@@ -79,6 +91,8 @@ class RTPHelper {
   std::vector<uint8_t> m_packet_buffer = std::vector<uint8_t>(2 * 1024 * 1024 + 4);
   std::vector<uint8_t> m_access_unit_data;
   bool m_collect_access_unit = false;
+  std::optional<uint32_t> m_partial_access_unit_timestamp;
+  bool m_partial_access_unit_output = false;
   CodecConfigFinder m_config_finder;
   bool m_codec_config_sent = false;
   std::chrono::steady_clock::time_point m_last_codec_config_send_ts =

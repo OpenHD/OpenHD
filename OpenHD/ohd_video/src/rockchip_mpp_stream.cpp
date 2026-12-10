@@ -228,8 +228,10 @@ class RockchipMppStream::Impl {
         .count();
   }
 
-  Impl(RockchipMppStream& owner, std::shared_ptr<spdlog::logger> log)
-      : owner(owner), log(std::move(log)) {
+  Impl(RockchipMppStream& owner, std::shared_ptr<spdlog::logger> log,
+       bool subframe_requested)
+      : owner(owner), log(std::move(log)),
+        subframe_enabled(subframe_requested && OHDPlatform::instance().is_x21()) {
     const auto& settings = owner.m_camera_holder->get_settings();
     bitrate_kbits = settings.h26x_bitrate_kbits;
     requested_bitrate_kbits = settings.h26x_bitrate_kbits;
@@ -280,7 +282,8 @@ class RockchipMppStream::Impl {
                                          s.enable_ultra_secure_encryption,
                                          nullptr,
                                          intra_refresh_enabled,
-                                         transmitting_keyframe.load()};
+                                         transmitting_keyframe.load(),
+                                         subframe_enabled};
       const auto output_begin = Clock::now();
       this->owner.m_output_cb(this->owner.m_camera_holder->get_camera().index,
                               frame);
@@ -347,6 +350,22 @@ class RockchipMppStream::Impl {
       mpp_enc_cfg_set_u32(cfg, "rc:super_mode", 0);
     } else {
       apply_chroma_qp_offset(cfg);
+    }
+    if (subframe_enabled) {
+      rtp->abort_access_unit();
+      const unsigned block = coding == MPP_VIDEO_CodingHEVC ? 64 : 16;
+      const unsigned blocks_per_slice = ((width + block - 1) / block) *
+                                         ((height + 2 * block - 1) / (2 * block));
+      if (mpp_enc_cfg_set_u32(cfg, "split:mode", MPP_ENC_SPLIT_BY_CTU) ||
+          mpp_enc_cfg_set_u32(cfg, "split:arg", blocks_per_slice) ||
+          mpp_enc_cfg_set_u32(cfg, "split:out", MPP_ENC_SPLIT_OUT_LOWDELAY) ||
+          mpp_enc_cfg_set_u32(cfg, "rc:max_reenc_times", 0) ||
+          mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", 0) ||
+          mpp_enc_cfg_set_u32(cfg, "rc:super_mode", 0)) {
+        log->error("MPP rejected the X21 slice-output settings");
+        return false;
+      }
+      log->info("X21 experimental early slice output: {} blocks per slice", blocks_per_slice);
     }
     apply_rate_control();
     if (mpi->control(ctx, MPP_ENC_SET_CFG, cfg)) {
@@ -1650,10 +1669,24 @@ class RockchipMppStream::Impl {
       request_keyframe = true;
       frames_until_refresh_idr = refresh_idr_period;
     }
+    const bool transmit_parts = transmit && subframe_enabled;
+    const auto capture_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        current_capture_time.time_since_epoch()).count();
+    const uint32_t slice_timestamp = static_cast<uint32_t>(
+        static_cast<uint64_t>(capture_us) * 9 / 100);
+    const auto send_codec_header = [&]() {
+      const auto length = static_cast<int>(codec_header.size());
+      if (transmit_parts)
+        return rtp->feed_access_unit_part(codec_header.data(), length, slice_timestamp, false);
+      rtp->feed_multiple_nalu(codec_header.data(), length);
+      return true;
+    };
     bool header_sent_for_frame = false;
     if (request_keyframe && !codec_header.empty()) {
-      rtp->feed_multiple_nalu(codec_header.data(),
-                              static_cast<int>(codec_header.size()));
+      if (!send_codec_header()) {
+        mpp_frame_deinit(&frame);
+        return false;
+      }
       header_sent_for_frame = true;
     }
     if (request_keyframe &&
@@ -1679,6 +1712,8 @@ class RockchipMppStream::Impl {
     RK_U32 end_of_image = 0;
     size_t transmit_frame_bytes = 0;
     bool frame_is_keyframe = false;
+    unsigned partitions = 0;
+    std::optional<Clock::time_point> first_slice_available;
     const auto output_deadline = Clock::now() + std::chrono::seconds(2);
     do {
       MppPacket packet = nullptr;
@@ -1693,7 +1728,26 @@ class RockchipMppStream::Impl {
       const auto* data =
           static_cast<const uint8_t*>(mpp_packet_get_pos(packet));
       const size_t length = mpp_packet_get_length(packet);
-      end_of_image = !mpp_packet_is_partition(packet) || mpp_packet_is_eoi(packet);
+      const bool is_partition = mpp_packet_is_partition(packet);
+      end_of_image = !is_partition || mpp_packet_is_eoi(packet);
+      if (transmit_parts &&
+          (!is_partition || static_cast<bool>(mpp_packet_is_soi(packet)) != (partitions == 0) ||
+           (end_of_image && partitions == 0))) {
+        mpp_packet_deinit(&packet);
+        log->error("X21 encoder did not produce the expected sequence of slice packets");
+        return false;
+      }
+      if (transmit_parts) {
+        ++partitions;
+        const auto available = Clock::now();
+        if (length && !first_slice_available) first_slice_available = available;
+        if (end_of_image && first_slice_available) {
+          first_slice_latency.add(std::chrono::duration<double, std::milli>(
+                                      *first_slice_available - encode_begin).count());
+          slice_output_span.add(std::chrono::duration<double, std::milli>(
+                                   available - *first_slice_available).count());
+        }
+      }
       if (data && length) {
         if (transmit) {
           RK_S32 is_intra = 0;
@@ -1703,19 +1757,29 @@ class RockchipMppStream::Impl {
           const bool is_keyframe = is_intra || is_keyframe_au(data, length);
           frame_is_keyframe = frame_is_keyframe || is_keyframe;
           if (is_keyframe && !header_sent_for_frame && !codec_header.empty()) {
-            rtp->feed_multiple_nalu(codec_header.data(),
-                                    static_cast<int>(codec_header.size()));
+            if (!send_codec_header()) {
+              mpp_packet_deinit(&packet);
+              return false;
+            }
             header_sent_for_frame = true;
           }
           if (is_keyframe)
             transmitting_keyframe = true;
           transmit_frame_bytes += length;
           perf_window_bytes += length;
-          rtp->feed_multiple_nalu(data, static_cast<int>(length),
-                                  intra_refresh_enabled);
+          if (!transmit_parts)
+            rtp->feed_multiple_nalu(data, static_cast<int>(length),
+                                    intra_refresh_enabled);
         } else {
           record_au.insert(record_au.end(), data, data + length);
         }
+      }
+      if (transmit_parts && (length || end_of_image) &&
+          !rtp->feed_access_unit_part(data, static_cast<int>(length), slice_timestamp,
+                                      end_of_image, intra_refresh_enabled)) {
+        mpp_packet_deinit(&packet);
+        log->error("Cannot packetize X21 encoder slice at index {}", partitions - 1);
+        return false;
       }
       mpp_packet_deinit(&packet);
       if (transmit && end_of_image) transmitting_keyframe = false;
@@ -1756,7 +1820,7 @@ class RockchipMppStream::Impl {
       const size_t target_window_bytes =
           static_cast<size_t>(std::max(1000, bitrate_kbits.load())) * 1000ULL *
           static_cast<size_t>(std::max<int64_t>(0, elapsed_ms)) / 8ULL / 1000ULL;
-      if (synthetic_capture && perf_window_bytes < target_window_bytes) {
+      if (synthetic_capture && !transmit_parts && perf_window_bytes < target_window_bytes) {
         const auto padding = emit_bitrate_padding(target_window_bytes -
                                                   perf_window_bytes);
         transmit_frame_bytes += padding;
@@ -1989,6 +2053,10 @@ class RockchipMppStream::Impl {
     report("output-callback", output_callback_latency);
     report("dequeue-to-output", dequeue_to_output_latency);
     report("capture-timestamp-to-output", capture_to_output_latency);
+    if (subframe_enabled) {
+      report("submit-path-to-first-slice", first_slice_latency);
+      report("first-slice-to-eoi", slice_output_span);
+    }
     report("recording-copy", recording_copy_latency);
     report("recording-queue", recording_queue_latency);
     report("recording-encode-and-enqueue", recording_encode_latency);
@@ -2251,16 +2319,18 @@ class RockchipMppStream::Impl {
       std::chrono::steady_clock::now() + std::chrono::seconds(3);
   int bootstrap_keyframes_remaining = 3;
   MppCodingType coding = MPP_VIDEO_CodingAVC;
+  const bool subframe_enabled;
+  openhd::mpp::LatencySamples first_slice_latency, slice_output_span;
   RK_U32 width = 0, height = 0, hor_stride = 0, ver_stride = 0;
   int configured_fps = 30, configured_readout_mode = 0;
 };
 
 RockchipMppStream::RockchipMppStream(
     std::shared_ptr<CameraHolder> camera_holder,
-    openhd::ON_ENCODE_FRAME_CB out_cb)
+    openhd::ON_ENCODE_FRAME_CB out_cb, bool subframe_requested)
     : CameraStream(std::move(camera_holder), std::move(out_cb)),
       m_impl(std::make_unique<Impl>(
-          *this, openhd::log::create_or_get("mpp_stream"))) {
+          *this, openhd::log::create_or_get("mpp_stream"), subframe_requested)) {
   m_camera_holder->register_listener(
       [this]() { terminate_looping(); start_looping(); });
   m_camera_holder->register_video_bitrate_listener([this](int bitrate_kbits) {

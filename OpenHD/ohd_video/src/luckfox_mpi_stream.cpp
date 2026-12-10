@@ -439,7 +439,8 @@ class RockchipMppStream::Impl {
   bool keyframe = false;
 };
 
-RockchipMppStream::RockchipMppStream(std::shared_ptr<CameraHolder> holder, openhd::ON_ENCODE_FRAME_CB output)
+RockchipMppStream::RockchipMppStream(std::shared_ptr<CameraHolder> holder, openhd::ON_ENCODE_FRAME_CB output,
+                                    bool /*subframe_requested*/)
     : CameraStream(std::move(holder), std::move(output)), m_impl(std::make_unique<Impl>(*this)) {}
 RockchipMppStream::~RockchipMppStream() { terminate_looping(); }
 void RockchipMppStream::start_looping() {

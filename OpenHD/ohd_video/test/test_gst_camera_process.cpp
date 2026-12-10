@@ -74,8 +74,24 @@ void test_frames() {
           "raw bytes changed");
   require(assembler.frame.creation_time == source.creation_time &&
               assembler.frame.is_idr_frame && assembler.frame.is_intra_stream &&
-              assembler.frame.enable_ultra_secure_encryption,
+              assembler.frame.enable_ultra_secure_encryption &&
+              !assembler.frame.is_subframe_batch &&
+              assembler.frame.may_replace_queued_video(),
           "frame metadata changed");
+
+  source.dirty_frame.reset();
+  source.is_subframe_batch = true;
+  require(send_frame(sockets[0], 10, source), "subframe batch send failed");
+  complete = false;
+  while (receive_packet(sockets[1], header, data) == 1)
+    complete = assembler.accept(header, data) || complete;
+  require(complete && assembler.frame.is_subframe_batch &&
+              assembler.frame.is_intra_stream && assembler.frame.is_idr_frame &&
+              !assembler.frame.may_replace_queued_video(),
+          "subframe batch lost its queue policy");
+  require(*assembler.frame.rtp_fragments.at(0) == *source.rtp_fragments.at(0),
+          "subframe batch changed RTP bytes");
+  source.is_subframe_batch = false;
 
   // A motion-heavy 1080p keyframe can contain hundreds of RTP fragments.
   // Send all of them before the receiver is scheduled on a bounded socket.
@@ -83,7 +99,6 @@ void test_frames() {
   require(setsockopt(sockets[0], SOL_SOCKET, SO_SNDBUF, &capacity,
                      sizeof(capacity)) == 0,
           "cannot set a bounded send buffer");
-  source.dirty_frame.reset();
   for (int i = 0; i < 199; ++i)
     source.rtp_fragments.push_back(
         std::make_shared<std::vector<uint8_t>>(1434, i));
