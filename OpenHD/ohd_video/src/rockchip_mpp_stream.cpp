@@ -353,7 +353,9 @@ class RockchipMppStream::Impl {
     }
     if (subframe_enabled) {
       rtp->abort_access_unit();
-      const unsigned block = coding == MPP_VIDEO_CodingHEVC ? 64 : 16;
+      // VEPU511 counts 32x32 CTUs for HEVC slice splitting. AVC counts 16x16
+      // macroblocks. Split on a row boundary near the middle of the picture.
+      const unsigned block = coding == MPP_VIDEO_CodingHEVC ? 32 : 16;
       const unsigned blocks_per_slice = ((width + block - 1) / block) *
                                          ((height + 2 * block - 1) / (2 * block));
       if (mpp_enc_cfg_set_u32(cfg, "split:mode", MPP_ENC_SPLIT_BY_CTU) ||
