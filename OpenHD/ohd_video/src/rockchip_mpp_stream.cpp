@@ -231,7 +231,8 @@ class RockchipMppStream::Impl {
   Impl(RockchipMppStream& owner, std::shared_ptr<spdlog::logger> log,
        bool subframe_requested)
       : owner(owner), log(std::move(log)),
-        subframe_enabled(subframe_requested && OHDPlatform::instance().is_x21()) {
+        is_x21(OHDPlatform::instance().is_x21()),
+        subframe_enabled(subframe_requested && is_x21) {
     const auto& settings = owner.m_camera_holder->get_settings();
     bitrate_kbits = settings.h26x_bitrate_kbits;
     requested_bitrate_kbits = settings.h26x_bitrate_kbits;
@@ -1752,6 +1753,11 @@ class RockchipMppStream::Impl {
       }
       if (data && length) {
         if (transmit) {
+          if (is_x21) {
+            // Read the DMA-backed bitstream in bulk before the Annex B scans.
+            tx_bitstream.assign(data, data + length);
+            data = tx_bitstream.data();
+          }
           RK_S32 is_intra = 0;
           MppMeta meta = mpp_packet_get_meta(packet);
           if (meta)
@@ -2317,10 +2323,12 @@ class RockchipMppStream::Impl {
   std::vector<uint8_t> record_au;
   std::vector<uint8_t> record_header;
   std::vector<uint8_t> codec_header;
+  std::vector<uint8_t> tx_bitstream;
   std::chrono::steady_clock::time_point next_bootstrap_keyframe =
       std::chrono::steady_clock::now() + std::chrono::seconds(3);
   int bootstrap_keyframes_remaining = 3;
   MppCodingType coding = MPP_VIDEO_CodingAVC;
+  const bool is_x21;
   const bool subframe_enabled;
   openhd::mpp::LatencySamples first_slice_latency, slice_output_span;
   RK_U32 width = 0, height = 0, hor_stride = 0, ver_stride = 0;
