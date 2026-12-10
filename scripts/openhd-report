@@ -120,8 +120,11 @@ def read_tail(path, limit=MAX_TEXT):
             size = f.tell()
             f.seek(max(0, size - limit))
             data = f.read()
-        prefix = f"(… {size - limit} bytes before this were left out)\n" if size > limit else ""
-        return prefix + data.decode("utf-8", "replace")
+        text = data.decode("utf-8", "replace")
+        if size <= limit:
+            return text
+        # The first line is cut: it could be "…ssword hunter22" without its keyword, so it goes
+        return f"(… {size - limit} bytes before this were left out)\n" + text.split("\n", 1)[-1] if "\n" in text else ""
     except OSError:
         return ""
 
@@ -134,6 +137,12 @@ def write_atomic(path, text):
         f.flush()
         os.fsync(f.fileno())
     os.replace(temp, path)
+    # The new name has to survive a power cut too
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 def scrub(text):
@@ -145,7 +154,9 @@ def scrub(text):
 def tail(text, limit=MAX_TEXT):
     if len(text) <= limit:
         return text
-    return f"(… {len(text) - limit} characters before this were left out)\n" + text[-limit:]
+    cut = text[-limit:]
+    # Called after scrub(), so a cut line is harmless; still, no half lines
+    return f"(… {len(text) - limit} characters before this were left out)\n" + (cut.split("\n", 1)[-1] if "\n" in cut else "")
 
 
 def scrub_json(value):
@@ -244,6 +255,13 @@ def crash_signature(unit_result="", status=""):
 
 def collect(text="", contact="", source="openhd", crash=False, signature="", minutes=0, out_dir=OUTBOX, app_name="", app_version=""):
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Archives of collections that were killed: nobody collects for an hour
+    for stale in out_dir.glob(".*.tar.gz.part"):
+        try:
+            if time.time() - stale.stat().st_mtime > 3600:
+                stale.unlink()
+        except OSError:
+            pass
     stamp = time.strftime("%Y%m%d-%H%M%S")
     host = re.sub(r"[^A-Za-z0-9-]", "", socket.gethostname())[:20] or "openhd"
     # Unique also when two reports are made in the same second
@@ -302,21 +320,25 @@ def collect(text="", contact="", source="openhd", crash=False, signature="", min
         "platform": {"board": board()[:60], "os": (re.search(r'PRETTY_NAME="([^"]*)"', read("/etc/os-release")) or [None, ""])[1][:60],
                      "kernel": os.uname().release[:60], "arch": os.uname().machine},
         "hardware": hardware(), "crash": bool(crash), "signature": signature[:300],
-        "text": text[:4000], "contact": contact[:200],
+        "text": scrub(text)[:4000], "contact": contact[:200],
         "files": [{"name": n, "size": len(c.encode()), "what": w} for n, (c, w) in files.items()],
         "createdAt": int(time.time()),
     }
     # Written under a name the queue does not see; published only when complete
     archive = out_dir / f"{name}.tar.gz"
     partial = out_dir / f".{name}.tar.gz.part"
-    with tarfile.open(partial, "x:gz") as tar:
-        def put(file_name, data):
-            info = tarfile.TarInfo(f"{name}/{file_name}")
-            info.size, info.mtime, info.mode = len(data), int(time.time()), 0o644
-            tar.addfile(info, io.BytesIO(data))
-        put("manifest.json", json.dumps(manifest, indent=2).encode())
-        for file_name, (content, _) in files.items():
-            put(file_name, content.encode())
+    try:
+        with tarfile.open(partial, "x:gz") as tar:
+            def put(file_name, data):
+                info = tarfile.TarInfo(f"{name}/{file_name}")
+                info.size, info.mtime, info.mode = len(data), int(time.time()), 0o644
+                tar.addfile(info, io.BytesIO(data))
+            put("manifest.json", json.dumps(manifest, indent=2).encode())
+            for file_name, (content, _) in files.items():
+                put(file_name, content.encode())
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     if partial.stat().st_size > MAX_ARCHIVE:
         # Shorter logs instead of no report
         partial.unlink()
@@ -369,15 +391,17 @@ def send_one(archive, igor=None):
     with lock:
         # One sender per archive (the timer and `collect --send` may meet); the lock goes with the process
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            if not archive.exists():
-                return True  # the other sender finished it
-            return _send_locked(archive, igor)
-        finally:
+        if not archive.exists():
+            return True  # the other sender finished it
+        done = _send_locked(archive, igor)
+        # The lock file stays while its archive waits: a new file would let a second sender in.
+        # Once the archive is gone, a late sender finds nothing to do, whichever lock it holds.
+        if not archive.exists():
             try:
                 lock_path.unlink()
             except OSError:
                 pass
+        return done
 
 
 def _send_locked(archive, igor):
@@ -445,13 +469,16 @@ def _send_locked(archive, igor):
 
 
 def remember(code, archive, manifest, result):
-    try:
-        sent = json.loads(SENT.read_text())
-    except (OSError, ValueError):
-        sent = []
-    sent.insert(0, {"code": code, "file": archive.name, "at": int(time.time()), "result": result, "text": manifest.get("text", "")[:120]})
     SENT.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(SENT, json.dumps(sent[:50]))
+    # Senders of different archives may finish together: one at a time, so no entry is lost
+    with open(SENT.parent / ".sent.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            sent = json.loads(SENT.read_text())
+        except (OSError, ValueError):
+            sent = []
+        sent.insert(0, {"code": code, "file": archive.name, "at": int(time.time()), "result": result, "text": manifest.get("text", "")[:120]})
+        write_atomic(SENT, json.dumps(sent[:50]))
 
 
 def forget(archive):

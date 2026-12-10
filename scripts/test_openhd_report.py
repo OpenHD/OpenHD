@@ -10,6 +10,7 @@ import os
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -258,8 +259,36 @@ class ReportTests(unittest.TestCase):
 
     def test_persistent_logs_keep_their_end(self):
         log = Path(self.dir.name) / "big.log"
-        log.write_text("a" * (3 * 1024 * 1024) + "THE FAULT\n")
+        log.write_text(("a" * 99 + "\n") * 30000 + "THE FAULT\n")
         self.assertTrue(self.r.read_tail(log).rstrip().endswith("THE FAULT"))
+
+    def test_a_cut_line_does_not_leak_its_secret(self):
+        log = Path(self.dir.name) / "cut.log"
+        line = 'run_command nmcli dev wifi connect Home password "hunter22"\n'
+        log.write_text(line + "x" * 100 + "\n")
+        cut = self.r.read_tail(log, limit=len("hunter22\"\n") + 101)
+        self.assertNotIn("hunter22", cut)
+        self.assertNotIn("hunter22", self.r.tail(self.r.scrub("a" * 50 + "\npsk=hunter22 and more\n" + "b" * 30), limit=45))
+
+    def test_parallel_senders_keep_every_entry(self):
+        import concurrent.futures
+        made = [self.r.collect(text=f"r{i}")[0] for i in range(4)]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            list(pool.map(self.r.send_one, made))
+        listed = json.loads(self.capture(lambda: self.r.main(["list"])))
+        self.assertEqual(4, len(listed["sent"]))
+        self.assertEqual(4, len(FakeIgor.reports))
+
+    def test_killed_collections_are_cleaned_up(self):
+        self.r.OUTBOX.mkdir(parents=True, exist_ok=True)
+        old = self.r.OUTBOX / ".openhd-report-x.tar.gz.part"
+        old.write_bytes(b"half")
+        os.utime(old, (time.time() - 7200, time.time() - 7200))
+        fresh = self.r.OUTBOX / ".openhd-report-y.tar.gz.part"
+        fresh.write_bytes(b"busy")
+        self.r.collect(text="x")
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
 
     @staticmethod
     def capture(job):
