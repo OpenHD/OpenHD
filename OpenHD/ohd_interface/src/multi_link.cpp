@@ -13,6 +13,8 @@ constexpr auto kDataDuplicateLifetime = std::chrono::milliseconds(250);
 constexpr std::size_t kRecentPacketSoftLimit = 8192;
 constexpr std::size_t kTelemetryQueueLimit = 128;
 constexpr std::size_t kVideoQueueLimitPerStream = 2;
+// Allow two slices, separately emitted codec headers and an end marker.
+constexpr std::size_t kSubframeQueueLimitPerStream = 4;
 constexpr std::size_t kAudioQueueLimit = 32;
 
 uint64_t fnv1a(const uint8_t* data, int data_len) {
@@ -339,7 +341,16 @@ void MultiLink::enqueue_video(
   {
     std::lock_guard<std::mutex> lock(endpoint->queue_mutex);
     if (endpoint->stopping) return;
-    if (fragmented_video_frame.is_idr_frame) {
+    if (fragmented_video_frame.is_subframe_batch) {
+      if (endpoint->subframe_tx_queues[stream_index].discard(
+              fragmented_video_frame)) {
+        return;
+      }
+    } else {
+      endpoint->subframe_tx_queues.erase(stream_index);
+    }
+    if (!fragmented_video_frame.is_subframe_batch &&
+        fragmented_video_frame.is_idr_frame) {
       endpoint->video_queue.erase(
           std::remove_if(endpoint->video_queue.begin(),
                          endpoint->video_queue.end(),
@@ -352,7 +363,13 @@ void MultiLink::enqueue_video(
     for (const auto& queued : endpoint->video_queue) {
       if (queued.stream_index == stream_index) ++stream_queue_size;
     }
-    if (stream_queue_size >= kVideoQueueLimitPerStream) {
+    if (fragmented_video_frame.is_subframe_batch &&
+        stream_queue_size >= kSubframeQueueLimitPerStream) {
+      endpoint->subframe_tx_queues[stream_index].reject(fragmented_video_frame);
+      return;
+    }
+    if (!fragmented_video_frame.is_subframe_batch &&
+        stream_queue_size >= kVideoQueueLimitPerStream) {
       const auto oldest = std::find_if(
           endpoint->video_queue.begin(), endpoint->video_queue.end(),
           [stream_index](const Endpoint::PendingVideo& queued) {

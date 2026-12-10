@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "openhd_link.hpp"
+#include "subframe_tx_queue.h"
 
 // Stable fan-out/fan-in facade used by video and telemetry. Transport
 // implementations remain independent OHDLink instances and can be added or
@@ -50,6 +51,7 @@ class MultiLink final : public OHDLink {
       openhd::FragmentedVideoFrame frame;
     };
     std::deque<PendingVideo> video_queue;
+    std::unordered_map<int, openhd::SubframeTxQueue> subframe_tx_queues;
     std::deque<openhd::AudioPacket> audio_queue;
     std::thread worker;
   };

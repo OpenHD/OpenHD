@@ -660,6 +660,7 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
       secondary->set_encryption(false);
       m_wb_video_tx_list.push_back(std::move(primary));
       m_wb_video_tx_list.push_back(std::move(secondary));
+      m_subframe_tx_queues.resize(m_wb_video_tx_list.size());
       WBStreamTx::Options options_audio_tx{};
       options_audio_tx.dequeue_thread_max_realtime =
           !OHDPlatform::instance().is_luckfox_pico();
@@ -2946,6 +2947,8 @@ void WBLink::transmit_video_data(
     return;
   }
   // m_console->debug("Got {}",fragmented_video_frame.rtp_fragments.size());
+  auto& subframe_queue = m_subframe_tx_queues[stream_index];
+  if (subframe_queue.discard(fragmented_video_frame)) return;
   auto& tx = *m_wb_video_tx_list[stream_index];
   tx.set_encryption(false);
   // Preserve the user's encryption intent even when the optional provider is
@@ -2997,6 +3000,7 @@ void WBLink::transmit_video_data(
           fragmented_video_frame.rtp_fragments, max_fec_block_size, fec_perc,
           fragmented_video_frame.creation_time);
       if (!res) {
+        subframe_queue.reject(fragmented_video_frame);
         n_dropped_frames = 1;
         m_console->debug("TX enqueue video frame failed, queue size:{}",
                          tx.get_tx_queue_available_size_approximate());

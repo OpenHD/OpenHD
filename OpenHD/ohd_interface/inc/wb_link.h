@@ -48,6 +48,7 @@
 #include "openhd_udp.h"
 #include "openhd_spdlog.h"
 #include "openhd_util_time.h"
+#include "subframe_tx_queue.h"
 #include "wb_link_helper.h"
 #include "wb_link_manager.h"
 #include "wb_link_settings.h"
@@ -265,6 +266,7 @@ class WBLink : public OHDLink {
   // For video, on air there are only tx instances, on ground there are only rx
   // instances.
   std::vector<std::unique_ptr<WBStreamTx>> m_wb_video_tx_list;
+  std::vector<openhd::SubframeTxQueue> m_subframe_tx_queues;
   std::vector<std::unique_ptr<WBStreamRx>> m_wb_video_rx_list;
   // For audio or custom data
   std::unique_ptr<WBStreamTx> m_wb_audio_tx;

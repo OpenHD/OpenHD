@@ -44,11 +44,14 @@ class FakeLink final : public OHDLink {
 class BlockingLink final : public OHDLink {
  public:
   void transmit_telemetry_data(TelemetryTxPacket) override {}
-  void transmit_video_data(int, const openhd::FragmentedVideoFrame&) override {
+  void transmit_video_data(int,
+                           const openhd::FragmentedVideoFrame& frame) override {
     std::unique_lock<std::mutex> lock(mutex);
     entered = true;
     changed.notify_all();
     changed.wait(lock, [this]() { return released; });
+    received.push_back(frame.rtp_fragments.front()->at(3));
+    changed.notify_all();
   }
   void transmit_audio_data(const openhd::AudioPacket&) override {}
 
@@ -62,12 +65,19 @@ class BlockingLink final : public OHDLink {
     released = true;
     changed.notify_all();
   }
+  std::vector<uint8_t> wait_for_packets(std::size_t count) {
+    std::unique_lock<std::mutex> lock(mutex);
+    assert(changed.wait_for(lock, std::chrono::seconds(2),
+                            [&]() { return received.size() >= count; }));
+    return received;
+  }
 
  private:
   std::mutex mutex;
   std::condition_variable changed;
   bool entered = false;
   bool released = false;
+  std::vector<uint8_t> received;
 };
 
 template <class Predicate>
@@ -144,5 +154,35 @@ int main() {
   blocked->wait_until_entered();
   wait_for([&]() { return independent->video_tx == 1; });
   blocked->release();
+
+  auto slow = std::make_shared<BlockingLink>();
+  MultiLink subframes;
+  subframes.add_link("slow", slow);
+  subframes.transmit_video_data(0, frame);
+  slow->wait_until_entered();
+  auto part = frame;
+  part.is_subframe_batch = true;
+  const auto send_part = [&](int stream, uint8_t sequence) {
+    auto packet = std::make_shared<std::vector<uint8_t>>(*rtp);
+    packet->at(3) = sequence;
+    part.rtp_fragments.front() = std::move(packet);
+    subframes.transmit_video_data(stream, part);
+  };
+  send_part(0, 1);  // Codec headers precede the IDR slices.
+  part.is_idr_frame = true;
+  for (uint8_t sequence = 2; sequence <= 4; ++sequence) {
+    send_part(0, sequence);
+  }
+  part.creation_time += std::chrono::milliseconds(8);
+  send_part(0, 5);  // Rejected while the first picture is still queued.
+  send_part(1, 6);  // The other stream can still send.
+  slow->release();
+  const std::vector<uint8_t> queued{0x34, 1, 2, 3, 4, 6};
+  assert(slow->wait_for_packets(queued.size()) == queued);
+  send_part(0, 7);  // Congestion has cleared, but this picture was rejected.
+  part.creation_time += std::chrono::milliseconds(8);
+  send_part(0, 8);
+  const std::vector<uint8_t> recovered{0x34, 1, 2, 3, 4, 6, 8};
+  assert(slow->wait_for_packets(recovered.size()) == recovered);
   return 0;
 }
