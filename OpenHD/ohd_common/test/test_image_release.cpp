@@ -1,0 +1,53 @@
+/******************************************************************************
+ * OpenHD
+ *
+ * Licensed under the GNU General Public License (GPL) Version 3.
+ *
+ * This software is provided "as-is," without warranty of any kind, express or
+ * implied, including but not limited to the warranties of merchantability,
+ * fitness for a particular purpose, and non-infringement. For details, see the
+ * full license in the LICENSE file provided with this source code.
+ *
+ * Non-Military Use Only:
+ * This software and its associated components are explicitly intended for
+ * civilian and non-military purposes. Use in any military or defense
+ * applications is strictly prohibited unless explicitly and individually
+ * licensed otherwise by the OpenHD Team.
+ *
+ * Contributors:
+ * A full list of contributors can be found at the OpenHD GitHub repository:
+ * https://github.com/OpenHD
+ *
+ * © OpenHD, All Rights Reserved.
+ ******************************************************************************/
+
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+#include "openhd_image_release.h"
+
+static void expect(const std::string& got, const std::string& want) {
+  if (got != want) {
+    throw std::runtime_error("expected [" + want + "], got [" + got + "]");
+  }
+}
+
+int main() {
+  using openhd::image_release_from_text;
+  expect(image_release_from_text("OpenHD-3.0.0-rc1\n"), "3.0.0-rc1");
+  expect(image_release_from_text("  OpenHD-3.0.0-dev.1234\r\n"), "3.0.0-dev.1234");
+  expect(image_release_from_text("3.0.0\nsecond line\n"), "3.0.0");
+  expect(image_release_from_text(" \n"), "");
+  expect(image_release_from_text(""), "");
+
+  expect(openhd::get_image_release("/nonexistent/image-release"), "");
+  const std::string file = "test_image_release.txt";
+  std::ofstream(file) << "OpenHD-3.0.0-beta2\n";
+  expect(openhd::get_image_release(file), "3.0.0-beta2");
+  std::remove(file.c_str());
+  std::cout << "test_image_release passed\n";
+  return 0;
+}
