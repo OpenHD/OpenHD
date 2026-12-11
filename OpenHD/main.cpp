@@ -75,6 +75,7 @@
 #include "openhd_util.h"
 #include "openhd_settings_directories.h"
 #include "openhd_util_filesystem.h"
+#include "openhd_image_release.h"
 #include "config_paths.h"
 #include "include_json.hpp"
 #include "wb_link_settings.h"
@@ -791,6 +792,7 @@ int main(int argc, char *argv[]) {
     }
     openhd::ui::DashboardStatus dashboard;
     dashboard.version = openhd::get_ohd_version_as_string();
+    dashboard.image_release = openhd::image_release_row(openhd::get_image_release());
     dashboard.platform = x_platform_type_to_string(platform.platform_type);
     dashboard.camera = dashboard_camera;
     if (ohdInterface) ohdInterface->populate_dashboard_status(dashboard);

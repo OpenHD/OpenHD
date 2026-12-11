@@ -92,7 +92,10 @@ jobs:
       - name: Generate Coverage Report
         run: |
           pip3 install --only-binary :all: gcovr==8.7
-          gcovr --sonarqube -o coverage.xml -r . --exclude '.*lib/.*' --exclude '.*test/.*'
+          # Without the exception paths the compiler adds to every call that may throw
+          # (allocation failure and the like), which no unit test can reach.
+          gcovr --sonarqube -o coverage.xml -r . --exclude '.*lib/.*' --exclude '.*test/.*' \
+            --exclude-throw-branches --exclude-unreachable-branches
 
       - name: SonarCloud Scan
         uses: SonarSource/sonarqube-scan-action@v6
