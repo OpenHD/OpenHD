@@ -680,8 +680,9 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   ret.push_back(
       openhd::create_read_only_string("PRIMARY_LINK", get_primary_link()));
   // The release of the image this unit runs (3.0.0-rc1), for QOpenHD to show
-  // next to the OpenHD version; at most 15 characters go over MAVLink.
-  if (auto release = openhd::get_image_release(); !release.empty()) {
+  // next to the OpenHD version; left out if it does not fit the setting whole.
+  if (auto release = openhd::image_release_for_setting(openhd::get_image_release());
+      !release.empty()) {
     ret.push_back(openhd::create_read_only_string("IMAGE_RELEASE", release));
   }
   std::string active_links;

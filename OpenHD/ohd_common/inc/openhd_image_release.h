@@ -61,6 +61,15 @@ inline std::string image_release_from_text(std::string_view text) {
   return is_valid_image_release(line) ? std::string(line) : "";
 }
 
+// Read-only string settings reach QOpenHD with at most 15 characters.
+static constexpr std::size_t IMAGE_RELEASE_SETTING_MAX = 15;
+
+// The release as the IMAGE_RELEASE setting offers it: whole or not at all, as
+// a cut name could stand for another image.
+inline std::string image_release_for_setting(const std::string& release) {
+  return release.size() <= IMAGE_RELEASE_SETTING_MAX ? release : "";
+}
+
 // The release of the image OpenHD runs on; empty when it was not installed
 // from a release image (a package update or a build of its own).
 inline std::string get_image_release(const char* file = IMAGE_RELEASE_FILE) {
