@@ -30,6 +30,8 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path) {
 }
 int main(int argc,char** argv) {
   nlohmann::json debug={{"debug",false}}, display={{"supported",true},{"enabled",false},{"width",1920},{"height",1080},{"refresh_hz",60},{"connector","HDMI-A-1"}};
+  display["active_mode_supported"]=true;
+  display["active_mode"]="1440x900@120";
   bool owner_online=true;
   auto owned=openhd::settings::make_sysutil_settings([&](const nlohmann::json& q)->std::optional<nlohmann::json>{
     if(!owner_online) return std::nullopt;
@@ -40,9 +42,14 @@ int main(int argc,char** argv) {
     if(type=="sysutil.display.update") {display.update(q);return nlohmann::json{{"ok",true}};}
     return std::nullopt;
   },false);
-  require(owned.size()==3,"Absent owners exposed settings");
+  require(owned.size()==4,"Absent owners exposed settings");
   for(auto& s:owned) {
     if(s.id=="SYS_DEBUG") {require(std::get<openhd::IntSetting>(s.setting).change_callback(s.id,1),"Owner debug write failed");require(debug.at("debug")==true,"Boolean conversion failed");}
+    if(s.id=="SYS_DISP_ACT") {
+      const auto& active=std::get<openhd::StringSetting>(s.setting);
+      require(s.read_only && active.get_callback()=="1440x900@120","Incorrect active HDMI mode");
+      require(!active.change_callback(s.id,"1280x720@60"),"Active mode accepted a write");
+    }
     if(s.id=="SYS_DISP_MODE") {
       require(std::get<openhd::StringSetting>(s.setting).change_callback(s.id,"1280x720@50"),"Display tuple write failed");
       require(display.at("width")==1280 && display.at("connector")=="HDMI-A-1" && display.at("enabled")==true,"Display fields not preserved");

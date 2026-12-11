@@ -5685,6 +5685,19 @@
       }
     },
     {
+      "id": "SYS_DISP_ACT",
+      "type": "string",
+      "label": "Current HDMI mode",
+      "group": "Display",
+      "readOnly": true,
+      "enforce": true,
+      "rpc": {
+        "read": "sysutil.display.request",
+        "key": "active_mode",
+        "availableKey": "active_mode_supported"
+      }
+    },
+    {
       "id": "SYS_DISP_MODE",
       "type": "string",
       "label": "Forced display resolution and refresh rate",
