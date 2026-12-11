@@ -220,6 +220,14 @@ void OHDVideoAir::configure(
         this->on_video_data(stream_index, fragmented_video_frame);
       };
   std::shared_ptr<CameraStream> stream;
+#ifdef OPENHD_ROCKCHIP_MPP_PRESENT
+  const auto board_model =
+      OHDFilesystemUtil::opt_read_file("/proc/device-tree/model", false);
+  const bool cm5_imx708 =
+      camera.camera_type == X_CAM_TYPE_ROCK_3_IMX708 &&
+      camera_holder->get_settings().rockchip_impl == ROCKCHIP_IMPL_NATIVE_MPP &&
+      board_model && board_model->rfind("Orange Pi CM5", 0) == 0;
+#endif
 #ifdef OPENHD_NXP_V4L2_PRESENT
   if (camera.requires_orqa_pipeline() ||
       (camera.requires_nxp_imx8_v4l2_pipeline() &&
@@ -230,7 +238,8 @@ void OHDVideoAir::configure(
   } else
 #endif
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
-  if (camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
+  if (cm5_imx708 ||
+      camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
       camera.uses_rk356x_imx477(OHDPlatform::instance().platform_type) ||
       ((
 #ifdef OPENHD_PICO_MPI_PRESENT
