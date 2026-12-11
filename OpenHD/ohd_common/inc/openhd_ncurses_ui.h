@@ -7,6 +7,8 @@ namespace ui {
     DashboardAction take_dashboard_action();
     struct DashboardStatus {
         std::string version = "OpenHD";
+        // Release of the image (3.0.0-rc1); empty when not installed from one
+        std::string image_release;
         std::string platform = "Unknown";
         std::string camera = "N/A";
         std::string wifi = "Unknown";

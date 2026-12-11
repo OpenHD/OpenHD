@@ -566,6 +566,7 @@ void update_ncurses() {
     put(2,info_x,"Platform: " + state.status.platform,0,metrics_x-info_x-1);
     put(3,info_x,"Camera: " + state.status.camera,0,metrics_x-info_x-1);
     put(4,info_x,"Uptime: " + state.uptime,0,metrics_x-info_x-1);
+    if (!state.status.image_release.empty()) put(5,info_x,"Image: " + state.status.image_release,0,metrics_x-info_x-1);
     auto time = std::time(nullptr); std::tm local{}; localtime_r(&time,&local);
     std::ostringstream date; date << std::put_time(&local,"%b %d %Y %H:%M:%S");
     panel(0,metrics_x,6,32,date.str());

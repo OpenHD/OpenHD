@@ -42,11 +42,19 @@ int main() {
   expect(image_release_from_text("3.0.0\nsecond line\n"), "3.0.0");
   expect(image_release_from_text(" \n"), "");
   expect(image_release_from_text(""), "");
+  // Only plain release names are shown and logged
+  expect(image_release_from_text("OpenHD-3.0.0 rc1\n"), "");
+  expect(image_release_from_text("OpenHD-\x1b[2J3.0.0\n"), "");
+  expect(image_release_from_text("OpenHD-\n"), "");
+  expect(image_release_from_text("OpenHD-" + std::string(65, '1')), "");
+  expect(image_release_from_text("3.0.0+local~1_a"), "3.0.0+local~1_a");
 
   expect(openhd::get_image_release("/nonexistent/image-release"), "");
   const std::string file = "test_image_release.txt";
   std::ofstream(file) << "OpenHD-3.0.0-beta2\n";
-  expect(openhd::get_image_release(file), "3.0.0-beta2");
+  expect(openhd::get_image_release(file.c_str()), "3.0.0-beta2");
+  std::ofstream(file) << "";
+  expect(openhd::get_image_release(file.c_str()), "");
   std::remove(file.c_str());
   std::cout << "test_image_release passed\n";
   return 0;
