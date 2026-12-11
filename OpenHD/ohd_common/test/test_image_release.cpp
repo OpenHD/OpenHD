@@ -49,6 +49,11 @@ int main() {
   expect(image_release_from_text("OpenHD-" + std::string(65, '1')), "");
   expect(image_release_from_text("3.0.0+local~1_a"), "3.0.0+local~1_a");
 
+  // The setting offers the name whole or not at all
+  expect(openhd::image_release_for_setting("3.0.0-dev.12345"), "3.0.0-dev.12345");
+  expect(openhd::image_release_for_setting("3.0.0-dev.123456"), "");
+  expect(openhd::image_release_for_setting(""), "");
+
   expect(openhd::get_image_release("/nonexistent/image-release"), "");
   const std::string file = "test_image_release.txt";
   std::ofstream(file) << "OpenHD-3.0.0-beta2\n";
