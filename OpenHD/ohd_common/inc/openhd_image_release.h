@@ -24,7 +24,7 @@
 #ifndef OPENHD_IMAGE_RELEASE_H
 #define OPENHD_IMAGE_RELEASE_H
 
-#include <fstream>
+#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -34,49 +34,56 @@ namespace openhd {
 // 3.0.0-rc2, 3.0.0, 3.0.0-dev.1234), as "OpenHD-<release>".
 static constexpr auto IMAGE_RELEASE_FILE = "/usr/share/openhd/image-release";
 
+// Read-only string settings reach QOpenHD with at most 15 characters.
+static constexpr std::size_t IMAGE_RELEASE_SETTING_MAX = 15;
+
 // A release name as the ImageBuilder writes it: letters, digits and . _ + ~ -,
 // at most 64 characters. Anything else in the file is not shown or logged.
-inline bool is_valid_image_release(std::string_view release) {
-  if (release.empty() || release.size() > 64) return false;
-  for (const char c : release) {
-    const bool letter_or_digit = (c >= 'a' && c <= 'z') ||
-                                 (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-    if (!letter_or_digit && c != '.' && c != '_' && c != '+' && c != '~' && c != '-') {
-      return false;
-    }
-  }
-  return true;
+inline bool is_valid_image_release(std::string_view release) noexcept {
+  constexpr std::string_view allowed =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+~-";
+  return !release.empty() && release.size() <= 64 &&
+         release.find_first_not_of(allowed) == std::string_view::npos;
 }
 
 // The release named in the text of that file: its first line, without the
 // "OpenHD-" prefix and surrounding blanks. Empty if it names no valid one.
-inline std::string image_release_from_text(std::string_view text) {
-  std::string_view line = text.substr(0, text.find('\n'));
-  const auto first = line.find_first_not_of(" \t\r");
-  if (first == std::string_view::npos) return "";
-  line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
-  if (constexpr std::string_view prefix = "OpenHD-"; line.substr(0, prefix.size()) == prefix) {
-    line.remove_prefix(prefix.size());
+inline std::string_view image_release_from_text(std::string_view text) noexcept {
+  if (const auto end = text.find('\n'); end != std::string_view::npos) {
+    text.remove_suffix(text.size() - end);
   }
-  return is_valid_image_release(line) ? std::string(line) : "";
+  const auto first = text.find_first_not_of(" \t\r");
+  if (first == std::string_view::npos) return {};
+  text.remove_prefix(first);
+  text.remove_suffix(text.size() - 1 - text.find_last_not_of(" \t\r"));
+  constexpr std::string_view prefix = "OpenHD-";
+  if (text.size() >= prefix.size() &&
+      std::char_traits<char>::compare(text.data(), prefix.data(), prefix.size()) == 0) {
+    text.remove_prefix(prefix.size());
+  }
+  return is_valid_image_release(text) ? text : std::string_view{};
 }
-
-// Read-only string settings reach QOpenHD with at most 15 characters.
-static constexpr std::size_t IMAGE_RELEASE_SETTING_MAX = 15;
 
 // The release as the IMAGE_RELEASE setting offers it: whole or not at all, as
 // a cut name could stand for another image.
-inline std::string image_release_for_setting(const std::string& release) {
-  return release.size() <= IMAGE_RELEASE_SETTING_MAX ? release : "";
+inline std::string_view image_release_for_setting(std::string_view release) noexcept {
+  return release.size() <= IMAGE_RELEASE_SETTING_MAX ? release : std::string_view{};
+}
+
+// The dashboard row for the release; empty without one.
+inline std::string image_release_row(std::string_view release) {
+  return release.empty() ? std::string() : "Image: " + std::string(release);
 }
 
 // The release of the image OpenHD runs on; empty when it was not installed
 // from a release image (a package update or a build of its own).
 inline std::string get_image_release(const char* file = IMAGE_RELEASE_FILE) {
-  std::ifstream in(file);
-  std::string line;
-  if (!in || !std::getline(in, line)) return "";
-  return image_release_from_text(line);
+  char line[128] = {};
+  std::FILE* in = std::fopen(file, "r");
+  if (in == nullptr) return {};
+  const bool read = std::fgets(line, sizeof(line), in) != nullptr;
+  std::fclose(in);
+  return read ? std::string(image_release_from_text(line)) : std::string();
 }
 
 }  // namespace openhd

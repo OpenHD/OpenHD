@@ -26,12 +26,14 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "openhd_image_release.h"
 
-static void expect(const std::string& got, const std::string& want) {
+static void expect(std::string_view got, std::string_view want) {
   if (got != want) {
-    throw std::runtime_error("expected [" + want + "], got [" + got + "]");
+    throw std::runtime_error("expected [" + std::string(want) + "], got [" +
+                             std::string(got) + "]");
   }
 }
 
@@ -40,6 +42,8 @@ int main() {
   expect(image_release_from_text("OpenHD-3.0.0-rc1\n"), "3.0.0-rc1");
   expect(image_release_from_text("  OpenHD-3.0.0-dev.1234\r\n"), "3.0.0-dev.1234");
   expect(image_release_from_text("3.0.0\nsecond line\n"), "3.0.0");
+  expect(image_release_from_text("OpenHD-3.0.0"), "3.0.0");
+  expect(image_release_from_text("Open"), "Open");  // shorter than the prefix
   expect(image_release_from_text(" \n"), "");
   expect(image_release_from_text(""), "");
   // Only plain release names are shown and logged
@@ -52,7 +56,8 @@ int main() {
   // The setting offers the name whole or not at all
   expect(openhd::image_release_for_setting("3.0.0-dev.12345"), "3.0.0-dev.12345");
   expect(openhd::image_release_for_setting("3.0.0-dev.123456"), "");
-  expect(openhd::image_release_for_setting(""), "");
+  expect(openhd::image_release_row("3.0.0-rc1"), "Image: 3.0.0-rc1");
+  expect(openhd::image_release_row(""), "");
 
   expect(openhd::get_image_release("/nonexistent/image-release"), "");
   const std::string file = "test_image_release.txt";
