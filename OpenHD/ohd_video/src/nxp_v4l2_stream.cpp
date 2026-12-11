@@ -190,15 +190,21 @@ class NxpV4l2Stream::Impl {
                  second_path ? 1 : 0);
       return false;
     }
-    if (!set_subdev_format(sensor, 0, width, height) ||
-        !set_subdev_format(csi, 0, width, height) ||
-        !set_subdev_format(csi, 4, width, height)) {
+    // The ISI scales the CSI input to the capture-node format. Keep the
+    // sensor and CSI pads at the native mode even when the stream is smaller.
+    const auto& input = owner.m_camera_holder->get_settings().streamed_video_format;
+    const int input_width = std::max(136, input.width);
+    const int input_height = std::max(136, input.height);
+    if (!set_subdev_format(sensor, 0, input_width, input_height) ||
+        !set_subdev_format(csi, 0, input_width, input_height) ||
+        !set_subdev_format(csi, 4, input_width, input_height)) {
       log->error("Cannot configure ORQA CSI{} media graph to {}x{} UYVY",
-                 second_path ? 1 : 0, width, height);
+                 second_path ? 1 : 0, input_width, input_height);
       return false;
     }
-    log->info("Native ORQA capture uses CSI{} {} at {}x{}",
-              second_path ? 1 : 0, capture_device, width, height);
+    log->info("Native ORQA capture uses CSI{} {} at {}x{} to {}x{}",
+              second_path ? 1 : 0, capture_device, input_width, input_height,
+              width, height);
     return true;
   }
 
@@ -641,11 +647,11 @@ class NxpV4l2Stream::Impl {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     if (!running) return;
 
-    const auto& settings = owner.m_camera_holder->get_settings();
-    width = std::max(136, settings.streamed_video_format.width);
-    height = std::max(136, settings.streamed_video_format.height);
-    fps = std::max(1, settings.streamed_video_format.framerate);
-    h265 = settings.streamed_video_format.videoCodec == VideoCodec::H265;
+    const auto output = owner.m_camera_holder->output_format();
+    width = std::max(136, output.width);
+    height = std::max(136, output.height);
+    fps = std::max(1, output.framerate);
+    h265 = output.videoCodec == VideoCodec::H265;
     setup_rtp(h265);
     publish_cam_info();
 #ifdef OPENHD_ORQA_HANTRO_PRESENT

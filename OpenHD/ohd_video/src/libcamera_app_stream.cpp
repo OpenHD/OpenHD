@@ -140,9 +140,10 @@ void LibcameraAppStream::run() {
     }
     m_restart_requested = false;
     const auto settings = m_camera_holder->get_settings();
-    const int width = settings.streamed_video_format.width;
-    const int height = settings.streamed_video_format.height;
-    const int fps = settings.streamed_video_format.framerate;
+    const auto output = m_camera_holder->output_format();
+    const int width = output.width;
+    const int height = output.height;
+    const int fps = output.framerate;
     const int bitrate_kbits =
         std::max(RPI_HARDWARE_MIN_BITRATE_KBITS, m_requested_bitrate_kbits.load());
     const auto& sensor_mode = settings.rpi_libcamera_sensor_mode;

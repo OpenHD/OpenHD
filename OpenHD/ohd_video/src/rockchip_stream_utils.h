@@ -115,6 +115,20 @@ struct Nv12Layout {
            height / 2 <= (bytes - uv_offset) / stride;
   }
 
+  // Byte offsets of the Y and UV origins, aligned to a 2x2 chroma sample.
+  std::optional<std::pair<size_t, size_t>> centered_crop(
+      size_t bytes, size_t input_width, size_t input_height,
+      size_t output_width, size_t output_height) const {
+    if (!fits(bytes, input_width, input_height) ||
+        !output_width || output_width % 2 || output_width > input_width ||
+        !output_height || output_height % 2 || output_height > input_height) {
+      return std::nullopt;
+    }
+    const size_t left = (input_width - output_width) / 4 * 2;
+    const size_t top = (input_height - output_height) / 4 * 2;
+    return std::pair{top * stride + left, uv_offset + (top / 2) * stride + left};
+  }
+
   bool matches(size_t encoder_stride, size_t encoder_rows) const {
     return stride && stride == encoder_stride &&
            uv_offset / stride == encoder_rows && uv_offset % stride == 0;

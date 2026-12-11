@@ -68,6 +68,11 @@ CameraProcess::CameraProcess(std::shared_ptr<CameraHolder> camera,
     if (m_backend != Backend::Mpp) ++m_revision;
   });
   if (m_backend == Backend::Mpp) {
+#if defined(OPENHD_ROCKCHIP_MPP_PRESENT) && !defined(OPENHD_PICO_MPI_PRESENT)
+    if (OHDPlatform::instance().is_zero3w() && !m_camera_holder->uses_hdmi_isp_scale()) {
+      m_camera_holder->register_video_scale_listener([this]() { refresh_settings(false); });
+    }
+#endif
     m_camera_holder->register_video_orientation_listener([this](int degree, int flip) {
       std::lock_guard<std::mutex> lock(m_control_mutex);
       m_rotation_degree = degree;
@@ -107,6 +112,7 @@ CameraProcess::~CameraProcess() {
   m_camera_holder->register_video_bitrate_listener(nullptr);
   m_camera_holder->register_video_qp_listener(nullptr);
   if (m_backend == Backend::Mpp) {
+    m_camera_holder->register_video_scale_listener(nullptr);
     m_camera_holder->register_video_orientation_listener(nullptr);
     m_camera_holder->register_video_detection_listener(nullptr);
     m_camera_holder->register_video_recording_listener(nullptr);
@@ -437,8 +443,8 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
 #endif
     }
   };
-  // Native settings are applied with the previous backend stopped. If stop or
-  // destruction hangs, the parent watchdog kills this worker, never OpenHD.
+  // Capture-mode changes apply with the previous stream stopped. A Zero 3W
+  // output-height change can reuse active capture and the worker process.
   unsigned native_revision = 0;
   Control applied;
   bool native_enabled = true;
@@ -458,6 +464,23 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
     if (received > 0 && header.type == Type::Settings) {
       const std::string snapshot(payload.begin(), payload.end());
       if (use_mpp || use_libcamera) {
+#if defined(OPENHD_ROCKCHIP_MPP_PRESENT) && !defined(OPENHD_PICO_MPI_PRESENT)
+        if (use_mpp && stream && header.flags == 0 &&
+            OHDPlatform::instance().is_zero3w() && !holder->uses_hdmi_isp_scale()) {
+          // The parent marks an output-height-only write as live. Leave the
+          // worker's settings object untouched while capture is using it.
+          const auto settings = nlohmann::json::parse(snapshot, nullptr, false);
+          if (settings.is_object()) {
+            const auto height = settings.find("video_scale");
+            if (height != settings.end() && height->is_number_integer() &&
+                static_cast<RockchipMppStream*>(stream.get())->queue_output_scale(
+                    height->get<int>())) {
+              native_revision = header.sequence;
+              continue;
+            }
+          }
+        }
+#endif
         stream.reset();
         if (!holder->apply_settings_snapshot(snapshot))
           std::_Exit(EXIT_FAILURE);

@@ -73,7 +73,7 @@ class RockchipMppStream::Impl {
 
   void setup() {
     const auto& s = owner.m_camera_holder->get_settings();
-    const auto& f = s.streamed_video_format;
+    const auto f = owner.m_camera_holder->output_format();
     width = f.width;
     height = f.height;
     fps = f.framerate;
@@ -84,7 +84,7 @@ class RockchipMppStream::Impl {
     refresh_roi_enabled = false;
     if (width <= 0 || height <= 0 || fps <= 0)
       throw std::runtime_error("Invalid Pico video format");
-    sensor_mode(width, height);
+    sensor_mode(s.streamed_video_format.width, s.streamed_video_format.height);
     const int camera_type = owner.m_camera_holder->get_camera().camera_type;
     const bool mis5001_full_readout =
         camera_type == X_CAM_TYPE_ROCKCHIP_RV110X && sensor_width > 1296;

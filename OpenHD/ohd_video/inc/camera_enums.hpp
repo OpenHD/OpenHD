@@ -91,6 +91,20 @@ struct VideoFormat {
   }
 };
 
+// Keep the capture aspect ratio and round the width to an even value for 4:2:0.
+inline VideoFormat scaled_video_format(VideoFormat input, int height,
+                                       bool fixed_widescreen = false) {
+  if (height <= 0 ||
+      (!fixed_widescreen && (input.width <= 0 || height >= input.height))) {
+    return input;
+  }
+  const int width_ratio = fixed_widescreen ? 16 : input.width;
+  const int height_ratio = fixed_widescreen ? 9 : input.height;
+  input.width = ((height * width_ratio + height_ratio) / (2 * height_ratio)) * 2;
+  input.height = height;
+  return input;
+}
+
 static constexpr int AIR_RECORDING_OFF = 0;
 static constexpr int AIR_RECORDING_ON = 1;
 static constexpr int AIR_RECORDING_AUTO_ARM_DISARM = 2;

@@ -287,6 +287,16 @@ static std::string createRpicamsrcStream(
   return ss.str();
 }
 
+// Keep capture caps at the camera mode and resize only the raw encoder input.
+static std::string create_video_scale(const CameraSettings& settings) {
+  const auto& input = settings.streamed_video_format;
+  const auto output = scaled_video_format(input, settings.video_scale);
+  if (output == input) return {};
+  return fmt::format("videoscale add-borders=true ! "
+                     "video/x-raw,width={},height={},pixel-aspect-ratio=1/1 ! ",
+                     output.width, output.height);
+}
+
 static bool h264_needs_level_4_2(const VideoFormat& video_format,
                                  int bitrate_kbits) {
   if (bitrate_kbits >= 20000) return true;
@@ -413,16 +423,20 @@ static std::string create_rpi_v4l2_h264_encoder(
  * hdmi to csi via (newer) v4l2 driver. Needs matching config.txt. Has issues !
  */
 static std::string create_rpi_hdmi_v4l2_stream(const CameraSettings& settings) {
+  auto encoder = settings;
+  encoder.streamed_video_format =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
   std::stringstream ss;
   // io-mode=5 ==  GST_V4L2_IO_DMABUF_IMPORT
   // ss << "v4l2src io-mode=5 ! ";
   ss << "v4l2src  io-mode=dmabuf ! ";
   ss << "video/x-raw,framerate=30/1,format=UYVY ! ";
+  ss << create_video_scale(settings);
   if (use_rpi_software_encoder(settings)) {
     ss << "videoconvert ! video/x-raw,format=I420 ! ";
     ss << createSwEncoder(settings);
   } else {
-    ss << create_rpi_v4l2_h264_encoder(settings);
+    ss << create_rpi_v4l2_h264_encoder(encoder);
   }
   return ss.str();
 }
@@ -430,6 +444,9 @@ static std::string create_rpi_hdmi_v4l2_stream(const CameraSettings& settings) {
 static std::string createLibcamerasrcStream(const CameraSettings& settings) {
   using namespace openhd;
   assert(settings.streamed_video_format.isValid());
+  auto encoder = settings;
+  encoder.streamed_video_format =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
   std::stringstream ss;
   // ss << fmt::format("libcamerasrc camera-name={} ",camera_name.value);
   ss << "libcamerasrc name=openhd_camera_source ";  // camera_name is not needed for us - we only support
@@ -515,6 +532,7 @@ static std::string createLibcamerasrcStream(const CameraSettings& settings) {
         settings.streamed_video_format.width,
         settings.streamed_video_format.height,
         settings.streamed_video_format.framerate);
+    ss << create_video_scale(settings);
     if (use_rpi_software_encoder(settings)) {
       openhd::log::get_default()->warn(
           OHDPlatform::instance().is_rpi5()
@@ -530,7 +548,7 @@ static std::string createLibcamerasrcStream(const CameraSettings& settings) {
       // https://github.com/raspberrypi/libcamera/issues/30
       // after the libcamerasrc part, we can just append the rpi v4l2 h264
       // encoder part
-      ss << create_rpi_v4l2_h264_encoder(settings);
+      ss << create_rpi_v4l2_h264_encoder(encoder);
     }
   } else {
     openhd::log::get_default()->warn(
@@ -540,6 +558,7 @@ static std::string createLibcamerasrcStream(const CameraSettings& settings) {
                       settings.streamed_video_format.width,
                       settings.streamed_video_format.height,
                       settings.streamed_video_format.framerate);
+    ss << create_video_scale(settings);
     ss << createSwEncoder(settings);
   }
   return ss.str();
@@ -551,6 +570,9 @@ static std::string create_veye_vl2_stream(const CameraSettings& settings,
   // settings being set to 1080p30 by default for veye camera(s). v4l2src
   // io-mode=dmabuf device=dev/video0 ! video/x-raw,format=(string)UYVY,
   // width=(int)1920, height=(int)1080, framerate=(fraction)30/1 ! ";
+  auto encoder = settings;
+  encoder.streamed_video_format =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
   std::stringstream ss;
   ss << fmt::format("v4l2src io-mode=dmabuf device={} ! ", v4l2_device_name);
   ss << fmt::format(
@@ -558,12 +580,13 @@ static std::string create_veye_vl2_stream(const CameraSettings& settings,
       settings.streamed_video_format.width,
       settings.streamed_video_format.height,
       settings.streamed_video_format.framerate);
+  ss << create_video_scale(settings);
   if (settings.streamed_video_format.videoCodec == VideoCodec::H264) {
     if (use_rpi_software_encoder(settings)) {
       ss << "videoconvert ! video/x-raw,format=I420 ! ";
       ss << createSwEncoder(settings);
     } else {
-      ss << create_rpi_v4l2_h264_encoder(settings);
+      ss << create_rpi_v4l2_h264_encoder(encoder);
     }
   } else {
     openhd::log::get_default()->warn(
@@ -651,7 +674,11 @@ static std::string createRockchipV4L2Pipeline(const int video_dev,
 static std::string createRockchipHDMIStream(const CameraSettings& settings) {
   std::stringstream ss;
   ss << createRockchipV4L2Pipeline(0, settings.streamed_video_format.framerate);
-  ss << createRockchipEncoderPipeline(settings);
+  auto encoder = settings;
+  encoder.streamed_video_format =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
+  ss << create_video_scale(settings);
+  ss << createRockchipEncoderPipeline(encoder);
   return ss.str();
 }
 
@@ -663,7 +690,11 @@ static std::string createRockchipCSIStream(int v4l2_filenumber,
   ss << createRockchipV4L2Pipeline(v4l2_filenumber, format.framerate,
                                    set_capture_size ? format.width : 0,
                                    set_capture_size ? format.height : 0);
-  ss << createRockchipEncoderPipeline(settings);
+  auto encoder = settings;
+  encoder.streamed_video_format =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
+  ss << create_video_scale(settings);
+  ss << createRockchipEncoderPipeline(encoder);
   return ss.str();
 }
 
@@ -701,6 +732,7 @@ static std::string create_nxp_imx8_v4l2_stream(const CameraSettings& settings,
       "v4l2src device=/dev/video{} io-mode={} do-timestamp=true ! "
       "video/x-raw,format=NV21,width={},height={},framerate={}/1 ! ",
       device_index, io_mode, width, height, framerate);
+  ss << create_video_scale(settings);
   ss << "queue max-size-buffers=4 leaky=downstream ! ";
   const std::string aud_parameter =
       use_h264 && settings.nxp_enable_aud ? " enable-aud=true" : "";
@@ -736,6 +768,7 @@ static std::string createAllwinnerCsiStream(const CameraSettings& settings,
   ss << fmt::format(
       "video/x-raw,format=NV12,width={},height={},framerate={}/1 ! ", width,
       height, framerate);
+  ss << create_video_scale(settings);
   ss << "queue max-size-buffers=4 leaky=downstream ! ";
   ss << "omxh264videoenc target-bitrate=" << bitrate_bits_per_second
      << " control-rate=constant ! ";
@@ -745,22 +778,15 @@ static std::string createAllwinnerCsiStream(const CameraSettings& settings,
 }
 
 // using cedar (closed source) HW acceleration.
-static std::string createAllwinnerEncoderPipeline(
-    const CameraSettings& settings) {
+static std::string createAllwinnerStream(const CameraSettings& settings,
+                                         const VideoFormat& output) {
   std::stringstream ss;
   assert(settings.streamed_video_format.videoCodec == VideoCodec::H264);
   ss << "sunxisrc name=sunxisrc bitrate=" << settings.h26x_bitrate_kbits
-     << " keyint=" << settings.h26x_keyframe_interval << " ! ";
-  return ss.str();
-}
-
-/**
- * Create a encoded stream for the allwinner, which is fully hardware
- * accelerated
- */
-static std::string createAllwinnerStream(const CameraSettings& settings) {
-  std::stringstream ss;
-  ss << createAllwinnerEncoderPipeline(settings);
+     << " keyint=" << settings.h26x_keyframe_interval;
+  if (!(output == settings.streamed_video_format))
+    ss << " output-height=" << output.height;
+  ss << " ! ";
   return ss.str();
 }
 
@@ -848,6 +874,7 @@ static std::string create_orqa_camera1_stream(const int device_index,
   ss << "v4l2src device=/dev/video" << device_index
      << " io-mode=mmap do-timestamp=true ! " << "video/x-raw,width=" << width
      << ",height=" << height << ",framerate=" << framerate << "/1 ! "
+     << create_video_scale(settings)
      << "queue max-size-buffers=4 leaky=downstream ! " << encoder_name
      << " bitrate=" << bitrate_kbits << " gop-size=" << keyframe_interval
      << aud_parameter << " ! ";
@@ -865,6 +892,8 @@ static std::string create_orqa_zero_copy_stream(
   native_capture_settings.streamed_video_format.height = 720;
   native_capture_settings.streamed_video_format.framerate = native_framerate;
 
+  const auto output = scaled_video_format(native_capture_settings.streamed_video_format,
+                                          settings.video_scale);
   const bool use_h264 =
       native_capture_settings.streamed_video_format.videoCodec ==
       VideoCodec::H264;
@@ -881,7 +910,7 @@ static std::string create_orqa_zero_copy_stream(
   std::string slicing_controls;
   if (native_capture_settings.h26x_num_slices >= 2) {
     const int mbs_per_slice = nxp_calculate_number_of_mbs_in_a_slice(
-        720, native_capture_settings.h26x_num_slices);
+        output.height, native_capture_settings.h26x_num_slices);
     slicing_controls =
         fmt::format(",slice_partitioning_method=1,"
                     "number_of_mbs_in_a_slice={}",
@@ -891,12 +920,12 @@ static std::string create_orqa_zero_copy_stream(
   std::stringstream ss;
   ss << fmt::format(
       "v4l2src device=/dev/video{} io-mode=dmabuf do-timestamp=true ! "
-      "video/x-raw,format=NV12,width=960,height=720,framerate={}/1 ! "
+      "video/x-raw,format=NV12,width={},height={},framerate={}/1 ! "
       "queue max-size-buffers=4 leaky=downstream ! "
       "{} output-io-mode=dmabuf-import capture-io-mode=dmabuf "
       "extra-controls=\"controls,video_bitrate_mode=1,video_bitrate={},"
       "video_gop_size={},repeat_sequence_header=1,{}{}\" ! ",
-      device_index, native_framerate, encoder_name, bitrate_bps,
+      device_index, output.width, output.height, native_framerate, encoder_name, bitrate_bps,
       keyframe_interval,
       profile_control, slicing_controls);
   return ss.str();
@@ -921,6 +950,7 @@ static std::string create_qualcomm_camera1_stream(
       settings.streamed_video_format.width,
       settings.streamed_video_format.height,
       settings.streamed_video_format.framerate);
+  ss << create_video_scale(settings);
   ss << "qtic2venc ";
   ss << "control-rate=1 ";
   ss << "rotate=" << rotation << " ";
@@ -962,6 +992,7 @@ static std::string createV4l2SrcRawAndSwEncodeStream(
   ss << "video/x-raw ! videoconvert ! videoscale ! videorate ! ";
   ss << "video/x-raw, format=I420";
   ss << gst_v4l2_width_height_fps_unless_omit(settings);
+  if (settings.video_scale > 0) ss << ", pixel-aspect-ratio=1/1";
   ss << " ! queue leaky=downstream max-size-buffers=2 "
         "max-size-bytes=0 max-size-time=0 ! ";
   ss << createSwEncoder(settings);
@@ -1140,19 +1171,22 @@ static std::string create_dummy_filesrc_stream(const CameraSettings& settings) {
                     settings.streamed_video_format.framerate);
   ss << "queue ! ";
   ss << "videoscale ! ";
+  auto encoder = settings;
+  encoder.streamed_video_format =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
   if (platform.is_rock()) {
     // ROCK needs NV12
     ss << "video/x-raw, format=NV12";
     ss << fmt::format(",width={}, height={}, framerate={}/1 ! ",
-                      settings.streamed_video_format.width,
-                      settings.streamed_video_format.height,
-                      settings.streamed_video_format.framerate);
+                      encoder.streamed_video_format.width,
+                      encoder.streamed_video_format.height,
+                      encoder.streamed_video_format.framerate);
   } else {
     ss << "video/x-raw, format=I420";
     ss << fmt::format(",width={}, height={}, framerate={}/1 ! ",
-                      settings.streamed_video_format.width,
-                      settings.streamed_video_format.height,
-                      settings.streamed_video_format.framerate);
+                      encoder.streamed_video_format.width,
+                      encoder.streamed_video_format.height,
+                      encoder.streamed_video_format.framerate);
   }
   // ss<<createSwEncoder(settings);
   if (use_rpi_software_encoder(settings)) {
@@ -1160,12 +1194,12 @@ static std::string create_dummy_filesrc_stream(const CameraSettings& settings) {
   } else {
     if (platform.is_rpi()) {
       if (settings.streamed_video_format.videoCodec == VideoCodec::H264) {
-        ss << create_rpi_v4l2_h264_encoder(settings);
+        ss << create_rpi_v4l2_h264_encoder(encoder);
       } else {
         ss << createSwEncoder(settings);
       }
     } else if (platform.is_rock()) {
-      ss << createRockchipEncoderPipeline(settings);
+      ss << createRockchipEncoderPipeline(encoder);
     } else {
       ss << createSwEncoder(settings);
     }
@@ -1250,6 +1284,13 @@ static std::string create_nvidia_encoder_pipeline(
 static std::string create_nvidia_xavier_stream(const CameraSettings& settings) {
   std::stringstream ss;
   ss << create_nvarguscamerasrc(settings);
+  const auto output =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
+  if (!(output == settings.streamed_video_format)) {
+    ss << fmt::format("nvvidconv ! video/x-raw(memory:NVMM),format=NV12,"
+                      "width={},height={},pixel-aspect-ratio=1/1 ! ",
+                      output.width, output.height);
+  }
   ss << create_nvidia_encoder_pipeline(settings);
   return ss.str();
 }
@@ -1271,12 +1312,12 @@ static std::string createRv1106Stream(const CameraSettings& settings,
         {});
   }
 
-  ss << fmt::format("rkvisrc do-timestamp=1 ! ");
+  const auto output =
+      scaled_video_format(settings.streamed_video_format, settings.video_scale);
+  ss << "rkvisrc do-timestamp=1 ! ";
   ss << fmt::format(
       "video/x-raw, format=NV12, width={}, height={}, framerate={}/1 ! ",
-      settings.streamed_video_format.width,
-      settings.streamed_video_format.height,
-      settings.streamed_video_format.framerate);
+      output.width, output.height, output.framerate);
   ss << fmt::format("rkmpih264enc name=rkmpih264enc bitrate={}",
                     settings.h26x_bitrate_kbits);
   if (settings.streamed_video_format.videoCodec == VideoCodec::H265) {
@@ -1304,6 +1345,7 @@ static std::string createRv1126Stream(const CameraSettings& settings) {
 
   ss << fmt::format("v4l2src device=/dev/video0 ! ");
 
+  ss << create_video_scale(settings);
   const int bps_actual =
       calculateRockchipMppEncoderBps(settings.h26x_bitrate_kbits);
   const int bps_min = (bps_actual * 90) / 100;

@@ -23,6 +23,10 @@
 
 #include "camera_holder.h"
 
+#ifdef OPENHD_GSTREAMER_PRESENT
+#include <gst/gst.h>
+#endif
+
 #include "config_paths.h"
 #include "include_json.hpp"
 #include "openhd_spdlog_include.h"
@@ -165,6 +169,41 @@ std::string CameraHolder::imp_serialize(const CameraSettings &data) const {
   return tmp.dump(4);
 }
 
+bool CameraHolder::supports_video_scale() const {
+  if (m_camera.requires_x20_cedar_pipeline()) {
+#ifdef OPENHD_GSTREAMER_PRESENT
+    // Older X20 images have sunxisrc without a configurable Cedar output.
+    static const bool cedar_can_scale = [] {
+      if (!gst_init_check(nullptr, nullptr, nullptr)) return false;
+      auto* source = gst_element_factory_make("sunxisrc", nullptr);
+      if (!source) return false;
+      const bool supported = g_object_class_find_property(
+          G_OBJECT_GET_CLASS(source), "output-height") != nullptr;
+      gst_object_unref(source);
+      return supported;
+    }();
+    return cedar_can_scale;
+#else
+    return false;
+#endif
+  }
+  return m_camera.requires_rpi_mmal_pipeline() ||
+         m_camera.requires_rpi_libcamera_pipeline() ||
+         m_camera.requires_rpi_veye_pipeline() ||
+         m_camera.requires_rockchip3_mpp_pipeline() ||
+         m_camera.requires_rockchip5_mpp_pipeline() ||
+         m_camera.requires_rockchip_rv_pipeline() ||
+         m_camera.requires_rockchip1126_mpp_csi_pipeline() ||
+         m_camera.requires_rockchip1126_mpp_testsrc_pipeline() ||
+         m_camera.requires_a733_pipeline() || m_camera.requires_orqa_pipeline() ||
+         m_camera.requires_nxp_imx8_v4l2_pipeline() ||
+         is_usb_camera(m_camera.camera_type) ||
+         m_camera.camera_type == X_CAM_TYPE_NVIDIA_XAVIER_IMX577 ||
+         m_camera.camera_type == X_CAM_TYPE_QC_IMX577 ||
+         m_camera.camera_type == X_CAM_TYPE_DUMMY_SW ||
+         m_camera.camera_type == X_CAM_TYPE_DEVELOPMENT_FILESRC;
+}
+
 std::vector<openhd::Setting> CameraHolder::get_all_settings() {
   std::vector<openhd::Setting> ret;
   if (m_camera.camera_type == X_CAM_TYPE_EXTERNAL_IP) {
@@ -185,11 +224,12 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
   }
   if (supports_video_scale()) {
     auto select_scale = [this](std::string, int value) {
-      if (!valid_scale(value))
+      if (!supports_video_scale_height(value, get_settings().streamed_video_format))
         return false;
       if (get_settings().video_scale != value) {
         unsafe_get_settings().video_scale = value;
-        persist();
+        persist(!m_video_scale_changed);
+        if (m_video_scale_changed) m_video_scale_changed();
       }
       return true;
     };
@@ -840,6 +880,17 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
   }
   for (auto& setting:ret) {
     setting.seed_allowed=created_defaults();
+    if (setting.id == "VIDEO_SCALE") setting.metadata = [this] {
+      const auto& settings = get_settings();
+      auto choices = nlohmann::json::array({{{"value", 0}, {"label", "Off"}}});
+      for (int height : scale_heights) {
+        if (height == 0 ||
+            (!supports_video_scale_height(height, settings.streamed_video_format) &&
+             height != settings.video_scale)) continue;
+        choices.push_back({{"value", height}, {"label", std::to_string(height) + "p"}});
+      }
+      return nlohmann::json{{"choices", choices}};
+    };
     if (setting.id=="RESOLUTION_FPS") setting.metadata=[this] {
       auto choices=nlohmann::json::array();
       if (m_camera.camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY && get_settings().arducam_hdr) {

@@ -38,7 +38,6 @@
 #include "openhd_action_handler.h"
 #include "openhd_bitrate.h"
 #include "openhd_plugin_manager.h"
-#include "openhd_reboot_util.h"
 #include "openhd_settings_directories.h"
 #include "openhd_settings_imp.h"
 #include "openhd_settings_persistent.h"
@@ -105,7 +104,8 @@ class CameraHolder :
       persist(false);
     }
     // Keep persisted formats and CamInfo in sync with fixed CSI capture modes.
-    if (m_camera.camera_type == X_CAM_TYPE_ORQA_HORNET ||
+    if (m_camera.requires_x20_cedar_pipeline() ||
+        m_camera.camera_type == X_CAM_TYPE_ORQA_HORNET ||
         m_camera.camera_type == X_CAM_TYPE_ORQA_REKINDLE ||
         m_camera.camera_type == X_CAM_TYPE_ZERO3W_IMX415) {
       const auto native_format = m_camera.get_default_resolution_fps();
@@ -125,18 +125,28 @@ class CameraHolder :
   static bool valid_scale(int height) {
     return std::find(std::begin(scale_heights), std::end(scale_heights), height) != std::end(scale_heights);
   }
-  bool supports_video_scale() const {
+  bool uses_hdmi_isp_scale() const {
     return m_camera.camera_type == X_CAM_TYPE_ROCK_3_HDMI_IN ||
            m_camera.camera_type == X_CAM_TYPE_ROCK_3_HDMI_IN_4LANE;
   }
+  bool supports_video_scale() const;
+  bool supports_video_scale_height(int height, const VideoFormat& input) const {
+    const bool auto_usb = m_camera.camera_type == X_CAM_TYPE_USB_GENERIC &&
+                          (input.width == 0 || input.height == 0);
+    return height == 0 ||
+           (supports_video_scale() && valid_scale(height) &&
+            (uses_hdmi_isp_scale() || (auto_usb && height <= 540) ||
+             (input.width > 0 && height <= input.height)));
+  }
   VideoFormat output_format() const {
-    auto format = get_settings().streamed_video_format;
-    const int height = get_settings().video_scale;
-    if (supports_video_scale() && height > 0) {
-      format.width = (height * 8 + 4) / 9 * 2;  // Nearest even 16:9 width for NV12.
-      format.height = height;
-    }
-    return format;
+    const auto& settings = get_settings();
+    const auto& input = settings.streamed_video_format;
+    const bool auto_usb = m_camera.camera_type == X_CAM_TYPE_USB_GENERIC &&
+                          (input.width == 0 || input.height == 0);
+    return supports_video_scale_height(settings.video_scale, input)
+               ? scaled_video_format(input, settings.video_scale,
+                                     uses_hdmi_isp_scale() || auto_usb)
+               : input;
   }
   // Workers receive snapshots from the parent's parameter service. They must
   // not race that service by persisting their private copy of the settings.
@@ -196,6 +206,9 @@ class CameraHolder :
   }
   void register_video_orientation_listener(VIDEO_ORIENTATION_CALLBACK cb) {
     m_video_orientation_callback = std::move(cb);
+  }
+  void register_video_scale_listener(std::function<void()> cb) {
+    m_video_scale_changed = std::move(cb);
   }
   void register_video_detection_listener(std::function<void(int)> cb) {
     m_video_detection_callback = std::move(cb);
@@ -305,10 +318,6 @@ class CameraHolder :
         return false;
       }
     }
-    const bool reboot_sensor =
-        framerate != get_settings().streamed_video_format.framerate &&
-        (zero3w_imx290 ||
-         (zero3w_imx519 && std::filesystem::exists(zero3w_imx519_media_helper)));
     if (m_camera.camera_type == X_CAM_TYPE_ORQA_HORNET ||
         m_camera.camera_type == X_CAM_TYPE_ORQA_REKINDLE) {
       const auto native_format = m_camera.get_default_resolution_fps();
@@ -318,6 +327,10 @@ class CameraHolder :
         return false;
       }
     }
+    const auto& current = get_settings().streamed_video_format;
+    if (OHDPlatform::instance().is_zero3w() &&
+        current.width == width && current.height == height &&
+        current.framerate == framerate) return true;
     unsafe_get_settings().streamed_video_format.width = width;
     unsafe_get_settings().streamed_video_format.height = height;
     unsafe_get_settings().streamed_video_format.framerate = framerate;
@@ -326,12 +339,6 @@ class CameraHolder :
       // Advanced users can explicitly override SENSOR_MODE afterwards.
       unsafe_get_settings().rpi_libcamera_sensor_mode =
           VideoFormat{VideoCodec::H264, 0, 0, 0};
-    }
-    if (reboot_sensor) {
-      // Restart the sensor and ISP together when the exposure budget changes.
-      persist(false);
-      openhd::reboot::handle_power_command_async(std::chrono::seconds(1), false);
-      return true;
     }
     persist();
     notify_plugin_video_settings_changed();
@@ -922,6 +929,7 @@ class CameraHolder :
   VIDEO_DEBUG_CHANGED_CALLBACK m_video_debug_changed_callback = nullptr;
   VIDEO_FORCE_KEYFRAME_CALLBACK m_video_force_keyframe_callback = nullptr;
   VIDEO_ORIENTATION_CALLBACK m_video_orientation_callback = nullptr;
+  std::function<void()> m_video_scale_changed;
   std::function<void(int)> m_video_detection_callback;
 
  private:

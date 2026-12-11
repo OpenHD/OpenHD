@@ -294,15 +294,21 @@ class RockchipMppStream::Impl {
 
   ~Impl() { stop(); }
 
-  bool init_mpp() {
+  bool init_mpp(const VideoFormat& f) {
     const auto& s = owner.m_camera_holder->get_settings();
-    const auto f = owner.m_camera_holder->output_format();
     width = f.width;
     height = f.height;
+    const auto& camera = owner.m_camera_holder->get_camera();
     configured_fps = f.framerate;
     configured_readout_mode = s.rk_readout_mode;
     hor_stride = align16(width);
+    const bool zero3w_mpp =
+        camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type);
     ver_stride = align16(height);
+    if (zero3w_mpp && dma_layout_compatible_for_native_output()) {
+      // On an in-place switch capture is already open and its pitch is known.
+      ver_stride = capture_uv_offset / capture_stride;
+    }
     coding = f.videoCodec == VideoCodec::H265 ? MPP_VIDEO_CodingHEVC
                                                : MPP_VIDEO_CodingAVC;
     if (mpp_create(&ctx, &mpi) || mpp_init(ctx, MPP_CTX_ENC, coding)) {
@@ -343,9 +349,6 @@ class RockchipMppStream::Impl {
       mpp_enc_cfg_set_s32(cfg, "h264:level", 42);
       mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
     }
-    const auto& camera = owner.m_camera_holder->get_camera();
-    const bool zero3w_mpp =
-        camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type);
     if (zero3w_mpp) {
       mpp_enc_cfg_set_u32(cfg, "rc:max_reenc_times", 0);
       mpp_enc_cfg_set_u32(cfg, "rc:super_mode", 0);
@@ -393,26 +396,29 @@ class RockchipMppStream::Impl {
       log->error("Cannot allocate MPP output buffer");
       return false;
     }
-    emit_codec_header();
+    return true;
+  }
+
+  void publish_encoder_format(const VideoFormat& f) {
+    const auto& s = owner.m_camera_holder->get_settings();
     const auto cam_index = owner.m_camera_holder->get_camera().index;
     openhd::LinkActionHandler::CamInfo cam_info{
         true,
         static_cast<uint8_t>(cam_index),
         static_cast<uint8_t>(owner.m_camera_holder->get_camera().camera_type),
-        CameraStream::CAM_STATUS_RESTARTING,
-        static_cast<uint8_t>(s.air_recording),
+        CameraStream::CAM_STATUS_STREAMING,
+        static_cast<uint8_t>(record_mode.load()),
         static_cast<uint8_t>(video_codec_to_int(f.videoCodec)),
-        static_cast<uint16_t>(s.h26x_bitrate_kbits),
-        static_cast<uint16_t>(s.h26x_bitrate_kbits),
+        static_cast<uint16_t>(requested_bitrate_kbits.load()),
+        static_cast<uint16_t>(requested_bitrate_kbits.load()),
         static_cast<uint8_t>(s.h26x_keyframe_interval),
         static_cast<uint16_t>(width), static_cast<uint16_t>(height),
         static_cast<uint16_t>(f.framerate), 0, 0, 0,
-        static_cast<uint8_t>(s.qp_max),
-        static_cast<uint8_t>(s.qp_min)};
+        static_cast<uint8_t>(qp_max.load()),
+        static_cast<uint8_t>(qp_min.load())};
     openhd::LinkActionHandler::instance().set_cam_info(cam_index, cam_info);
     openhd::LinkActionHandler::instance().set_cam_info_supports_variable_bitrate(
         cam_index, true);
-    return true;
   }
 
   bool init_record_encoder() {
@@ -560,19 +566,22 @@ class RockchipMppStream::Impl {
     mpp_enc_cfg_set_s32(record_cfg, "rc:qp_max_i", record_qp_max.load());
   }
 
-  void emit_codec_header() {
+  void load_codec_header(bool announce) {
     MppBuffer packet_buffer = nullptr;
     MppPacket packet = nullptr;
     const size_t size = std::max<size_t>(width * height, 64 * 1024);
-    if (mpp_buffer_get(group, &packet_buffer, size) ||
-        mpp_packet_init_with_buffer(&packet, packet_buffer)) return;
+    if (mpp_buffer_get(group, &packet_buffer, size)) return;
+    if (mpp_packet_init_with_buffer(&packet, packet_buffer)) {
+      mpp_buffer_put(packet_buffer);
+      return;
+    }
     mpp_packet_set_length(packet, 0);
     if (!mpi->control(ctx, MPP_ENC_GET_HDR_SYNC, packet)) {
       const auto* data = static_cast<const uint8_t*>(mpp_packet_get_pos(packet));
       const auto length = mpp_packet_get_length(packet);
       if (data && length) {
         codec_header.assign(data, data + length);
-        rtp->feed_multiple_nalu(data, static_cast<int>(length));
+        if (announce) rtp->feed_multiple_nalu(data, static_cast<int>(length));
       }
     }
     mpp_packet_deinit(&packet);
@@ -684,8 +693,8 @@ class RockchipMppStream::Impl {
     }
     const auto& s = owner.m_camera_holder->get_settings();
     const bool cropped = s.rk_readout_mode == 1;
-    if (!rk_camera_modes::contains(false,s.rk_readout_mode,width,height,
-                                   s.streamed_video_format.framerate)) return false;
+    if (!rk_camera_modes::contains(false, s.rk_readout_mode, capture_width,
+                                   capture_height, configured_fps)) return false;
     RkaiqRestart restart_aiq("/etc/init.d/S40rkaiq_3A");
     return OHDUtil::run_command("/usr/bin/x21-imx662-mode",
         {cropped ? "720p" : "full90", std::to_string(s.streamed_video_format.framerate),
@@ -696,8 +705,8 @@ class RockchipMppStream::Impl {
     const int fps = configured_fps;
     const int mode = configured_readout_mode;
     const bool hdr = mode == 2;
-    const bool cropped = mode == 1 || (hdr && width == 1280);
-    if (!rk_camera_modes::contains(true, mode, width, height, fps)) {
+    const bool cropped = mode == 1 || (hdr && capture_width == 1280);
+    if (!rk_camera_modes::contains(true, mode, capture_width, capture_height, fps)) {
       log->error("Unsupported Aura IMX662 output format");
       return false;
     }
@@ -720,8 +729,8 @@ class RockchipMppStream::Impl {
       log->error("Cannot select IMX662 preset {}: {}",preset.value,std::strerror(errno));
       close(fd); return false;
     }
-    const uint32_t sensor_height = cropped ? 752 : hdr ? 1100 : height;
-    const uint32_t sensor_width = hdr && !cropped ? 1936 : width;
+    const uint32_t sensor_height = cropped ? 752 : hdr ? 1100 : capture_height;
+    const uint32_t sensor_width = hdr && !cropped ? 1936 : capture_width;
     const uint32_t requested_code = (cropped || hdr) ? MEDIA_BUS_FMT_SRGGB10_1X10 : MEDIA_BUS_FMT_SRGGB12_1X12;
     if (!set_subdev_format(sensor, 0, sensor_width, sensor_height, requested_code)) { close(fd); return false; }
     v4l2_subdev_frame_interval interval{};
@@ -759,10 +768,11 @@ class RockchipMppStream::Impl {
     crop.which = V4L2_SUBDEV_FORMAT_ACTIVE; crop.pad = 0;
     crop.target = V4L2_SEL_TGT_CROP;
     crop.r.left = hdr && !cropped ? 8 : 0; crop.r.top = cropped ? 16 : hdr ? 8 : 0;
-    crop.r.width = width; crop.r.height = height;
+    crop.r.width = capture_width;
+    crop.r.height = capture_height;
     const bool crop_ok = retry_ioctl(isp_fd, VIDIOC_SUBDEV_S_SELECTION, &crop) == 0 &&
-        crop.r.width == width && crop.r.height == height && crop.r.left == (hdr && !cropped ? 8 : 0) && crop.r.top == (cropped ? 16 : hdr ? 8 : 0);
-    if (!set_subdev_format(isp, 2, width, height, MEDIA_BUS_FMT_YUYV8_2X8)) {
+        crop.r.width == capture_width && crop.r.height == capture_height && crop.r.left == (hdr && !cropped ? 8 : 0) && crop.r.top == (cropped ? 16 : hdr ? 8 : 0);
+    if (!set_subdev_format(isp, 2, capture_width, capture_height, MEDIA_BUS_FMT_YUYV8_2X8)) {
       close(isp_fd); return false;
     }
     crop.pad = 2; crop.r.left = 0; crop.r.top = 0;
@@ -771,16 +781,16 @@ class RockchipMppStream::Impl {
     if (!output_crop_ok) return false;
     if (!crop_ok) { log->error("Cannot configure IMX662 ISP output crop"); return false; }
     log->info("Aura IMX662: sensor {}x{} RAW{}, requested {} fps, ISP {}x{}",
-              width, sensor_height, (cropped || hdr) ? 10 : 12, fps, width, height);
+              capture_width, sensor_height, (cropped || hdr) ? 10 : 12, fps, capture_width, capture_height);
     return true;
   }
 
   bool configure_imx415_hfr() {
     const int requested_fps = std::max(
         1, configured_fps);
-    if (requested_fps < 60 || width > 1920 || height > 1080) return true;
+    if (requested_fps < 60 || capture_width > 1920 || capture_height > 1080) return true;
 
-    const bool use_720p120 = requested_fps >= 100 && width <= 1280 && height <= 720;
+    const bool use_720p120 = requested_fps >= 100 && capture_width <= 1280 && capture_height <= 720;
     const uint32_t sensor_width = use_720p120 ? 1284 : 1932;
     const uint32_t sensor_height = use_720p120 ? 720 : 1096;
     constexpr uint32_t bus_code = MEDIA_BUS_FMT_SGBRG12_1X12;
@@ -817,8 +827,8 @@ class RockchipMppStream::Impl {
         set_subdev_format(dphy, 1, sensor_width, sensor_height, bus_code) &&
         set_subdev_format(mipi, 0, sensor_width, sensor_height, bus_code) &&
         set_subdev_format(mipi, 1, sensor_width, sensor_height, bus_code) &&
-        set_subdev_format(cif, 0, width, height, bus_code) &&
-        set_subdev_format(isp, 0, width, height, bus_code);
+        set_subdev_format(cif, 0, capture_width, capture_height, bus_code) &&
+        set_subdev_format(isp, 0, capture_width, capture_height, bus_code);
     if (!graph_ok) {
       log->error("Cannot configure the RV1126B media graph for IMX415 HFR");
       return false;
@@ -829,7 +839,7 @@ class RockchipMppStream::Impl {
                                         interval.interval.numerator
                                   : 0.0;
     log->info("IMX415 HFR selected: sensor {}x{} at {:.2f} fps, ISP {}x{}",
-              sensor_width, sensor_height, actual_fps, width, height);
+              sensor_width, sensor_height, actual_fps, capture_width, capture_height);
     return true;
   }
 
@@ -849,17 +859,17 @@ class RockchipMppStream::Impl {
       if (fd < 0) return false;
       v4l2_subdev_format selected{};
       selected.which = V4L2_SUBDEV_FORMAT_ACTIVE;
-      selected.format.width = width;
-      selected.format.height = height;
+      selected.format.width = capture_width;
+      selected.format.height = capture_height;
       selected.format.code = MEDIA_BUS_FMT_UYVY8_1X16;
       const bool format_ok =
           retry_ioctl(fd, VIDIOC_SUBDEV_S_FMT, &selected) == 0 &&
-          selected.format.width == width && selected.format.height == height;
+          selected.format.width == capture_width && selected.format.height == capture_height;
       const bool links_ok = format_ok &&
           set_subdev_format(find_v4l2_subdev("rockchip-csi2-dphy0"), 0,
-                            width, height, selected.format.code) &&
+                            capture_width, capture_height, selected.format.code) &&
           set_subdev_format(find_v4l2_subdev("rockchip-mipi-csi2"), 0,
-                            width, height, selected.format.code);
+                            capture_width, capture_height, selected.format.code);
       // The selector is applied with capture stopped, before FPS/stream-on.
       // Older kernels remain usable in standard mode.
       v4l2_queryctrl hdr_query{}; hdr_query.id = V4L2_CID_WIDE_DYNAMIC_RANGE;
@@ -897,11 +907,11 @@ class RockchipMppStream::Impl {
       close(fd);
       if (!links_ok || !fps_ok) {
         log->error("Cannot configure detected Arducam Pivariety {}x{}@{}",
-                   width, height, configured_fps);
+                   capture_width, capture_height, configured_fps);
         return false;
       }
-      log->info("Detected Arducam Pivariety: {}x{}@{:.2f} via CIF", width,
-                height, interval.interval.numerator ?
+      log->info("Detected Arducam Pivariety: {}x{}@{:.2f} via CIF", capture_width,
+                capture_height, interval.interval.numerator ?
                 static_cast<double>(interval.interval.denominator) /
                     interval.interval.numerator : 0.0);
     }
@@ -927,21 +937,23 @@ class RockchipMppStream::Impl {
         return false;
       }
     }
-    if (OHDPlatform::instance().is_zero3w() &&
-        camera.camera_type == X_CAM_TYPE_ROCK_3_IMX519 &&
-        access(CameraHolder::zero3w_imx519_media_helper, X_OK) == 0 &&
-        OHDUtil::run_command(CameraHolder::zero3w_imx519_media_helper,
-                            {"--check", std::to_string(configured_fps)}) != 0) {
-      log->error("Zero 3W IMX519 was not initialized for {} fps", configured_fps);
-      return false;
-    }
-    if (OHDPlatform::instance().is_zero3w() &&
-        camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462 &&
-        access(CameraHolder::zero3w_imx290_media_helper, X_OK) == 0 &&
-        OHDUtil::run_command(CameraHolder::zero3w_imx290_media_helper,
-                            {"--check", std::to_string(configured_fps)}) != 0) {
-      log->error("Zero 3W IMX290 was not initialized for {} fps", configured_fps);
-      return false;
+    if (OHDPlatform::instance().is_zero3w()) {
+      const auto* helper = camera.camera_type == X_CAM_TYPE_ROCK_3_IMX519
+                               ? CameraHolder::zero3w_imx519_media_helper
+                           : camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462
+                               ? CameraHolder::zero3w_imx290_media_helper
+                               : nullptr;
+      if (helper && access(helper, X_OK) == 0) {
+        const std::vector<std::string> check{"--check", std::to_string(configured_fps)};
+        if (OHDUtil::run_command(helper, check) != 0) {
+          log->info("Applying Zero 3W sensor and ISP mode for {} fps", configured_fps);
+          if (OHDUtil::run_command("systemctl", {"restart", "rkaiq_3A.service"}) != 0 ||
+              OHDUtil::run_command(helper, check) != 0) {
+            log->error("Zero 3W camera was not initialized for {} fps", configured_fps);
+            return false;
+          }
+        }
+      }
     }
     std::string capture_device;
     if (camera.camera_type == X_CAM_TYPE_ZERO3W_IMX415) {
@@ -996,18 +1008,18 @@ class RockchipMppStream::Impl {
     }
     v4l2_format format{};
     format.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-    format.fmt.pix_mp.width = width;
-    format.fmt.pix_mp.height = height;
+    format.fmt.pix_mp.width = capture_width;
+    format.fmt.pix_mp.height = capture_height;
     format.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
     format.fmt.pix_mp.field = V4L2_FIELD_NONE;
     format.fmt.pix_mp.num_planes = 1;
     if (retry_ioctl(capture_fd, VIDIOC_S_FMT, &format) < 0 ||
         format.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_NV12 ||
-        format.fmt.pix_mp.width != width ||
-        format.fmt.pix_mp.height != height ||
+        format.fmt.pix_mp.width != capture_width ||
+        format.fmt.pix_mp.height != capture_height ||
         format.fmt.pix_mp.num_planes != 1) {
-      log->error("{} cannot provide NV12 {}x{}: {}", capture_device, width,
-                 height, std::strerror(errno));
+      log->error("{} cannot provide NV12 {}x{}: {}", capture_device, capture_width,
+                 capture_height, std::strerror(errno));
       return false;
     }
 
@@ -1016,17 +1028,17 @@ class RockchipMppStream::Impl {
       v4l2_selection crop{};
       crop.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
       crop.target = V4L2_SEL_TGT_CROP;
-      crop.r.width = width; crop.r.height = height;
+      crop.r.width = capture_width; crop.r.height = capture_height;
       if (retry_ioctl(capture_fd, VIDIOC_S_SELECTION, &crop) < 0 ||
-          crop.r.width != width || crop.r.height != height) {
+          crop.r.width != capture_width || crop.r.height != capture_height) {
         log->error("Cannot reset ISP output crop for selected mode"); return false;
       }
       // CIF calculates bytesperline/sizeimage from its current crop. Reapply
       // the format after changing that crop before deriving the DMA layout.
       if (camera.camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY &&
           (retry_ioctl(capture_fd, VIDIOC_S_FMT, &format) < 0 ||
-           format.fmt.pix_mp.width != width ||
-           format.fmt.pix_mp.height != height)) {
+           format.fmt.pix_mp.width != capture_width ||
+           format.fmt.pix_mp.height != capture_height)) {
         log->error("Cannot refresh CIF buffer layout after crop change");
         return false;
       }
@@ -1059,17 +1071,13 @@ class RockchipMppStream::Impl {
     }
 
     capture_stride = std::max<uint32_t>(format.fmt.pix_mp.plane_fmt[0].bytesperline,
-                                        width);
-    // The luma plane's height is aligned by the driver independently of
-    // `height` (e.g. 540 -> 544), so the interleaved UV plane does not begin at
-    // stride*height. Reading it there pulls 4 rows of zeroed luma padding into
-    // the chroma and paints a green bar across the top of the frame. Derive the
-    // real luma height from the driver-reported sizeimage (NV12 = stride * yh *
-    // 3/2), falling back to a 16-row alignment.
+                                        capture_width);
+    // The driver's luma height can include padding (e.g. 540 -> 544).
+    // Derive the UV plane offset from sizeimage, falling back to 16-row alignment.
     const uint32_t sizeimage = format.fmt.pix_mp.plane_fmt[0].sizeimage;
     uint32_t luma_rows =
-        sizeimage ? (sizeimage / capture_stride) * 2 / 3 : align16(height);
-    if (luma_rows < height) luma_rows = align16(height);
+        sizeimage ? (sizeimage / capture_stride) * 2 / 3 : align16(capture_height);
+    if (luma_rows < capture_height) luma_rows = align16(capture_height);
     capture_uv_offset = static_cast<size_t>(capture_stride) * luma_rows;
     const bool zero3w_mpp =
         camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type);
@@ -1077,6 +1085,7 @@ class RockchipMppStream::Impl {
          ((owner.m_camera_holder->has_rk_camera_modes() ||
            camera.camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY) &&
           coding == MPP_VIDEO_CodingAVC)) &&
+        capture_width == width && capture_height == height &&
         capture_stride == hor_stride && luma_rows >= height && luma_rows <= align16(height)) {
       // VEPU511 uses the frame's real vertical stride to locate UV. A 1080-row
       // ISP buffer need not be copied into an artificial 1088-row allocation.
@@ -1118,7 +1127,10 @@ class RockchipMppStream::Impl {
       if (capture_buffers[index].data == MAP_FAILED) return false;
       // Import only an identical NV12 memory layout. The copy fallback handles
       // driver-specific padding and debug noise without modifying capture data.
-      if (dma_layout_compatible()) {
+      if (!force_copy && (dma_layout_compatible() ||
+                         (zero3w_mpp && capture_stride == align16(capture_width) &&
+                          luma_rows >= capture_height &&
+                          luma_rows <= align16(capture_height)))) {
         v4l2_exportbuffer exported{};
         exported.type = request.type;
         exported.index = index;
@@ -1166,7 +1178,7 @@ class RockchipMppStream::Impl {
       for (const auto& control : rockchip_isp::controls) {
         const auto value = saved.find(control.param);
         if (value != saved.end() &&
-            !rockchip_isp::access_control(control, height, value->second)) {
+            !rockchip_isp::access_control(control, capture_height, value->second)) {
           log->warn("Cannot restore Rockchip camera setting {}", control.param);
         }
       }
@@ -1253,7 +1265,7 @@ class RockchipMppStream::Impl {
       return;
     const int luma = openhd::ground_ae::meter(
         static_cast<const uint8_t*>(buffer.data) + offset, bytes,
-        capture_stride, width, height, orientation.load());
+        capture_stride, capture_width, capture_height, orientation.load());
     sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
     if (ioctl(buffer.dma_fd, DMA_BUF_IOCTL_SYNC, &sync) == 0)
       ground_luma = luma;
@@ -1382,10 +1394,16 @@ class RockchipMppStream::Impl {
           // Quarter turns need the encoder's width and height swapped.
           if ((applied & 4) == 0 && applied == orientation.load()) {
             const int profile = model & 3;
-            if (!detection_tap || detection_tap->model() != profile)
-              detection_tap.emplace(width, height, profile);
-            detection_tap->sample(source, bytes - offset, layout, captured,
-                                  static_cast<uint8_t>(applied), model >> 2);
+            const auto crop = layout.centered_crop(
+                bytes - offset, capture_width, capture_height, width, height);
+            if (crop) {
+              const auto [y, uv] = *crop;
+              if (!detection_tap || detection_tap->model() != profile)
+                detection_tap.emplace(width, height, profile);
+              detection_tap->sample(source + y, bytes - offset - y,
+                                    {layout.stride, uv - y}, captured,
+                                    static_cast<uint8_t>(applied), model >> 2);
+            }
           }
         } else if (detection_tap) {
           detection_tap.reset();
@@ -1432,16 +1450,20 @@ class RockchipMppStream::Impl {
         owner.m_camera_holder->get_camera().index,
         CameraStream::CAM_STATUS_RESTARTING);
     current_capture_time = Clock::now();
-    if (!init_mpp() || !setup_capture()) {
-      running = false;
+    auto active_format = owner.m_camera_holder->output_format();
+    const auto& input = owner.m_camera_holder->get_settings().streamed_video_format;
+    const bool capture_at_output_size =
+        owner.m_camera_holder->uses_hdmi_isp_scale() ||
+        owner.m_camera_holder->get_camera().requires_rockchip1126_mpp_testsrc_pipeline();
+    capture_width = capture_at_output_size ? active_format.width : input.width;
+    capture_height = capture_at_output_size ? active_format.height : input.height;
+    if (!init_mpp(active_format) || !setup_capture() || !init_transmit_worker()) {
       cleanup();
+      running = false;
       return;
     }
-    if (!init_transmit_worker()) {
-      cleanup();
-      running = false;
-      return;
-    }
+    publish_encoder_format(active_format);
+    load_codec_header(true);
     detection_supported = OHDPlatform::instance().is_zero3w() &&
                           owner.m_camera_holder->get_camera().index == 0 &&
                           openhd::detection::available();
@@ -1461,15 +1483,18 @@ class RockchipMppStream::Impl {
               std::max(5000, record_bitrate_kbits.load()));
     log->info("Native MPP encoder active: {}x{}, center ROI {}",
               width, height, roi_cfg.number ? "on" : "off");
-    openhd::LinkActionHandler::instance().set_cam_info_status(
-        owner.m_camera_holder->get_camera().index,
-        CameraStream::CAM_STATUS_STREAMING);
     const int fps = std::max(
         1, configured_fps);
     const auto frame_period = std::chrono::microseconds(1000000 / fps);
     auto next_frame = std::chrono::steady_clock::now();
     uint64_t synthetic_index = 0;
     while (running) {
+      const int requested_scale = pending_scale.exchange(-1);
+      if (requested_scale >= 0) {
+        const auto requested = scaled_video_format(input, requested_scale);
+        if (!(requested == active_format) && !resize_output(requested, active_format))
+          break;
+      }
       if (synthetic_capture) {
         const auto captured = Clock::now();
         fill_synthetic_frame(synthetic_index++);
@@ -1490,15 +1515,52 @@ class RockchipMppStream::Impl {
     running = false;
   }
 
+  bool resize_output(const VideoFormat& requested, VideoFormat& active) {
+    // Capture and ISP keep running. Retire encoder jobs before changing the
+    // input layout shared by TX, recording and detection.
+    release_encoders();
+    if (init_mpp(requested) && init_transmit_worker()) {
+      active = requested;
+      log->info("Changed Zero 3W output to {}x{} at {} fps with capture running",
+                width, height, configured_fps);
+    } else {
+      release_encoders();
+      log->error("Cannot switch to {}x{}; restoring {}x{}",
+                 requested.width, requested.height, active.width, active.height);
+      if (!init_mpp(active) || !init_transmit_worker()) return false;
+    }
+    detection_tap.reset();
+    load_codec_header(false);
+    // Send the new headers alongside the first IDR from the resized encoder.
+    force_keyframe_pending = true;
+    init_record_worker();
+    publish_encoder_format(active);
+    return true;
+  }
+
+  bool dma_layout_compatible_for_native_output() const {
+    if (!capture_stride || capture_width != width || capture_height != height ||
+        capture_stride != hor_stride || capture_uv_offset % capture_stride != 0)
+      return false;
+    const auto luma_rows = capture_uv_offset / capture_stride;
+    return luma_rows >= height && luma_rows <= align16(height);
+  }
+
   bool dma_layout_compatible() const {
-    return !force_copy && capture_num_planes == 1 &&
+    return !force_copy && capture_width == width && capture_height == height &&
+           capture_num_planes == 1 &&
            openhd::mpp::Nv12Layout{capture_stride, capture_uv_offset}.matches(
                hor_stride, ver_stride);
   }
 
   bool copy_nv12(const uint8_t* source, size_t source_size,
                  openhd::mpp::Nv12Layout layout, MppBuffer target) {
-    if (!source || !layout.fits(source_size, width, height)) return false;
+    const auto crop = layout.centered_crop(
+        source_size, capture_width, capture_height, width, height);
+    if (!source || !crop) return false;
+    const auto [y, uv] = *crop;
+    const auto* source_y = source + y;
+    const auto* source_uv = source + uv;
 #if !defined(OPENHD_LEGACY_MPP_API)
     if (mpp_buffer_sync_begin(target) != MPP_OK) return false;
 #endif
@@ -1507,12 +1569,10 @@ class RockchipMppStream::Impl {
       std::memset(destination, 0, hor_stride * ver_stride * 3 / 2);
       for (RK_U32 row = 0; row < height; ++row)
         std::memcpy(destination + row * hor_stride,
-                    source + static_cast<size_t>(row) * layout.stride, width);
+                    source_y + static_cast<size_t>(row) * layout.stride, width);
       for (RK_U32 row = 0; row < height / 2; ++row)
         std::memcpy(destination + hor_stride * ver_stride + row * hor_stride,
-                    source + layout.uv_offset +
-                        static_cast<size_t>(row) * layout.stride,
-                    width);
+                    source_uv + static_cast<size_t>(row) * layout.stride, width);
     }
 #if !defined(OPENHD_LEGACY_MPP_API)
     if (mpp_buffer_sync_end(target) != MPP_OK) return false;
@@ -2166,14 +2226,27 @@ class RockchipMppStream::Impl {
               debug_bitrate_period_seconds.load());
   }
 
-  void cleanup() {
-    stop_ground_ae();
+  void release_encoders() {
     stop_transmit_worker();
     stop_record_worker();
-    // Retire encoder DMA before releasing imported capture buffers.
+    // Anything that can still use imported capture buffers is retired here.
     if (ctx) mpp_destroy(ctx);
     ctx = nullptr;
     mpi = nullptr;
+    if (tx_packet_buffer) mpp_buffer_put(tx_packet_buffer);
+    if (input_buffer) mpp_buffer_put(input_buffer);
+    if (group) mpp_buffer_group_put(group);
+    if (cfg) mpp_enc_cfg_deinit(cfg);
+    tx_packet_buffer = nullptr;
+    input_buffer = nullptr;
+    group = nullptr;
+    cfg = nullptr;
+    codec_header.clear();
+  }
+
+  void cleanup() {
+    stop_ground_ae();
+    release_encoders();
     if (capture_streaming) {
       v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
       retry_ioctl(capture_fd, VIDIOC_STREAMOFF, &type);
@@ -2193,16 +2266,6 @@ class RockchipMppStream::Impl {
     capture_streaming = false;
     synthetic_capture = false;
     synthetic_frame.clear();
-    if (tx_packet_buffer) mpp_buffer_put(tx_packet_buffer);
-    tx_packet_buffer = nullptr;
-    if (input_buffer) mpp_buffer_put(input_buffer);
-    if (group) mpp_buffer_group_put(group);
-    if (cfg) mpp_enc_cfg_deinit(cfg);
-    input_buffer = nullptr;
-    group = nullptr;
-    cfg = nullptr;
-    ctx = nullptr;
-    mpi = nullptr;
     capture_sequence.reset();
     timestamp_flags.reset();
   }
@@ -2217,6 +2280,7 @@ class RockchipMppStream::Impl {
   std::shared_ptr<openhd::RTPHelper> rtp;
   std::thread thread;
   std::atomic_bool running{false};
+  std::atomic<int> pending_scale{-1};
   std::thread ground_ae_thread;
   std::atomic_bool ground_ae_running{false}, ground_ae_sampling{false};
   std::atomic<int> ground_luma{-1};
@@ -2332,6 +2396,7 @@ class RockchipMppStream::Impl {
   const bool subframe_enabled;
   openhd::mpp::LatencySamples first_slice_latency, slice_output_span;
   RK_U32 width = 0, height = 0, hor_stride = 0, ver_stride = 0;
+  RK_U32 capture_width = 0, capture_height = 0;
   int configured_fps = 30, configured_readout_mode = 0;
 };
 
@@ -2378,6 +2443,15 @@ void RockchipMppStream::start_looping() {
 }
 
 void RockchipMppStream::terminate_looping() { m_impl->stop(); }
+
+bool RockchipMppStream::queue_output_scale(int height) {
+  const auto& input = m_camera_holder->get_settings().streamed_video_format;
+  if (!m_impl->running || !OHDPlatform::instance().is_zero3w() ||
+      m_camera_holder->uses_hdmi_isp_scale() ||
+      !m_camera_holder->supports_video_scale_height(height, input)) return false;
+  m_impl->pending_scale = height;
+  return true;
+}
 
 void RockchipMppStream::request_keyframe() {
   m_impl->force_keyframe_pending = true;

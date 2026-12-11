@@ -2993,8 +2993,8 @@
     {
       "id": "VIDEO_SCALE",
       "type": "int32",
-      "label": "Scale",
-      "description": "Scale the full camera frame to the selected encoded resolution. Off uses the input size. Frame rate follows the camera mode.",
+      "label": "Output resolution",
+      "description": "Choose the encoded height. The camera mode sets the frame rate and aspect ratio. Some cameras use a center crop. Off uses the capture size.",
       "group": "Video",
       "hidden": false,
       "readOnly": false,
@@ -3006,35 +3006,31 @@
         },
         {
           "value": 360,
-          "label": "640x360"
+          "label": "360p"
         },
         {
           "value": 480,
-          "label": "854x480"
+          "label": "480p"
         },
         {
           "value": 540,
-          "label": "960x540"
+          "label": "540p"
         },
         {
           "value": 720,
-          "label": "1280x720"
+          "label": "720p"
         },
         {
           "value": 1080,
-          "label": "1920x1080"
+          "label": "1080p"
         },
         {
           "value": 1440,
-          "label": "2560x1440"
+          "label": "1440p"
         }
       ],
       "cameraOnly": true,
-      "cameraCategory": "ADVANCED",
-      "supportedCameraTypes": [
-        90,
-        99
-      ]
+      "cameraCategory": "VIDEO"
     },
     {
       "description": "GStreamer source pipeline for an IP camera. Use {IP} for IP_CAM_ADDRESS and {CODEC} for h264/h265 from VIDEO_CODEC; limited to 127 characters.",

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "../inc/camera_enums.hpp"
 #include "../src/rockchip_stream_utils.h"
 
 using namespace std::chrono_literals;
@@ -57,6 +58,29 @@ int main() {
   check(!Nv12Layout{0, 0}.matches(0, 0), "zero stride accepted");
   check(!Nv12Layout{std::numeric_limits<size_t>::max(), 0}.fits(768, 16, 10),
         "overflowing layout accepted");
+
+  check(padded.centered_crop(768, 16, 10, 10, 4) ==
+            std::pair<size_t, size_t>{66, 546},
+        "center crop did not preserve NV12 chroma alignment");
+  check(padded.centered_crop(768, 16, 10, 16, 10) ==
+            std::pair<size_t, size_t>{0, 512} &&
+        !padded.centered_crop(512, 16, 10, 10, 4) &&
+        !padded.centered_crop(768, 16, 10, 18, 4),
+        "invalid crop accepted or full frame shifted");
+
+  const VideoFormat widescreen{VideoCodec::H265, 1280, 720, 120};
+  const auto p480 = scaled_video_format(widescreen, 480);
+  check(p480.width == 854 && p480.height == 480 && p480.framerate == 120 &&
+            p480.videoCodec == VideoCodec::H265,
+        "480p output changed cadence or codec");
+  const auto p540 = scaled_video_format(widescreen, 540);
+  check(p540.width == 960 && p540.height == 540, "540p widescreen output was wrong");
+  check(scaled_video_format({VideoCodec::H264, 960, 720, 60}, 480).width == 640,
+        "4:3 camera was stretched");
+  check(scaled_video_format(widescreen, 0) == widescreen &&
+            scaled_video_format(widescreen, 1080) == widescreen &&
+            scaled_video_format(widescreen, 1080, true).height == 1080,
+        "off, oversize or legacy HDMI scaling changed unexpectedly");
 
   CaptureSequence sequence;
   check(sequence.observe(0xfffffffeU) == 0, "first sequence has drops");

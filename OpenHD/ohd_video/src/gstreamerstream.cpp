@@ -935,6 +935,11 @@ std::string GStreamerStream::create_source_encode_pipeline(
   setting.h26x_bitrate_kbits =
       cam_holder.clamp_video_bitrate_kbits(setting.h26x_bitrate_kbits);
 
+  const auto output = cam_holder.output_format();
+  if (output == setting.streamed_video_format) setting.video_scale = 0;
+  auto encoder = setting;
+  encoder.streamed_video_format = output;
+
   const bool RPI_HDMI_TO_CSI_USE_V4l2 = OHDFilesystemUtil::exists(
       std::string(getConfigBasePath()) + "hdmi_v4l2.txt");
 
@@ -964,7 +969,7 @@ std::string GStreamerStream::create_source_encode_pipeline(
     } else {
       openhd::log::get_default()->warn("Using RPI Camera source stream.");
       pipeline << OHDGstHelper::createRpicamsrcStream(
-          -1, setting, cam_holder.requires_half_bitrate_workaround());
+          -1, encoder, cam_holder.requires_half_bitrate_workaround());
     }
   } else if (camera.requires_rpi_libcamera_pipeline()) {
     openhd::log::get_default()->debug(
@@ -994,14 +999,16 @@ std::string GStreamerStream::create_source_encode_pipeline(
                                     ? Bridge::Toshiba4Lane : Bridge::Toshiba2Lane;
       const auto device = openhd::rockchip_hdmi_csi::setup_capture(
           format.width, format.height, format.framerate, bridge);
-      const auto output = cam_holder.output_format();
       if (device.empty()) return {};
+      const auto& capture = cam_holder.uses_hdmi_isp_scale() ? output : format;
       pipeline << "v4l2src device=" << device
                << " do-timestamp=true ! video/x-raw,format=NV12,width="
-               << output.width << ",height=" << output.height
+               << capture.width << ",height=" << capture.height
                << " ! videorate drop-only=true ! video/x-raw,framerate="
-               << format.framerate << "/1 ! "
-               << OHDGstHelper::createRockchipEncoderPipeline(setting);
+               << format.framerate << "/1 ! ";
+      if (!cam_holder.uses_hdmi_isp_scale())
+        pipeline << OHDGstHelper::create_video_scale(setting);
+      pipeline << OHDGstHelper::createRockchipEncoderPipeline(encoder);
     } else if (camera.uses_ochin_csi() ||
                camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477) {
       const bool imx477 = camera.camera_type == X_CAM_TYPE_ROCK_3_IMX477;
@@ -1023,7 +1030,8 @@ std::string GStreamerStream::create_source_encode_pipeline(
                << format.width << ",height=" << format.height
                << " ! videorate drop-only=true ! video/x-raw,framerate="
                << format.framerate << "/1 ! "
-               << OHDGstHelper::createRockchipEncoderPipeline(setting);
+               << OHDGstHelper::create_video_scale(setting)
+               << OHDGstHelper::createRockchipEncoderPipeline(encoder);
     } else if (OHDPlatform::instance().is_zero3w() &&
                camera.camera_type == X_CAM_TYPE_ROCK_3_IMX708) {
       const auto device = openhd::v4l2::find_rockchip_isp_mainpath();
@@ -1054,7 +1062,7 @@ std::string GStreamerStream::create_source_encode_pipeline(
     }
   } else if (camera.requires_x20_cedar_pipeline()) {
     openhd::log::get_default()->debug("Camera requires X20 Cedar pipeline.");
-    pipeline << OHDGstHelper::createAllwinnerStream(setting);
+    pipeline << OHDGstHelper::createAllwinnerStream(setting, output);
   } else if (camera.requires_a733_pipeline()) {
     openhd::log::get_default()->debug(
         "Camera requires Allwinner A733 CSI pipeline.");
@@ -1081,10 +1089,10 @@ std::string GStreamerStream::create_source_encode_pipeline(
     const auto v4l2_device_name =
         get_v4l2_device_name_string(camera.usb_v4l2_device_number);
     pipeline << OHDGstHelper::createV4l2SrcRawAndSwEncodeStream(
-        v4l2_device_name, setting);
+        v4l2_device_name, encoder);
   } else if (camera.camera_type == X_CAM_TYPE_DUMMY_SW) {
     openhd::log::get_default()->warn("Using Dummy SW camera type.");
-    pipeline << OHDGstHelper::createDummyStreamX(setting);
+    pipeline << OHDGstHelper::createDummyStreamX(encoder);
   } else if (camera.camera_type == X_CAM_TYPE_EXTERNAL ||
              camera.camera_type == X_CAM_TYPE_EXTERNAL_IP) {
     if (camera.camera_type == X_CAM_TYPE_EXTERNAL_IP &&
@@ -1150,7 +1158,7 @@ std::string GStreamerStream::create_source_encode_pipeline(
     pipeline << OHDGstHelper::createRv1126Stream(setting);
   } else if (camera.requires_rockchip1126_mpp_testsrc_pipeline()) {
     openhd::log::get_default()->warn("Using Rockchip RV1126 TESTSRC camera type.");
-    pipeline << OHDGstHelper::createRv1126TestsrcStream(setting);
+    pipeline << OHDGstHelper::createRv1126TestsrcStream(encoder);
   } else {
     openhd::log::get_default()->warn("UNKNOWN CAMERA TYPE");
     pipeline << OHDGstHelper::createDummyStreamX(setting);
@@ -1252,6 +1260,7 @@ bool GStreamerStream::setup() {
   } else {
     m_opt_curr_recording_filename = std::nullopt;
   }
+  const auto output = m_camera_holder->output_format();
   {
     const auto index = m_camera_holder->get_camera().index;
     const uint8_t cam_type = (uint8_t)m_camera_holder->get_camera().camera_type;
@@ -1265,8 +1274,8 @@ bool GStreamerStream::setup() {
         (uint16_t)setting.h26x_bitrate_kbits,
         (uint16_t)setting.h26x_bitrate_kbits,
         (uint8_t)setting.h26x_keyframe_interval,
-        (uint16_t)m_camera_holder->output_format().width,
-        (uint16_t)m_camera_holder->output_format().height,
+        (uint16_t)output.width,
+        (uint16_t)output.height,
         (uint16_t)setting.streamed_video_format.framerate,
         0,
         0,
@@ -1279,8 +1288,7 @@ bool GStreamerStream::setup() {
       "video-backend cam={} backend=gstreamer format={}x{}@{} codec={} "
       "record_mode={} record_branch_configured={} dual_encoder_active=false "
       "record_topology=shared-encoded-tee tx_configured_kbit_s={}",
-      m_camera_holder->get_camera().index, setting.streamed_video_format.width,
-      setting.streamed_video_format.height, setting.streamed_video_format.framerate,
+      m_camera_holder->get_camera().index, output.width, output.height, output.framerate,
       video_codec_to_int(setting.streamed_video_format.videoCodec),
       setting.air_recording, ADD_RECORDING_TO_PIPELINE, setting.h26x_bitrate_kbits);
   const auto full_pipeline = pipeline_content.str();
