@@ -681,9 +681,9 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
       openhd::create_read_only_string("PRIMARY_LINK", get_primary_link()));
   // The release of the image this unit runs (3.0.0-rc1), for QOpenHD to show
   // next to the OpenHD version; left out if it does not fit the setting whole.
-  if (auto release = openhd::image_release_for_setting(openhd::get_image_release());
-      !release.empty()) {
-    ret.push_back(openhd::create_read_only_string("IMAGE_RELEASE", release));
+  const auto image_release = openhd::get_image_release();
+  if (const auto release = openhd::image_release_for_setting(image_release); !release.empty()) {
+    ret.push_back(openhd::create_read_only_string("IMAGE_RELEASE", std::string(release)));
   }
   std::string active_links;
   if (m_multi_link) {
