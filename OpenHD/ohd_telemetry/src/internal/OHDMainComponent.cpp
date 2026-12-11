@@ -711,18 +711,27 @@ OHDMainComponent::create_broadcast_stats_if_needed() {
     OHDUtil::vec_append(ret, generate_mav_wb_stats());
     OHDUtil::vec_append(ret, generate_mav_link_usage_stats());
     if (RUNS_ON_AIR) {
-      auto cam_stats1 = openhd::LinkActionHandler::instance().get_cam_info(0);
-      auto cam_stats2 = openhd::LinkActionHandler::instance().get_cam_info(1);
-      // NOTE: We use the comp id of primary / secondary camera here, since even
-      // though we are not the camera itself, We send the broadcast message(s)
-      // for it
-      if (cam_stats1.active) {
+      constexpr uint8_t component_ids[] = {MAV_COMP_ID_CAMERA, MAV_COMP_ID_CAMERA2};
+      const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                              now.time_since_epoch()).count();
+      for (uint8_t index = 0; index < 2; ++index) {
+        const auto camera = openhd::LinkActionHandler::instance().get_cam_info(index);
+        if (!camera.active) continue;
+        const auto component_id = component_ids[index];
         ret.push_back(openhd::LinkStatisticsHelper::pack_camera_stats(
-            m_sys_id, MAV_COMP_ID_CAMERA, cam_stats1));
-      }
-      if (cam_stats2.active) {
-        ret.push_back(openhd::LinkStatisticsHelper::pack_camera_stats(
-            m_sys_id, MAV_COMP_ID_CAMERA2, cam_stats2));
+            m_sys_id, component_id, camera));
+        const auto& latency = camera.latency;
+        if (latency.encode_us < 0 || latency.sample_time_us <= 0 ||
+            now_us - latency.sample_time_us >= 2'000'000) continue;
+        // DEBUG_VECT OHD_LAT: x = capture buffer age, y = dequeue to first
+        // encoder output, z = first encoder output to transport dispatch.
+        // Values are in microseconds. Negative values are unavailable.
+        constexpr char name[10] = "OHD_LAT";
+        mavlink_message_t message{};
+        mavlink_msg_debug_vect_pack(m_sys_id, component_id, &message, name,
+                                    latency.sample_time_us, latency.capture_us,
+                                    latency.encode_us, latency.handoff_us);
+        ret.push_back(MavlinkMessage{message});
       }
     }
   }

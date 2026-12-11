@@ -17,7 +17,10 @@ inline bool send_frame(int fd, uint32_t sequence,
   header.created_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           frame.creation_time.time_since_epoch())
                           .count();
-  if (!send_packet(fd, header)) return false;
+  const auto encoded_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              frame.first_encoded_output.time_since_epoch()).count();
+  if (!send_packet(fd, header, encoded_ns ? &encoded_ns : nullptr,
+                   encoded_ns ? sizeof(encoded_ns) : 0)) return false;
   // Each Unix socket message has its own kernel buffer overhead. Batch RTP
   // fragments so a large keyframe can fit in the bounded worker socket.
   std::array<uint8_t, kChunkSize> batch;
@@ -64,6 +67,13 @@ class FrameAssembler {
       frame.creation_time = std::chrono::steady_clock::time_point(
           std::chrono::duration_cast<std::chrono::steady_clock::duration>(
               std::chrono::nanoseconds(header.created_ns)));
+      if (data.size() == sizeof(int64_t)) {
+        int64_t encoded_ns;
+        std::memcpy(&encoded_ns, data.data(), sizeof(encoded_ns));
+        frame.first_encoded_output = std::chrono::steady_clock::time_point(
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::nanoseconds(encoded_ns)));
+      }
       frame.enable_ultra_secure_encryption = header.flags & 1;
       frame.is_intra_stream = header.flags & 2;
       frame.is_idr_frame = header.flags & 4;

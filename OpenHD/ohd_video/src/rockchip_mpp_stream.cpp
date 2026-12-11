@@ -285,6 +285,8 @@ class RockchipMppStream::Impl {
                                          intra_refresh_enabled,
                                          transmitting_keyframe.load(),
                                          subframe_enabled};
+      frame.first_encoded_output = pending_handoff_timestamp;
+      pending_handoff_timestamp = {};
       const auto output_begin = Clock::now();
       this->owner.m_output_cb(this->owner.m_camera_holder->get_camera().index,
                               frame);
@@ -1023,8 +1025,28 @@ class RockchipMppStream::Impl {
       return false;
     }
 
-    if (owner.m_camera_holder->has_rk_camera_modes() ||
-        camera.camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY) {
+    if (OHDPlatform::instance().is_zero3w() &&
+        camera.camera_type == X_CAM_TYPE_ROCK_3_IMX708) {
+      // The RKISP mainpath crop survives format and sensor mode changes.
+      // Use the entire active ISP input and scale it to the encoder size.
+      v4l2_selection crop{};
+      crop.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+      crop.target = V4L2_SEL_TGT_CROP_BOUNDS;
+      if (retry_ioctl(capture_fd, VIDIOC_G_SELECTION, &crop) < 0 ||
+          crop.r.width <= 0 || crop.r.height <= 0) {
+        log->error("Cannot read the IMX708 ISP crop bounds");
+        return false;
+      }
+      const auto bounds = crop.r;
+      crop.target = V4L2_SEL_TGT_CROP;
+      if (retry_ioctl(capture_fd, VIDIOC_S_SELECTION, &crop) < 0 ||
+          crop.r.left != bounds.left || crop.r.top != bounds.top ||
+          crop.r.width != bounds.width || crop.r.height != bounds.height) {
+        log->error("Cannot restore the full IMX708 ISP crop");
+        return false;
+      }
+    } else if (owner.m_camera_holder->has_rk_camera_modes() ||
+               camera.camera_type == X_CAM_TYPE_X21_ARDUCAM_PIVARIETY) {
       v4l2_selection crop{};
       crop.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
       crop.target = V4L2_SEL_TGT_CROP;
@@ -1733,6 +1755,7 @@ class RockchipMppStream::Impl {
       frames_until_refresh_idr = refresh_idr_period;
     }
     const bool transmit_parts = transmit && subframe_enabled;
+    if (transmit) pending_handoff_timestamp = {};
     const auto capture_us = std::chrono::duration_cast<std::chrono::microseconds>(
         current_capture_time.time_since_epoch()).count();
     const uint32_t slice_timestamp = static_cast<uint32_t>(
@@ -1776,6 +1799,7 @@ class RockchipMppStream::Impl {
     size_t transmit_frame_bytes = 0;
     bool frame_is_keyframe = false;
     unsigned partitions = 0;
+    std::optional<Clock::time_point> first_encoded_output;
     std::optional<Clock::time_point> first_slice_available;
     const auto output_deadline = Clock::now() + std::chrono::seconds(2);
     do {
@@ -1813,6 +1837,10 @@ class RockchipMppStream::Impl {
       }
       if (data && length) {
         if (transmit) {
+          if (!first_encoded_output) {
+            first_encoded_output = Clock::now();
+            pending_handoff_timestamp = *first_encoded_output;
+          }
           if (is_x21) {
             // Read the DMA-backed bitstream in bulk before the Annex B scans.
             tx_bitstream.assign(data, data + length);
@@ -1897,6 +1925,15 @@ class RockchipMppStream::Impl {
       diagnostic_tx_bytes += transmit_frame_bytes;
       ++diagnostic_tx_frames;
       if (frame_is_keyframe) ++diagnostic_tx_keyframes;
+      if (first_encoded_output) {
+        perf_encode_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                              *first_encoded_output - current_capture_time).count();
+        ++perf_encode_samples;
+        if (!synthetic_capture && current_capture_age_ms) {
+          perf_capture_us += static_cast<int64_t>(*current_capture_age_ms * 1000);
+          ++perf_capture_samples;
+        }
+      }
       ++perf_window_frames;
       const auto elapsed = now - perf_window_start;
       if (elapsed >= std::chrono::seconds(1)) {
@@ -1909,8 +1946,19 @@ class RockchipMppStream::Impl {
         const auto fps = static_cast<uint16_t>(
             perf_window_frames * 1000ULL /
             static_cast<uint64_t>(std::max<int64_t>(1, elapsed_ms)));
+        openhd::LinkActionHandler::CamLatency latency;
+        if (perf_encode_samples > 0) {
+          if (perf_capture_samples > 0)
+            latency.capture_us = perf_capture_us / perf_capture_samples;
+          latency.encode_us = perf_encode_us / perf_encode_samples;
+          latency.sample_time_us =
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  now.time_since_epoch()).count();
+        }
         openhd::LinkActionHandler::instance().set_cam_info_perf(
-            owner.m_camera_holder->get_camera().index, bitrate_bps, fps);
+            owner.m_camera_holder->get_camera().index, bitrate_bps, fps, latency);
+        perf_capture_us = perf_encode_us = 0;
+        perf_capture_samples = perf_encode_samples = 0;
         perf_window_bytes = 0;
         perf_window_frames = 0;
         perf_window_start = now;
@@ -2337,6 +2385,10 @@ class RockchipMppStream::Impl {
   std::atomic<int64_t> sweep_epoch_ms{0};
   uint64_t perf_window_bytes = 0;
   uint32_t perf_window_frames = 0;
+  int64_t perf_capture_us = 0;
+  int64_t perf_encode_us = 0;
+  uint32_t perf_capture_samples = 0;
+  uint32_t perf_encode_samples = 0;
   std::chrono::steady_clock::time_point perf_window_start =
       std::chrono::steady_clock::now();
   int capture_fd = -1;
@@ -2370,6 +2422,7 @@ class RockchipMppStream::Impl {
   openhd::mpp::CaptureSequence capture_sequence;
   std::optional<uint32_t> timestamp_flags;
   Clock::time_point current_capture_time = Clock::now();
+  Clock::time_point pending_handoff_timestamp{};
   std::optional<double> current_capture_age_ms;
   Clock::time_point last_latency_report = Clock::now();
   uint64_t capture_frames = 0;

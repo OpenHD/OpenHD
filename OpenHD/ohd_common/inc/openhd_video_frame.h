@@ -58,6 +58,8 @@ struct FragmentedVideoFrame {
   // RTP batch from an incrementally transmitted picture. Its timestamp and
   // marker bits still identify the picture on the wire.
   bool is_subframe_batch = false;
+  // First coded bytes of this picture. Set only on its first video batch.
+  std::chrono::steady_clock::time_point first_encoded_output{};
 
   bool may_replace_queued_video() const {
     return !is_subframe_batch && (is_intra_stream || is_idr_frame);

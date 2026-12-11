@@ -307,9 +307,6 @@ std::optional<std::pair<int, int>> parse_discovery_pong(
 }
 }  // namespace
 
-static std::string ETHERNET_FILE_PATH =
-    std::string(getConfigBasePath()) + "ethernet.txt";
-
 EthernetLink::EthernetLink(const openhd::Config& config, OHDProfile profile)
     : m_config(config), m_profile(profile) {
   initialize(false);
@@ -330,7 +327,8 @@ void EthernetLink::initialize(bool auto_discovery) {
   if (auto_discovery) {
     std::cout << "Ethernet auto-discovery using video port " << VIDEO_PORT
               << " and telemetry port " << TELEMETRY_PORT << std::endl;
-  } else if (OHDFilesystemUtil::exists(ETHERNET_FILE_PATH)) {
+  } else if (OHDFilesystemUtil::exists(std::string(getConfigBasePath()) +
+                                      "ethernet.txt")) {
     std::cout << "ethernet config load " << std::endl;
 
     try {

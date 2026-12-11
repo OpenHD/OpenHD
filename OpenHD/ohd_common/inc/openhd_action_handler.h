@@ -296,6 +296,12 @@ class LinkActionHandler {
   // Set by the camera streaming implementation - read by OHDMainComponent
   // (mavlink broadcast) Simple read - write pattern (mutex is a bit overkill,
   // but we don't have atomic struct)
+  struct CamLatency {
+    int32_t capture_us = -1;
+    int32_t encode_us = -1;
+    int32_t handoff_us = -1;
+    int64_t sample_time_us = 0;
+  };
   struct CamInfo {
     bool active = false;  // Do not send stats for a non-active camera
     uint8_t cam_index = 0;
@@ -318,6 +324,7 @@ class LinkActionHandler {
     uint8_t supports_variable_bitrate = 0;
     uint8_t qp_max = 0;
     uint8_t qp_min = 0;
+    CamLatency latency;
   };
   void set_cam_info(uint8_t cam_index, CamInfo camInfo) {
     if (cam_index == 0) {
@@ -341,14 +348,20 @@ class LinkActionHandler {
   }
   void set_cam_info_perf(uint8_t cam_index, uint32_t bitrate_bps,
                          uint16_t fps) {
+    set_cam_info_perf(cam_index, bitrate_bps, fps, CamLatency{});
+  }
+  void set_cam_info_perf(uint8_t cam_index, uint32_t bitrate_bps,
+                         uint16_t fps, CamLatency latency) {
     if (cam_index == 0) {
       std::lock_guard<std::mutex> lock(m_cam_info_cam1_mutex);
       m_cam_info_cam1.measured_bitrate_bps = bitrate_bps;
       m_cam_info_cam1.measured_fps = fps;
+      m_cam_info_cam1.latency = latency;
     } else {
       std::lock_guard<std::mutex> lock(m_cam_info_cam2_mutex);
       m_cam_info_cam2.measured_bitrate_bps = bitrate_bps;
       m_cam_info_cam2.measured_fps = fps;
+      m_cam_info_cam2.latency = latency;
     }
   }
   void set_cam_info_recording_active(uint8_t cam_index, bool active) {

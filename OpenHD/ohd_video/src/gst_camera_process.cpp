@@ -252,6 +252,9 @@ void CameraProcess::run() {
     int64_t progress_ms = 0;
     unsigned sent_revision = m_revision.load() - 1;
     FrameAssembler assembler;
+    int64_t handoff_sum_us = 0;
+    unsigned handoff_samples = 0;
+    openhd::LinkActionHandler::CamLatency published_latency;
     bool failed = false;
     while (m_running && m_streaming_enabled && !child.reap()) {
       Control control;
@@ -287,6 +290,15 @@ void CameraProcess::run() {
         if (header.type == Type::Status && payload.size() == sizeof(Status)) {
           Status status;
           std::memcpy(&status, payload.data(), sizeof(status));
+          auto& latency = status.camera.latency;
+          if (latency.sample_time_us != published_latency.sample_time_us) {
+            if (latency.sample_time_us > 0 && handoff_samples > 0)
+              latency.handoff_us = handoff_sum_us / handoff_samples;
+            published_latency = latency;
+            handoff_sum_us = 0;
+            handoff_samples = 0;
+          }
+          latency.handoff_us = published_latency.handoff_us;
           actions.set_cam_info(camera.index, status.camera);
           const auto autofocus_bit = 1u << camera.index;
           if (status.autofocus_available)
@@ -324,7 +336,16 @@ void CameraProcess::run() {
         } else if (assembler.accept(header, payload)) {
           last_progress = Clock::now();
           try {
-            if (m_output_cb) m_output_cb(camera.index, assembler.frame);
+            if (m_output_cb) {
+              const auto encoded = assembler.frame.first_encoded_output;
+              m_output_cb(camera.index, assembler.frame);
+              // The callback hands this RTP batch to the selected transport.
+              if (encoded > assembler.frame.creation_time && encoded <= last_progress) {
+                handoff_sum_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                                      last_progress - encoded).count();
+                ++handoff_samples;
+              }
+            }
           } catch (const std::exception& error) {
             console->warn("Video forwarding failed: {}", error.what());
           } catch (...) {
