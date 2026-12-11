@@ -75,6 +75,7 @@
 #include "openhd_util.h"
 #include "openhd_settings_directories.h"
 #include "openhd_util_filesystem.h"
+#include "openhd_image_release.h"
 #include "config_paths.h"
 #include "include_json.hpp"
 #include "wb_link_settings.h"
@@ -607,6 +608,8 @@ int main(int argc, char *argv[]) {
       std::cout << "\033[2J\033[1;1H";  // clear terminal
       std::stringstream ss;
       ss << openhd::get_ohd_version_as_string() << "\n";
+      const auto image_release = openhd::get_image_release();
+      ss << "Image: " << (image_release.empty() ? "N/A" : image_release) << "\n";
       ss << "Built: " << __DATE__ << " " << __TIME__ << "\n";
       ss << "Platform: "
          << x_platform_type_to_string(platform.platform_type) << "\n";
@@ -791,6 +794,9 @@ int main(int argc, char *argv[]) {
     }
     openhd::ui::DashboardStatus dashboard;
     dashboard.version = openhd::get_ohd_version_as_string();
+    if (const auto image_release = openhd::get_image_release(); !image_release.empty()) {
+      dashboard.version = "OpenHD " + image_release + " (" + dashboard.version + ")";
+    }
     dashboard.platform = x_platform_type_to_string(platform.platform_type);
     dashboard.camera = dashboard_camera;
     if (ohdInterface) ohdInterface->populate_dashboard_status(dashboard);
