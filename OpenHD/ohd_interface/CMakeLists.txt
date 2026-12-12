@@ -422,6 +422,12 @@ target_include_directories(test_ethernet_metrics PRIVATE inc ../ohd_common/inc)
 target_link_libraries(test_ethernet_metrics PRIVATE Threads::Threads)
 target_compile_options(test_ethernet_metrics PRIVATE -UNDEBUG)
 
+add_executable(test_wb_video_latency test/test_wb_video_latency.cpp)
+target_include_directories(test_wb_video_latency PRIVATE ../ohd_common/inc)
+target_link_libraries(test_wb_video_latency PRIVATE Threads::Threads)
+target_compile_options(test_wb_video_latency PRIVATE -UNDEBUG)
+add_test(NAME test_wb_video_latency COMMAND test_wb_video_latency)
+
 add_executable(test_channel_switch_announcement_guard test/test_channel_switch_announcement_guard.cpp)
 target_include_directories(test_channel_switch_announcement_guard PRIVATE inc)
 target_compile_options(test_channel_switch_announcement_guard PRIVATE -UNDEBUG)

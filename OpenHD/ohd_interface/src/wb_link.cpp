@@ -56,6 +56,8 @@
 #include "openhd_util.h"
 #include "openhd_util_filesystem.h"
 #include "wb_link_helper.h"
+#include "wb_video_latency.h"
+#include "../lib/wifibroadcast/wifibroadcast/src/fec/FECConstants.hpp"
 #include "wb_link_rate_helper.hpp"
 #include "wifi_card.h"
 #include "wifi_card_recovery.h"
@@ -672,11 +674,31 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
                                                    m_tx_header_1);
     } else {
       // we receive video
-      auto cb1 = [this](const uint8_t* data, int data_len) {
-        on_receive_video_data(0, data, data_len);
+      auto receive_video = [this](int stream, const uint8_t* data, int length) {
+        namespace timing = openhd::wb_latency;
+        if (length > 0) {
+          if (const auto stamp = timing::read_stamp(data, length)) {
+            timing::ReceiverTiming::instance().picture_end(
+                stream, stamp->air_us, timing::monotonic_us());
+            // Keep the forwarded RTP bytes identical for display and recorders.
+            std::vector<uint8_t> original;
+            original.reserve(length - timing::timing_size);
+            original.insert(original.end(), data, data + stamp->header_size);
+            original[0] &= ~0x10;
+            original.insert(original.end(),
+                            data + stamp->header_size + timing::timing_size,
+                            data + length);
+            on_receive_video_data(stream, original.data(), original.size());
+            return;
+          }
+        }
+        on_receive_video_data(stream, data, length);
       };
-      auto cb2 = [this](const uint8_t* data, int data_len) {
-        on_receive_video_data(1, data, data_len);
+      auto cb1 = [receive_video](const uint8_t* data, int length) {
+        receive_video(0, data, length);
+      };
+      auto cb2 = [receive_video](const uint8_t* data, int length) {
+        receive_video(1, data, length);
       };
       auto cb_audio = [this](const uint8_t* data, int data_len) {
         on_receive_audio_data(data, data_len);
@@ -2979,6 +3001,18 @@ void WBLink::transmit_video_data(
       n_dropped_frames = 1;
     }
   } else {
+    const auto& original = fragmented_video_frame.rtp_fragments;
+    std::vector<std::shared_ptr<std::vector<uint8_t>>> marked_fragments;
+    if (!original.empty() && original.back()) {
+      if (auto marked = openhd::wb_latency::stamp(*original.back(),
+                                                 FEC_PACKET_MAX_PAYLOAD_SIZE,
+                                                 openhd::wb_latency::monotonic_us())) {
+        marked_fragments = original;
+        marked_fragments.back() = std::move(marked);
+      }
+    }
+    const auto& timed_fragments = marked_fragments.empty() ? original : marked_fragments;
+
     // Pushes out previous enqueued frames if there is not enough space in the
     // queue
     // A later slice must not evict an earlier slice of the same picture.
@@ -2987,7 +3021,7 @@ void WBLink::transmit_video_data(
 
     if (use_dropping_enqueue) {
       const auto count_removed = tx.enqueue_block_dropping(
-          fragmented_video_frame.rtp_fragments, max_fec_block_size, fec_perc,
+          timed_fragments, max_fec_block_size, fec_perc,
           fragmented_video_frame.creation_time);
       if (count_removed != 0) {
         openhd::log::get_default()->debug(
@@ -2997,7 +3031,7 @@ void WBLink::transmit_video_data(
       }
     } else {
       const auto res = tx.try_enqueue_block(
-          fragmented_video_frame.rtp_fragments, max_fec_block_size, fec_perc,
+          timed_fragments, max_fec_block_size, fec_perc,
           fragmented_video_frame.creation_time);
       if (!res) {
         subframe_queue.reject(fragmented_video_frame);

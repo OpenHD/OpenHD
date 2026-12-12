@@ -24,6 +24,8 @@
 
 #include "OHDMainComponent.h"
 
+#include "wb_video_latency.h"
+
 #include <array>
 #include <iostream>
 #include <openhd_global_constants.hpp>
@@ -135,7 +137,24 @@ std::vector<MavlinkMessage> OHDMainComponent::generate_mavlink_messages() {
   const auto logs = generateLogMessages();
   OHDUtil::vec_append(ret, logs);
   OHDUtil::vec_append(ret, take_async_messages());
-  // OHDUtil::vec_append(ret, perform_time_synchronisation());
+  auto sync_request = perform_time_synchronisation();
+  if (!sync_request.empty()) {
+    OHDUtil::vec_append(ret, sync_request);
+    const auto now = get_time_microseconds();
+    for (int stream = 0; stream < 2; ++stream) {
+      if (const auto timing =
+              openhd::wb_latency::ReceiverTiming::instance().sample(stream, now)) {
+        char text[50]{};
+        std::snprintf(text, sizeof(text), "OHDRF%d %lld %lld", stream,
+                      static_cast<long long>(timing->delay_us),
+                      static_cast<long long>(timing->uncertainty_us));
+        MavlinkMessage message{};
+        mavlink_msg_statustext_pack(m_sys_id, m_comp_id, &message.m,
+                                    MAV_SEVERITY_DEBUG, text, 0, 0);
+        ret.push_back(message);
+      }
+    }
+  }
   return ret;
 }
 
@@ -602,9 +621,7 @@ std::optional<MavlinkMessage> OHDMainComponent::handle_timesync_message(
   } else if (tsync.target_system == m_sys_id &&
              tsync.target_component == m_comp_id &&
              msg.sysid == OHD_SYS_ID_AIR) {
-    if (m_last_timesync_out_us == tsync.ts1) {
-      handle_timesync_response_self(tsync);
-    }
+    handle_timesync_response_self(tsync);
   } else {
     m_console->debug(
         "Cannot handle timesync message target_system:{} target_component:{} "
@@ -973,7 +990,6 @@ std::vector<MavlinkMessage> OHDMainComponent::perform_time_synchronisation() {
     // We only ever ask the air for a timesync
     return {};
   }
-  if (m_has_synced_time) return {};
   const auto elapsed =
       std::chrono::steady_clock::now() - m_last_timesync_request;
   if (elapsed > std::chrono::milliseconds(1000)) {
@@ -981,9 +997,8 @@ std::vector<MavlinkMessage> OHDMainComponent::perform_time_synchronisation() {
     timesync.target_system = OHD_SYS_ID_AIR;
     timesync.target_component = MAV_COMP_ID_ONBOARD_COMPUTER;
     timesync.tc1 = 0;
-    // Ardupilot seems to use us
-    m_last_timesync_out_us = get_time_microseconds();
-    timesync.ts1 = m_last_timesync_out_us;
+    timesync.ts1 = get_time_microseconds() * 1000;
+    m_last_timesync_out_ns.store(timesync.ts1);
     MavlinkMessage msg;
     mavlink_msg_timesync_encode(m_sys_id, m_comp_id, &msg.m, &timesync);
     m_last_timesync_request = std::chrono::steady_clock::now();
@@ -995,24 +1010,9 @@ std::vector<MavlinkMessage> OHDMainComponent::perform_time_synchronisation() {
 
 void OHDMainComponent::handle_timesync_response_self(
     const mavlink_timesync_t& tsync) {
-  const auto now_us = get_time_microseconds();
-  const auto round_trip_time_us = now_us - tsync.ts1;
-  const auto local_time_offset = now_us + tsync.tc1;
-  m_console->debug(
-      "handle_timesync_response_self, round trip:{}, local_time_offset:{}us",
-      openhd::util::time_readable_ns(round_trip_time_us * 1000),
-      local_time_offset);
-  if (round_trip_time_us >= 0 && round_trip_time_us < 5 * 1000) {
-    const auto local_time_offset_adjusted =
-        now_us - round_trip_time_us / 2 - tsync.tc1;
-    m_good_timesync_offset_count++;
-    m_good_timesync_offset_total += local_time_offset_adjusted;
-    if (m_good_timesync_offset_count > 10) {
-      int64_t average_offset =
-          m_good_timesync_offset_total / m_good_timesync_offset_count;
-      openhd::util::store_air_unit_time_offset_us(average_offset);
-      m_console->debug("Synced time, offset {}", average_offset);
-      m_has_synced_time = true;
-    }
-  }
+  auto echoed = tsync.ts1;
+  if (echoed <= 0 ||
+      !m_last_timesync_out_ns.compare_exchange_strong(echoed, 0)) return;
+  openhd::wb_latency::ReceiverTiming::instance().clock_response(
+      tsync.ts1 / 1000, tsync.tc1 / 1000, get_time_microseconds());
 }
