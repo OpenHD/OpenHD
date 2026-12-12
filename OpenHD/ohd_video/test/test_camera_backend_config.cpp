@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -8,6 +9,10 @@
 
 int main(int argc, char** argv) {
   if (argc != 2) return 1;
+  const auto sandbox = std::filesystem::path(argv[1]).parent_path();
+  if (!std::filesystem::equivalent(sandbox, openhd::SETTINGS_BASE_PATH)) {
+    throw std::runtime_error("Run the camera test in an isolated settings mount");
+  }
   const std::string recording_path = std::string(argv[1]) + "/";
   setVideoPath(recording_path.c_str());
 
@@ -38,7 +43,10 @@ int main(int argc, char** argv) {
 
   // The host build has GStreamer but no Rockchip encoder. Verify the camera
   // setup rejects a missing native backend and honors the explicit override.
-  std::filesystem::create_directories(openhd::get_video_settings_directory());
+  const auto settings_dir = std::filesystem::path(openhd::get_video_settings_directory());
+  std::filesystem::create_directories(settings_dir);
+  // A saved general profile lets this host test start without a SysUtils daemon.
+  std::ofstream(settings_dir / "air_camera_generic.json") << "{}\n";
   for (const auto& camera : {csi, test_source, dummy}) {
     for (bool emergency : {false, true}) {
       {
