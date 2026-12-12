@@ -743,6 +743,15 @@ OHDMainComponent::create_broadcast_stats_if_needed() {
         // DEBUG_VECT OHD_LAT: x = capture buffer age, y = dequeue to first
         // encoder output, z = first encoder output to transport dispatch.
         // Values are in microseconds. Negative values are unavailable.
+        if (latency.frame_start_capture_us >= 0) {
+          constexpr char frame_start_name[10] = "OHD_SOF";
+          MavlinkMessage measured{};
+          mavlink_msg_debug_vect_pack(m_sys_id, component_id, &measured.m,
+                                      frame_start_name, latency.sample_time_us,
+                                      latency.frame_start_capture_us,
+                                      latency.encode_us, latency.handoff_us);
+          ret.push_back(measured);
+        }
         constexpr char name[10] = "OHD_LAT";
         mavlink_message_t message{};
         mavlink_msg_debug_vect_pack(m_sys_id, component_id, &message, name,

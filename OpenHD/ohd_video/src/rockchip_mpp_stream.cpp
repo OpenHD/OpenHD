@@ -29,12 +29,14 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -178,6 +180,35 @@ std::string find_v4l2_subdev(const std::string& name_fragment) {
   return {};
 }
 
+// Bind to the ISP owning this video node. Matching by name alone can use a
+// different camera's frame-start events on boards with multiple ISP paths.
+int subscribe_isp_frame_start(const std::string& capture_device) {
+  namespace fs = std::filesystem;
+  const fs::path sys_video = "/sys/class/video4linux";
+  std::error_code error;
+  const auto parent = fs::canonical(sys_video / fs::path(capture_device).filename() /
+                                        "device", error);
+  if (error) return -1;
+
+  for (int index = 0; index < 32; ++index) {
+    const auto node = "v4l-subdev" + std::to_string(index);
+    std::ifstream name_file(sys_video / node / "name");
+    std::string name;
+    if (!std::getline(name_file, name) || name != "rkisp-isp-subdev") continue;
+    if (fs::canonical(sys_video / node / "device", error) != parent || error)
+      continue;
+
+    const int fd = open((std::string("/dev/") + node).c_str(),
+                        O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) continue;
+    v4l2_event_subscription subscription{};
+    subscription.type = V4L2_EVENT_FRAME_SYNC;
+    if (retry_ioctl(fd, VIDIOC_SUBSCRIBE_EVENT, &subscription) == 0) return fd;
+    close(fd);
+  }
+  return -1;
+}
+
 bool set_subdev_format(const std::string& node, uint32_t pad, uint32_t width,
                        uint32_t height, uint32_t code) {
   if (node.empty()) return false;
@@ -218,6 +249,7 @@ class RockchipMppStream::Impl {
     std::shared_ptr<const uint8_t> capture;
     Clock::time_point captured;
     std::optional<double> age_ms;
+    std::optional<double> frame_start_age_ms;
     bool copied = false;
   };
   // Keep at least two of the four CIF buffers available while TX is stalled.
@@ -1181,6 +1213,9 @@ class RockchipMppStream::Impl {
       return false;
     }
     capture_streaming = true;
+    frame_sync_fd = subscribe_isp_frame_start(capture_device);
+    if (frame_sync_fd >= 0)
+      log->info("Measuring capture from the ISP frame-start event on {}", capture_device);
     const auto& platform = OHDPlatform::instance();
     const bool imx477 = camera.uses_rk356x_imx477(platform.platform_type);
     if (camera.index == 0 && (imx477 || (platform.is_zero3w() &&
@@ -1356,6 +1391,27 @@ class RockchipMppStream::Impl {
     if (ground_ae_thread.joinable()) ground_ae_thread.join();
   }
 
+  std::optional<double> frame_start_age(const v4l2_buffer& buffer,
+                                        const timespec& dequeued) {
+    if (frame_sync_fd < 0) return std::nullopt;
+    for (size_t i = 0; i < frame_starts.size(); ++i) {
+      v4l2_event event{};
+      if (retry_ioctl(frame_sync_fd, VIDIOC_DQEVENT, &event) < 0) break;
+      if (event.type != V4L2_EVENT_FRAME_SYNC) continue;
+      const auto sequence = event.u.frame_sync.frame_sequence;
+      frame_starts[sequence % frame_starts.size()] =
+          FrameStart{sequence, event.timestamp};
+    }
+    const auto& start = frame_starts[buffer.sequence % frame_starts.size()];
+    if (!start || start->sequence != buffer.sequence) return std::nullopt;
+    const auto& stamp = start->timestamp;
+    const auto before_eof_ms = (buffer.timestamp.tv_sec - stamp.tv_sec) * 1000.0 +
+                              buffer.timestamp.tv_usec / 1000.0 - stamp.tv_nsec / 1e6;
+    if (before_eof_ms <= 0 || before_eof_ms >= 1000) return std::nullopt;
+    return (dequeued.tv_sec - stamp.tv_sec) * 1000.0 +
+           (dequeued.tv_nsec - stamp.tv_nsec) / 1e6;
+  }
+
   bool capture_one_frame() {
     pollfd descriptor{capture_fd, POLLIN, 0};
     const int poll_result = poll(&descriptor, 1, 100);
@@ -1373,6 +1429,7 @@ class RockchipMppStream::Impl {
     ++capture_frames;
     sequence_gaps += capture_sequence.observe(buffer.sequence);
     std::optional<double> age_ms;
+    std::optional<double> frame_start_age_ms;
     const uint32_t timestamp_type = buffer.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK;
     const uint32_t timestamp_source =
         buffer.flags & V4L2_BUF_FLAG_TSTAMP_SRC_MASK;
@@ -1397,6 +1454,8 @@ class RockchipMppStream::Impl {
         if (age >= 0) {
           age_ms = age;
           capture_age_latency.add(age);
+          if (timestamp_source == V4L2_BUF_FLAG_TSTAMP_SRC_EOF)
+            frame_start_age_ms = frame_start_age(buffer, now);
         }
       }
     }
@@ -1435,7 +1494,7 @@ class RockchipMppStream::Impl {
         enqueue_recording(source, bytes - offset, layout, captured);
         transferred = enqueue_transmission(source, bytes - offset, layout,
             offset == 0 ? mapped.imported : nullptr, buffer.index,
-            captured, age_ms);
+            captured, age_ms, frame_start_age_ms);
       } else {
         ++invalid_capture_frames;
       }
@@ -1620,12 +1679,14 @@ class RockchipMppStream::Impl {
   bool enqueue_transmission(const uint8_t* source, size_t bytes,
       openhd::mpp::Nv12Layout layout, MppBuffer imported,
       std::optional<unsigned> capture_index, Clock::time_point captured,
-      std::optional<double> age_ms) {
+      std::optional<double> age_ms,
+      std::optional<double> frame_start_age_ms = std::nullopt) {
     const auto slot = transmit_queue.reserve();
     if (!slot) { ++transmit_drops; return false; }
     TransmitJob job;
     job.captured = captured;
     job.age_ms = age_ms;
+    job.frame_start_age_ms = frame_start_age_ms;
     const bool retain = capture_index && imported && dma_layout_compatible() &&
                         debug_noise_percent.load() == 0;
     if (retain) {
@@ -1690,6 +1751,7 @@ class RockchipMppStream::Impl {
   bool encode_transmission(const TransmitJob& job) {
     current_capture_time = job.captured;
     current_capture_age_ms = job.age_ms;
+    current_frame_start_age_ms = job.frame_start_age_ms;
     update_bitrate_sweep();
     const int requested_orientation = orientation.load();
     if (requested_orientation != applied_orientation) {
@@ -1929,6 +1991,10 @@ class RockchipMppStream::Impl {
         perf_encode_us += std::chrono::duration_cast<std::chrono::microseconds>(
                               *first_encoded_output - current_capture_time).count();
         ++perf_encode_samples;
+        if (current_frame_start_age_ms) {
+          perf_frame_start_us += static_cast<int64_t>(*current_frame_start_age_ms * 1000);
+          ++perf_frame_start_samples;
+        }
         if (!synthetic_capture && current_capture_age_ms) {
           perf_capture_us += static_cast<int64_t>(*current_capture_age_ms * 1000);
           ++perf_capture_samples;
@@ -1950,6 +2016,8 @@ class RockchipMppStream::Impl {
         if (perf_encode_samples > 0) {
           if (perf_capture_samples > 0)
             latency.capture_us = perf_capture_us / perf_capture_samples;
+          if (perf_frame_start_samples > 0)
+            latency.frame_start_capture_us = perf_frame_start_us / perf_frame_start_samples;
           latency.encode_us = perf_encode_us / perf_encode_samples;
           latency.sample_time_us =
               std::chrono::duration_cast<std::chrono::microseconds>(
@@ -1959,6 +2027,8 @@ class RockchipMppStream::Impl {
             owner.m_camera_holder->get_camera().index, bitrate_bps, fps, latency);
         perf_capture_us = perf_encode_us = 0;
         perf_capture_samples = perf_encode_samples = 0;
+        perf_frame_start_us = 0;
+        perf_frame_start_samples = 0;
         perf_window_bytes = 0;
         perf_window_frames = 0;
         perf_window_start = now;
@@ -2306,6 +2376,9 @@ class RockchipMppStream::Impl {
         munmap(buffer.data, buffer.size);
     }
     capture_buffers.clear();
+    if (frame_sync_fd >= 0) close(frame_sync_fd);
+    frame_sync_fd = -1;
+    frame_starts.fill(std::nullopt);
     if (capture_fd >= 0) close(capture_fd);
     capture_fd = -1;
     capture_stride = 0;
@@ -2389,9 +2462,17 @@ class RockchipMppStream::Impl {
   int64_t perf_encode_us = 0;
   uint32_t perf_capture_samples = 0;
   uint32_t perf_encode_samples = 0;
+  int64_t perf_frame_start_us = 0;
+  uint32_t perf_frame_start_samples = 0;
   std::chrono::steady_clock::time_point perf_window_start =
       std::chrono::steady_clock::now();
   int capture_fd = -1;
+  int frame_sync_fd = -1;
+  struct FrameStart {
+    uint32_t sequence;
+    timespec timestamp;
+  };
+  std::array<std::optional<FrameStart>, 32> frame_starts{};
   uint32_t capture_num_planes = 1;
   uint32_t capture_stride = 0;
   size_t capture_uv_offset = 0;
@@ -2424,6 +2505,7 @@ class RockchipMppStream::Impl {
   Clock::time_point current_capture_time = Clock::now();
   Clock::time_point pending_handoff_timestamp{};
   std::optional<double> current_capture_age_ms;
+  std::optional<double> current_frame_start_age_ms;
   Clock::time_point last_latency_report = Clock::now();
   uint64_t capture_frames = 0;
   std::string last_diagnostic_state;

@@ -298,6 +298,7 @@ class LinkActionHandler {
   // but we don't have atomic struct)
   struct CamLatency {
     int32_t capture_us = -1;
+    int32_t frame_start_capture_us = -1;
     int32_t encode_us = -1;
     int32_t handoff_us = -1;
     int64_t sample_time_us = 0;
