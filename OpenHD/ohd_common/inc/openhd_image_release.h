@@ -72,7 +72,9 @@ inline std::string_view image_release_for_setting(std::string_view release) noex
 
 // The dashboard row for the release; empty without one.
 inline std::string image_release_row(std::string_view release) {
-  return release.empty() ? std::string() : "Image: " + std::string(release);
+  std::string row;
+  if (!release.empty()) row.append("Image: ").append(release);
+  return row;
 }
 
 // The release of the image OpenHD runs on; empty when it was not installed
@@ -83,7 +85,8 @@ inline std::string get_image_release(const char* file = IMAGE_RELEASE_FILE) {
   if (in == nullptr) return {};
   const bool read = std::fgets(line, sizeof(line), in) != nullptr;
   std::fclose(in);
-  return read ? std::string(image_release_from_text(line)) : std::string();
+  if (!read) return {};
+  return std::string(image_release_from_text(line));
 }
 
 }  // namespace openhd

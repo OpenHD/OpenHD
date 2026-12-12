@@ -93,6 +93,11 @@ Setting create_read_only_int(const std::string& id, int value);
 // of value
 Setting create_read_only_string(const std::string& id, std::string value);
 
+// Adds the read-only IMAGE_RELEASE param (3.0.0-rc1) read from file, for
+// QOpenHD to show next to the OpenHD version; left out if the image has no
+// release or it does not fit the setting whole.
+void append_image_release_param(std::vector<Setting>& ret, const char* file);
+
 // Helper function - adds a new int param that has an ID, an initial value,
 // and a cb that is called when the value shall be changed by mavlink
 void append_int_param(std::vector<Setting>& ret, const std::string& ID,

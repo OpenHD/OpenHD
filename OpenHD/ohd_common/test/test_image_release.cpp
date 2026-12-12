@@ -27,8 +27,11 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
+#include <vector>
 
 #include "openhd_image_release.h"
+#include "openhd_settings_imp.h"
 
 static void expect(std::string_view got, std::string_view want) {
   if (got != want) {
@@ -63,6 +66,19 @@ int main() {
   const std::string file = "test_image_release.txt";
   std::ofstream(file) << "OpenHD-3.0.0-beta2\n";
   expect(openhd::get_image_release(file.c_str()), "3.0.0-beta2");
+
+  // The IMAGE_RELEASE param: present for a release that fits, else left out
+  std::vector<openhd::Setting> params;
+  openhd::append_image_release_param(params, file.c_str());
+  if (params.size() != 1 || params[0].id != "IMAGE_RELEASE") {
+    throw std::runtime_error("expected the IMAGE_RELEASE param");
+  }
+  expect(std::get<openhd::StringSetting>(params[0].setting).value, "3.0.0-beta2");
+  std::ofstream(file) << "OpenHD-3.0.0-dev.123456\n";
+  openhd::append_image_release_param(params, file.c_str());
+  openhd::append_image_release_param(params, "/nonexistent/image-release");
+  if (params.size() != 1) throw std::runtime_error("expected no further param");
+
   std::ofstream(file) << "";
   expect(openhd::get_image_release(file.c_str()), "");
   std::remove(file.c_str());
