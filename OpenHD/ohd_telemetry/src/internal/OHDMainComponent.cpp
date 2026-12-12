@@ -469,7 +469,7 @@ MavlinkMessage OHDMainComponent::generate_ohd_version() const {
   MavlinkMessage msg;
   mavlink_msg_openhd_version_message_pack(
       m_sys_id, m_comp_id, &msg.m, openhd::MAJOR_VERSION, openhd::MINOR_VERSION,
-      openhd::PATCH_VERSION, openhd::RELEASE_TYPE, 0);
+      openhd::PATCH_VERSION, openhd::RELEASE_TYPE, openhd::RC_VERSION);
   return msg;
 }
 

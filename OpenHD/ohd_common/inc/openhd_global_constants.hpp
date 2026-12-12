@@ -64,10 +64,11 @@ static_assert(VIDEO_GROUND_VIDEO_STREAM_1_UDP !=
 static constexpr uint8_t MAJOR_VERSION = 3;
 static constexpr uint8_t MINOR_VERSION = 0;
 static constexpr uint8_t PATCH_VERSION = 0;
-static constexpr uint8_t RELEASE_TYPE = 1;
-static constexpr uint8_t BETA_VERSION = 4;
+static constexpr uint8_t RELEASE_TYPE = 4;
+static constexpr uint8_t RC_VERSION = 1;
 static std::string ohd_version_as_string(uint8_t major, uint8_t minor,
-                                         uint8_t patch, uint8_t release_type) {
+                                         uint8_t patch, uint8_t release_type,
+                                         uint8_t release_number = 0) {
   std::stringstream ss;
   ss << (int)major << "." << (int)minor << "." << (int)patch << "-evo";
   if (release_type == 0) {
@@ -76,16 +77,17 @@ static std::string ohd_version_as_string(uint8_t major, uint8_t minor,
     ss << "-beta";  // testers only
   } else if (release_type == 2) {
     ss << "-alpha";  // internal only
+  } else if (release_type == 4) {
+    ss << "-rc";
+    if (release_number) ss << int(release_number);
   } else {
     ss << "-unknown";
   }
   return ss.str();
 }
 static std::string get_ohd_version_as_string() {
-  auto version = ohd_version_as_string(MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION,
-                                       RELEASE_TYPE);
-  if (RELEASE_TYPE == 1) version += std::to_string(BETA_VERSION);
-  return version;
+  return ohd_version_as_string(MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION,
+                               RELEASE_TYPE, RC_VERSION);
 }
 
 }  // namespace openhd

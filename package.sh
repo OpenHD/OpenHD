@@ -34,8 +34,8 @@ TARGET_RELEASE="${4:-}"
 
 PKGDIR="/out/openhd-installdir/"
 version_header="OpenHD/ohd_common/inc/openhd_global_constants.hpp"
-beta="$(awk '/BETA_VERSION =/{gsub(/;/, "", $NF); print $NF}' "${version_header}")"
-VERSION="3.0-beta${beta}-$(date '+%Y%m%d%H%M')-$(git rev-parse --short HEAD)"
+rc="$(awk '/RC_VERSION =/{gsub(/;/, "", $NF); print $NF}' "${version_header}")"
+VERSION="3.0-rc${rc}-$(date '+%Y%m%d%H%M')-$(git rev-parse --short HEAD)"
 
 join_by() {
   local IFS="$1"
