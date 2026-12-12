@@ -626,12 +626,6 @@ void dumpRawMessage(char *descr, unsigned char *msg,
     printf("---\n\n");
 }
 
-/* A rejected preamble has no decoded bytes to display. */
-static void dumpRawPreamble(char *descr, uint16_t *m, uint32_t offset) {
-    unsigned char empty[MODES_LONG_MSG_BYTES] = {0};
-    dumpRawMessage(descr, empty, m, offset);
-}
-
 /* ===================== Mode S detection and decoding  ===================== */
 
 /* Parity table for MODE S Messages.
@@ -1343,7 +1337,7 @@ void applyPhaseCorrection(uint16_t *m) {
  * stream of bits and passed to the function to display it. */
 void detectModeS(uint16_t *m, uint32_t mlen) {
     unsigned char bits[MODES_LONG_MSG_BITS];
-    unsigned char msg[MODES_LONG_MSG_BYTES];
+    unsigned char msg[MODES_LONG_MSG_BITS/2];
     uint16_t aux[MODES_LONG_MSG_BITS*2];
     uint32_t j;
     int use_correction = 0;
@@ -1393,7 +1387,8 @@ void detectModeS(uint16_t *m, uint32_t mlen) {
         {
             if (Modes.debug & MODES_DEBUG_NOPREAMBLE &&
                 m[j] > MODES_DEBUG_NOPREAMBLE_LEVEL)
-                dumpRawPreamble("Unexpected ratio among first 10 samples", m, j);
+                dumpRawMessage("Unexpected ratio among first 10 samples",
+                    msg, m, j);
             continue;
         }
 
@@ -1407,7 +1402,9 @@ void detectModeS(uint16_t *m, uint32_t mlen) {
         {
             if (Modes.debug & MODES_DEBUG_NOPREAMBLE &&
                 m[j] > MODES_DEBUG_NOPREAMBLE_LEVEL)
-                dumpRawPreamble("Too high level in samples between 3 and 6", m, j);
+                dumpRawMessage(
+                    "Too high level in samples between 3 and 6",
+                    msg, m, j);
             continue;
         }
 
@@ -1421,7 +1418,9 @@ void detectModeS(uint16_t *m, uint32_t mlen) {
         {
             if (Modes.debug & MODES_DEBUG_NOPREAMBLE &&
                 m[j] > MODES_DEBUG_NOPREAMBLE_LEVEL)
-                dumpRawPreamble("Too high level in samples between 10 and 15", m, j);
+                dumpRawMessage(
+                    "Too high level in samples between 10 and 15",
+                    msg, m, j);
             continue;
         }
         Modes.stat_valid_preamble++;
@@ -1992,10 +1991,6 @@ void modesAcceptClients(void) {
 
         anetNonBlock(Modes.aneterr, fd);
         c = malloc(sizeof(*c));
-        if (c == NULL) {
-            close(fd);
-            return;
-        }
         c->service = *modesNetServices[j].socket;
         c->fd = fd;
         c->buflen = 0;
@@ -2015,8 +2010,6 @@ void modesAcceptClients(void) {
 
 /* On error free the client, collect the structure, adjust maxfd if needed. */
 void modesFreeClient(int fd) {
-    if (fd < 0 || fd >= MODES_NET_MAX_FD || Modes.clients[fd] == NULL)
-        return;
     close(fd);
     free(Modes.clients[fd]);
     Modes.clients[fd] = NULL;
