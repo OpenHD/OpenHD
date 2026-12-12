@@ -446,10 +446,13 @@ add_test(NAME test_rc_profile_persistence COMMAND test_rc_profile_persistence)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(video_crypto_test_plugin MODULE EXCLUDE_FROM_ALL test/video_crypto_test_plugin.cpp)
+    add_library(video_crypto_test_incomplete MODULE EXCLUDE_FROM_ALL test/video_crypto_test_plugin.cpp)
+    target_compile_definitions(video_crypto_test_incomplete PRIVATE OPENHD_TEST_CRYPTO_INCOMPLETE)
     add_executable(test_video_crypto EXCLUDE_FROM_ALL
                    test/test_video_crypto.cpp ../ohd_common/src/config_paths.cpp)
     target_link_libraries(test_video_crypto PRIVATE OHDInterfaceLib)
-    add_dependencies(test_video_crypto video_crypto_test_plugin)
+    add_dependencies(test_video_crypto video_crypto_test_plugin video_crypto_test_incomplete)
     add_test(NAME test_video_crypto COMMAND test_video_crypto
-             $<TARGET_FILE:video_crypto_test_plugin>)
+             $<TARGET_FILE:video_crypto_test_plugin>
+             $<TARGET_FILE:video_crypto_test_incomplete>)
 endif()

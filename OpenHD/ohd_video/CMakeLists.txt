@@ -293,6 +293,11 @@ if(OPENHD_GSTREAMER_AUDIO_PRESENT)
     target_link_libraries(test_audio OHDVideoLib PkgConfig::gstreamer)
 endif()
 if(ENABLE_AIR AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ONLY)
+    if(NOT OPENHD_PICO_MPI AND NOT (ROCKCHIP_MPP_INCLUDE_DIR AND ROCKCHIP_MPP_LIBRARY))
+        add_executable(test_camera_backend_config EXCLUDE_FROM_ALL
+                test/test_camera_backend_config.cpp ../ohd_common/src/config_paths.cpp)
+        target_link_libraries(test_camera_backend_config PRIVATE OHDVideoLib)
+    endif()
     add_executable(test_gst_camera_process test/test_gst_camera_process.cpp
             ../ohd_common/src/config_paths.cpp)
     target_link_libraries(test_gst_camera_process OHDVideoLib PkgConfig::gstreamer-app)

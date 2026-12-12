@@ -22,7 +22,9 @@
  ******************************************************************************/
 
 #include <iostream>
+#include <stdexcept>
 
+#include "openhd_global_constants.hpp"
 #include "openhd_util.h"
 
 static void test_execute_commands() {
@@ -48,4 +50,14 @@ static void test_execute_commands() {
   }
 }
 
-int main(int argc, char *argv[]) { test_execute_commands(); }
+int main() {
+  test_execute_commands();
+  using openhd::ohd_version_as_string;
+  if (ohd_version_as_string(3, 0, 0, 4, 1) != "3.0.0-evo-rc1" ||
+      ohd_version_as_string(3, 0, 0, 4) != "3.0.0-evo-rc" ||
+      openhd::get_ohd_version_as_string().find(
+          ohd_version_as_string(openhd::MAJOR_VERSION, openhd::MINOR_VERSION,
+                                openhd::PATCH_VERSION, openhd::RELEASE_TYPE)) != 0) {
+    throw std::runtime_error("Release candidate version formatting failed");
+  }
+}

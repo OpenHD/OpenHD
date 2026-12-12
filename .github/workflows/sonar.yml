@@ -89,14 +89,24 @@ jobs:
             -DCMAKE_C_FLAGS=--coverage -DCMAKE_CXX_FLAGS=--coverage \
             -DCMAKE_EXE_LINKER_FLAGS=--coverage -DCMAKE_MODULE_LINKER_FLAGS=--coverage"
 
-          cmake --build build --parallel "$(nproc)" --target test_hdmi_edid \
+          cmake --build build --parallel "$(nproc)" --target test_hdmi_edid test_camera_backend_config \
             test_rc_profile_persistence test_rockchip_backend_policy \
             test_serial_async test_video_crypto
           build/ohd_video/test_hdmi_edid
           build/ohd_video/test_rockchip_backend_policy
           timeout 120s build/ohd_telemetry/test_serial_async
           build/ohd_interface/test_rc_profile_persistence
-          build/ohd_interface/test_video_crypto "$PWD/build/ohd_interface/libvideo_crypto_test_plugin.so"
+          build/ohd_interface/test_video_crypto "$PWD/build/ohd_interface/libvideo_crypto_test_plugin.so" \
+            "$PWD/build/ohd_interface/libvideo_crypto_test_incomplete.so"
+
+          settings=$(mktemp -d)
+          trap 'rm -rf "$settings"' EXIT
+          mkdir "$settings/recordings"
+          sudo install -d /usr/local/share/openhd
+          sudo unshare --mount --propagation private bash -euc '
+            mount --bind "$1" /usr/local/share/openhd
+            exec sudo -u "$2" timeout 120s "$3" "$1/recordings"
+          ' _ "$settings" "$(id -un)" "$PWD/build/ohd_video/test_camera_backend_config"
 
       - name: Test OTA and collect Python coverage
         run: |
