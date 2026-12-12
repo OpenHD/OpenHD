@@ -38,6 +38,8 @@ jobs:
       ARTLINK_GIT_AUTH_USERNAME: raphael@openhdfpv.org
       ARTLINK_GIT_AUTH: "raphael@openhdfpv.org:${{ secrets.OPENHD_SUBMODULE_TOKEN }}"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      SONAR_RELEASE_BASE: release-sonar-albatros-beta4
+      SONAR_RELEASE_BASE_SHA: 5aabd0d298a768d92807988bbd2c32419c48ceea
     steps:
       - name: Checkout repository and submodules
         uses: actions/checkout@v7
@@ -45,6 +47,12 @@ jobs:
           submodules: true
           fetch-depth: 0
           token: ${{ secrets.OPENHD_SUBMODULE_TOKEN }}
+
+      - name: Verify the previous release baseline
+        if: github.event_name != 'pull_request'
+        run: |
+          test "$(git rev-parse "refs/remotes/origin/$SONAR_RELEASE_BASE")" = "$SONAR_RELEASE_BASE_SHA"
+          git merge-base --is-ancestor "$SONAR_RELEASE_BASE_SHA" HEAD
 
       - uses: ./.github/actions/fetch-devourer
 
@@ -108,5 +116,6 @@ jobs:
             -Dsonar.cfamily.analysisCache.path=.sonar/analysis-cache
             -Dsonar.cfamily.analysisCache.mode=fs
             -Dsonar.qualitygate.wait=true
+            ${{ github.event_name != 'pull_request' && format('-Dsonar.branch.target={0}', env.SONAR_RELEASE_BASE) || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
