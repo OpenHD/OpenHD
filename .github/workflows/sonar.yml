@@ -90,8 +90,10 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS=--coverage -DCMAKE_MODULE_LINKER_FLAGS=--coverage"
 
           cmake --build build --parallel "$(nproc)" --target test_hdmi_edid \
-            test_rc_profile_persistence test_serial_async test_video_crypto
+            test_rc_profile_persistence test_rockchip_backend_policy \
+            test_serial_async test_video_crypto
           build/ohd_video/test_hdmi_edid
+          build/ohd_video/test_rockchip_backend_policy
           timeout 120s build/ohd_telemetry/test_serial_async
           build/ohd_interface/test_rc_profile_persistence
           build/ohd_interface/test_video_crypto "$PWD/build/ohd_interface/libvideo_crypto_test_plugin.so"
@@ -116,6 +118,6 @@ jobs:
             -Dsonar.cfamily.analysisCache.path=.sonar/analysis-cache
             -Dsonar.cfamily.analysisCache.mode=fs
             -Dsonar.qualitygate.wait=true
-            ${{ github.event_name != 'pull_request' && format('-Dsonar.branch.target={0}', env.SONAR_RELEASE_BASE) || '' }}
+            ${{ github.event_name != 'pull_request' && format('-Dsonar.branch.name={0} -Dsonar.branch.target={1}', github.ref_name, env.SONAR_RELEASE_BASE) || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
