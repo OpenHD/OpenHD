@@ -443,3 +443,12 @@ target_link_libraries(test_rc_profile_persistence PRIVATE OHDInterfaceLib)
 target_sources(test_rc_profile_persistence PRIVATE ../ohd_common/src/config_paths.cpp)
 target_compile_options(test_rc_profile_persistence PRIVATE -UNDEBUG)
 add_test(NAME test_rc_profile_persistence COMMAND test_rc_profile_persistence)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(video_crypto_test_plugin MODULE EXCLUDE_FROM_ALL test/video_crypto_test_plugin.cpp)
+    add_executable(test_video_crypto EXCLUDE_FROM_ALL test/test_video_crypto.cpp)
+    target_link_libraries(test_video_crypto PRIVATE OHDInterfaceLib)
+    add_dependencies(test_video_crypto video_crypto_test_plugin)
+    add_test(NAME test_video_crypto COMMAND test_video_crypto
+             $<TARGET_FILE:video_crypto_test_plugin>)
+endif()

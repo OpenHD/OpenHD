@@ -33,7 +33,6 @@ class VideoCrypto {
   using init_fn = int (*)(int is_air);
   using shutdown_fn = void (*)();
   using get_wb_keypair_fn = int (*)(uint8_t* out, size_t out_len);
-  init_fn m_init = nullptr;
   shutdown_fn m_shutdown = nullptr;
   get_wb_keypair_fn m_get_wb_keypair = nullptr;
 };

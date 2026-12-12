@@ -78,10 +78,15 @@ jobs:
           make ci_defconfig
           make test BUILD_DIR=build CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage"
+            -DCMAKE_C_FLAGS=--coverage -DCMAKE_CXX_FLAGS=--coverage \
+            -DCMAKE_EXE_LINKER_FLAGS=--coverage -DCMAKE_MODULE_LINKER_FLAGS=--coverage"
 
-          cmake --build build --parallel "$(nproc)" --target test_hdmi_edid
+          cmake --build build --parallel "$(nproc)" --target test_hdmi_edid \
+            test_rc_profile_persistence test_serial_async test_video_crypto
           build/ohd_video/test_hdmi_edid
+          timeout 120s build/ohd_telemetry/test_serial_async
+          build/ohd_interface/test_rc_profile_persistence
+          build/ohd_interface/test_video_crypto "$PWD/build/ohd_interface/libvideo_crypto_test_plugin.so"
 
       - name: Test OTA and collect Python coverage
         run: |

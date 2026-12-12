@@ -70,37 +70,34 @@ bool openhd::VideoCrypto::load(bool is_air) {
     m_console->debug("Video crypto library not found at {}", path);
     return false;
   }
-  m_handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!m_handle) {
+  void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    const char* error = dlerror();
     m_console->error("Failed to load video crypto library: {}",
-                     dlerror() ? dlerror() : "unknown error");
+                     error ? error : "unknown error");
     return false;
   }
-  m_init =
-      reinterpret_cast<init_fn>(dlsym(m_handle, "openhd_video_crypto_init"));
-  m_shutdown = reinterpret_cast<shutdown_fn>(
-      dlsym(m_handle, "openhd_video_crypto_shutdown"));
-  m_get_wb_keypair = reinterpret_cast<get_wb_keypair_fn>(
-      dlsym(m_handle, "openhd_video_crypto_get_wb_keypair"));
-  if (!m_init || !m_shutdown) {
+  const auto init =
+      reinterpret_cast<init_fn>(dlsym(handle, "openhd_video_crypto_init"));
+  const auto shutdown = reinterpret_cast<shutdown_fn>(
+      dlsym(handle, "openhd_video_crypto_shutdown"));
+  if (!init || !shutdown) {
     m_console->error(
         "Video crypto library missing required symbols "
         "(openhd_video_crypto_init/openhd_video_crypto_shutdown)");
-    dlclose(m_handle);
-    m_handle = nullptr;
-    m_init = nullptr;
-    m_shutdown = nullptr;
+    dlclose(handle);
     return false;
   }
-  const int rc = m_init(is_air ? 1 : 0);
+  const int rc = init(is_air ? 1 : 0);
   if (rc != 0) {
     m_console->error("Video crypto init failed with code {}", rc);
-    dlclose(m_handle);
-    m_handle = nullptr;
-    m_init = nullptr;
-    m_shutdown = nullptr;
+    dlclose(handle);
     return false;
   }
+  m_handle = handle;
+  m_shutdown = shutdown;
+  m_get_wb_keypair = reinterpret_cast<get_wb_keypair_fn>(
+      dlsym(handle, "openhd_video_crypto_get_wb_keypair"));
   m_loaded_path = path;
   m_console->info("Loaded video crypto library {}", path);
   return true;
