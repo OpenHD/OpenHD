@@ -587,11 +587,17 @@ class CameraHolder :
         value != ROCKCHIP_IMPL_NATIVE_MPP) {
       return false;
     }
-    if (unsafe_get_settings().rockchip_impl == value) {
+    auto& settings = unsafe_get_settings();
+    const bool emergency = value == ROCKCHIP_IMPL_GSTREAMER;
+    if (settings.rockchip_impl == value &&
+        settings.rockchip_emergency_gstreamer == emergency) {
       return true;
     }
-    unsafe_get_settings().rockchip_impl = value;
+    const bool changed = settings.rockchip_impl != value;
+    settings.rockchip_impl = value;
+    settings.rockchip_emergency_gstreamer = emergency;
     persist();
+    if (!changed) return true;
     // The backend is the concrete CameraStream implementation. Delay process
     // termination so MAVLink can acknowledge and systemd can reconstruct it.
     openhd::TerminateHelper::instance().terminate_after(

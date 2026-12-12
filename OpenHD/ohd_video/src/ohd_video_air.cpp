@@ -181,10 +181,11 @@ void OHDVideoAir::restart_audio_stream() {
 void OHDVideoAir::configure(
     const std::shared_ptr<CameraHolder>& camera_holder) {
   const auto camera = camera_holder->get_camera();
-  if (OHDPlatform::instance().is_x21() &&
-      (camera.requires_rockchip1126_mpp_csi_pipeline() ||
-       camera.requires_rockchip1126_mpp_testsrc_pipeline())) {
-#ifdef OPENHD_ROCKCHIP_MPP_PRESENT
+  const bool rv1126_camera = camera.requires_rockchip1126_mpp_csi_pipeline() ||
+                            camera.requires_rockchip1126_mpp_testsrc_pipeline();
+  auto rockchip_backend = openhd::video::RockchipBackend::Unavailable;
+  if (rv1126_camera) {
+#if defined(OPENHD_ROCKCHIP_MPP_PRESENT) && !defined(OPENHD_PICO_MPI_PRESENT)
     constexpr bool native_mpp = true;
 #else
     constexpr bool native_mpp = false;
@@ -194,15 +195,15 @@ void OHDVideoAir::configure(
 #else
     constexpr bool gstreamer = false;
 #endif
-    const auto backend = openhd::video::resolve_rockchip_backend(
+    rockchip_backend = openhd::video::resolve_rockchip_backend(
         camera_holder->get_settings().rockchip_impl, native_mpp, gstreamer);
-    if (backend == openhd::video::RockchipBackend::Unavailable) {
-      m_console->error("X21 camera backend unavailable: native MPP is standard; "
-                       "install a complete X21 build or explicitly select the GStreamer emergency backend");
+    if (rockchip_backend == openhd::video::RockchipBackend::Unavailable) {
+      m_console->error("RV1126 camera backend unavailable: native MPP is standard; "
+                       "install a build with native MPP or explicitly select the GStreamer emergency backend");
       return;
     }
-    if (backend == openhd::video::RockchipBackend::EmergencyGStreamer)
-      m_console->warn("X21 GStreamer emergency backend selected: recording shares "
+    if (rockchip_backend == openhd::video::RockchipBackend::EmergencyGStreamer)
+      m_console->warn("RV1126 GStreamer emergency backend selected: recording shares "
                       "the transmitted stream; independent high-quality recording requires native MPP");
   }
   auto frame_cb =
@@ -241,14 +242,11 @@ void OHDVideoAir::configure(
   if (cm5_imx708 ||
       camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
       camera.uses_rk356x_imx477(OHDPlatform::instance().platform_type) ||
-      ((
 #ifdef OPENHD_PICO_MPI_PRESENT
-       camera.requires_rockchip_rv_pipeline() ||
+      (camera.requires_rockchip_rv_pipeline() &&
+       camera_holder->get_settings().rockchip_impl == ROCKCHIP_IMPL_NATIVE_MPP) ||
 #endif
-       camera.requires_rockchip1126_mpp_csi_pipeline() ||
-       camera.requires_rockchip1126_mpp_testsrc_pipeline()) &&
-      camera_holder->get_settings().rockchip_impl ==
-          ROCKCHIP_IMPL_NATIVE_MPP)) {
+      rockchip_backend == openhd::video::RockchipBackend::NativeMpp) {
     m_console->info("Native Rockchip MPP stream for Camera index:{}",
                     camera.index);
     stream = std::make_shared<CameraProcess>(camera_holder, frame_cb, !m_record_only,

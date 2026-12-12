@@ -13,4 +13,16 @@ static_assert(resolve_rockchip_backend(ROCKCHIP_IMPL_GSTREAMER, true, false) ==
 static_assert(resolve_rockchip_backend(ROCKCHIP_IMPL_NATIVE_MPP, true, false) ==
               RockchipBackend::NativeMpp);
 static_assert(resolve_rockchip_backend(42, true, true) == RockchipBackend::Unavailable);
+using openhd::video::migrate_rockchip_backend;
+static_assert(resolve_rockchip_backend(
+                  migrate_rockchip_backend(ROCKCHIP_IMPL_GSTREAMER, false),
+                  true, true) == RockchipBackend::NativeMpp);
+static_assert(resolve_rockchip_backend(
+                  migrate_rockchip_backend(ROCKCHIP_IMPL_GSTREAMER, false),
+                  false, true) == RockchipBackend::Unavailable);
+static_assert(resolve_rockchip_backend(
+                  migrate_rockchip_backend(ROCKCHIP_IMPL_GSTREAMER, true),
+                  true, true) == RockchipBackend::EmergencyGStreamer);
+static_assert(migrate_rockchip_backend(ROCKCHIP_IMPL_NATIVE_MPP, false) ==
+              ROCKCHIP_IMPL_NATIVE_MPP);
 int main() {}

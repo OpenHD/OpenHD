@@ -110,6 +110,16 @@ std::optional<CameraSettings> CameraHolder::impl_deserialize(
     parsed_settings->ip_camera_address = DEFAULT_IP_CAMERA_ADDRESS;
   }
   if (parsed_settings.has_value()) {
+    if (m_camera.requires_rockchip1126_mpp_csi_pipeline() ||
+        m_camera.requires_rockchip1126_mpp_testsrc_pipeline()) {
+      auto& settings = *parsed_settings;
+      const auto emergency = parsed_json.find("rockchip_emergency_gstreamer");
+      settings.rockchip_emergency_gstreamer =
+          emergency != parsed_json.end() && emergency->is_boolean() &&
+          emergency->get<bool>();
+      settings.rockchip_impl = openhd::video::migrate_rockchip_backend(
+          settings.rockchip_impl, settings.rockchip_emergency_gstreamer);
+    }
     if (m_camera.camera_type == X_CAM_TYPE_LUCKFOX_SC3336) {
       auto& format = parsed_settings->streamed_video_format;
       const auto supported = m_camera.get_supported_resolutions();
@@ -165,7 +175,9 @@ std::optional<CameraSettings> CameraHolder::impl_deserialize(
 }
 
 std::string CameraHolder::imp_serialize(const CameraSettings &data) const {
-  const nlohmann::json tmp = data;
+  nlohmann::json tmp = data;
+  if (data.rockchip_emergency_gstreamer)
+    tmp["rockchip_emergency_gstreamer"] = true;
   return tmp.dump(4);
 }
 

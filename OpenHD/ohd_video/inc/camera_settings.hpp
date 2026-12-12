@@ -140,6 +140,7 @@ struct CameraSettings {
   // RV1126/Luckfox/X21 can either use the GStreamer MPP elements or OpenHD's
   // direct V4L2 capture + Rockchip MPP implementation.
   int rockchip_impl = ROCKCHIP_IMPL_NATIVE_MPP;
+  bool rockchip_emergency_gstreamer = false;
   std::map<std::string,int> arducam_isp;
   std::map<std::string, int> rockchip_isp;
   int arducam_hdr = 0; // Three-exposure sensor HDR, full-field 2x2 binning.
