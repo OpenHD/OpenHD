@@ -2,6 +2,7 @@
 #include "openhd_spdlog.h"
 #include "openhd_settings_registry.h"
 #include "openhd_sysutil_settings_adapter.h"
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -17,9 +18,13 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path,
                      uint8_t system = 101, uint8_t component = 100,
                      uint8_t client_component = 190) {
   openhd::settings::MetadataFtpClient client; client.start(path);
+  const bool detailed = path == "/openhd/support-log-v2";
+  const auto open_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
   while(client.active) {
-    auto request=client.poll(24);
+    auto request=client.poll();
     if (!request) {
+      if (!client.active && detailed && client.content.empty() &&
+          std::chrono::steady_clock::now() < open_deadline) client.start(path);
       if (client.active) std::this_thread::sleep_for(std::chrono::milliseconds(25));
       continue;
     }
@@ -33,13 +38,42 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path,
       handled=client.handle(payload);
     }
     if (!handled) {
-      require(path == "/openhd/support-log-v2" && (*request)[3] == 4,
-              "No FTP response");
+      require(detailed && (*request)[3] == 4, "No FTP response");
     }
   }
   require(client.success,"FTP transfer failed"); return client.content;
 }
+void verify_snapshot_replay() {
+  openhd::settings::MetadataFtpServer server;
+  server.files["/snapshot"] = "original";
+  openhd::settings::MetadataFtpClient client;
+  client.start("/snapshot");
+  const auto first_open = client.poll();
+  require(bool(first_open), "Expected initial snapshot request");
+  const auto first_reply = server.handle(255, 190, *first_open, true);
+  require(bool(first_reply), "Expected initial snapshot reply");
+
+  const std::string replacement = "replacement";
+  server.files["/snapshot"] = replacement;
+  const auto replay_reply = server.handle(255, 190, *first_open, true);
+  require(replay_reply == first_reply && client.handle(*replay_reply),
+          "Retry replaced an in-flight snapshot");
+  const auto read = client.poll();
+  require(bool(read), "Expected snapshot read request");
+  const auto read_reply = server.handle(255, 190, *read, true);
+  require(read_reply && client.handle(*read_reply) && client.success && client.content == "original",
+          "Retry changed the snapshot contents");
+
+  client.start("/snapshot");
+  const auto next_open = client.poll();
+  require(bool(next_open), "Expected a new snapshot request");
+  const auto next_reply = server.handle(255, 190, *next_open, true);
+  require(next_reply && openhd::settings::u32(next_reply->data() + 12) == replacement.size(),
+          "New request did not open the replacement snapshot");
+}
+
 int main(int argc,char** argv) {
+  verify_snapshot_replay();
   const bool test_persistent_logs = std::getenv("OPENHD_PERSISTENT_LOG_DIR") != nullptr;
   if (test_persistent_logs) openhd::log::initialize_persistent_logging();
   for (const uint8_t system : {100, 101}) {
