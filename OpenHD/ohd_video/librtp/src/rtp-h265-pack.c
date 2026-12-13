@@ -26,6 +26,10 @@ struct rtp_encode_h265_t
 	struct rtp_payload_t handler;
 	void* cbparam;
 	int size;
+	// Bounded scratch space for parameter sets and a recovery-point SEI.
+	uint8_t prefix[512];
+	int used;
+	int count;
 };
 
 static void* rtp_h265_pack_create(int size, uint8_t pt, uint16_t seq, uint32_t ssrc, struct rtp_payload_t *handler, void* param)
@@ -110,18 +114,19 @@ static int rtp_h265_pack_fu(struct rtp_encode_h265_t *packer, const uint8_t* ptr
 	bytes -= 2;
 	assert(bytes > 0);
 
-	// FU-A start
+	// WiFiBroadcast sizes each parity packet to the largest fragment in
+	// its block. Balance the same number of FUs to avoid a short tail
+	// followed by full-MTU parity on a small picture.
+	const int capacity = packer->size - RTP_FIXED_HEADER - N_FU_HEADER;
+	if (capacity <= 0) return -EINVAL;
+	int fragments = 1 + (bytes - 1) / capacity;
 	for (fu_header |= FU_START; 0 == r && bytes > 0; ++packer->pkt.rtp.seq)
 	{
-		if (bytes + RTP_FIXED_HEADER <= packer->size - N_FU_HEADER)
+		packer->pkt.payloadlen = 1 + (bytes - 1) / fragments;
+		if (--fragments == 0)
 		{
 			assert(0 == (fu_header & FU_START));
 			fu_header = FU_END | (fu_header & 0x3F); // FU end
-			packer->pkt.payloadlen = bytes;
-		}
-		else
-		{
-			packer->pkt.payloadlen = packer->size - RTP_FIXED_HEADER - N_FU_HEADER;
 		}
 
 		packer->pkt.payload = ptr;
@@ -154,10 +159,42 @@ static int rtp_h265_pack_fu(struct rtp_encode_h265_t *packer, const uint8_t* ptr
 	return r;
 }
 
+// RFC 7798 section 4.4.2 (no DONL). The decoder needs VPS, SPS and PPS
+// together to join a refresh sweep. One packet also avoids consecutive tiny
+// radio frames and all three headers can be recovered with one parity packet.
+static int rtp_h265_flush_prefix(struct rtp_encode_h265_t* packer)
+{
+	if (!packer->count) return 0;
+	// A lone NAL must use the single-NAL packet format.
+	const int skip = packer->count == 1 ? 4 : 0;
+	packer->count = 0;
+	return rtp_h265_pack_nalu(packer, packer->prefix + skip, packer->used - skip, 0);
+}
+
 static int rtp_h265_pack_handler(void* pack, const uint8_t* nalu, int bytes, int last)
 {
-	struct rtp_encode_h265_t* packer;
-	packer = (struct rtp_encode_h265_t*)pack;
+	struct rtp_encode_h265_t* packer = (struct rtp_encode_h265_t*)pack;
+	if (bytes < 3) return -EINVAL;
+	const int type = (nalu[0] >> 1) & 63;
+	// Limit aggregation to base-layer prefixes with matching temporal IDs.
+	// Other NALs, including large headers, retain normal packetization.
+	const int used = packer->count ? packer->used : 2;
+	if (((type >= 32 && type <= 34) || type == 39) &&
+		!(nalu[0] & 0x81) && nalu[1] == 1 &&
+		bytes <= (int)sizeof(packer->prefix) - used - 2 &&
+		bytes <= packer->size - RTP_FIXED_HEADER - used - 2)
+	{
+		packer->prefix[0] = 48 << 1;
+		packer->prefix[1] = 1;
+		packer->prefix[used] = (uint8_t)(bytes >> 8);
+		packer->prefix[used + 1] = (uint8_t)bytes;
+		memcpy(packer->prefix + used + 2, nalu, bytes);
+		packer->used = used + 2 + bytes;
+		++packer->count;
+		return 0;
+	}
+	int result = rtp_h265_flush_prefix(packer);
+	if (result) return result;
 	if (bytes + RTP_FIXED_HEADER <= packer->size)
 	{
 		// single NAl unit packet 
@@ -175,7 +212,9 @@ static int rtp_h265_pack_input(void* pack, const void* h265, int bytes, uint32_t
 	packer = (struct rtp_encode_h265_t*)pack;
 	//	assert(packer->pkt.rtp.timestamp != timestamp || !packer->pkt.payload /*first packet*/);
 	packer->pkt.rtp.timestamp = timestamp; //(uint32_t)time * KHz; // ms -> 90KHZ
-	return rtp_h264_annexb_nalu(h265, bytes, rtp_h265_pack_handler, packer);
+	packer->count = 0;
+	int result = rtp_h264_annexb_nalu(h265, bytes, rtp_h265_pack_handler, packer);
+	return result ? result : rtp_h265_flush_prefix(packer);
 }
 
 struct rtp_payload_encode_t *rtp_h265_encode()
