@@ -24,6 +24,7 @@
 #ifndef OPENHD_IMAGE_RELEASE_H
 #define OPENHD_IMAGE_RELEASE_H
 
+#include <array>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -56,8 +57,8 @@ inline std::string_view image_release_from_text(std::string_view text) noexcept 
   if (first == std::string_view::npos) return {};
   text.remove_prefix(first);
   text.remove_suffix(text.size() - 1 - text.find_last_not_of(" \t\r"));
-  constexpr std::string_view prefix = "OpenHD-";
-  if (text.size() >= prefix.size() &&
+  if (constexpr std::string_view prefix = "OpenHD-";
+      text.size() >= prefix.size() &&
       std::char_traits<char>::compare(text.data(), prefix.data(), prefix.size()) == 0) {
     text.remove_prefix(prefix.size());
   }
@@ -80,13 +81,13 @@ inline std::string image_release_row(std::string_view release) {
 // The release of the image OpenHD runs on; empty when it was not installed
 // from a release image (a package update or a build of its own).
 inline std::string get_image_release(const char* file = IMAGE_RELEASE_FILE) {
-  char line[128] = {};
+  std::array<char, 128> line{};
   std::FILE* in = std::fopen(file, "r");
   if (in == nullptr) return {};
-  const bool read = std::fgets(line, sizeof(line), in) != nullptr;
+  const bool read = std::fgets(line.data(), static_cast<int>(line.size()), in) != nullptr;
   std::fclose(in);
   if (!read) return {};
-  return std::string(image_release_from_text(line));
+  return std::string(image_release_from_text(line.data()));
 }
 
 }  // namespace openhd
