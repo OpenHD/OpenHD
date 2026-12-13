@@ -1,5 +1,6 @@
 #include "mavsdk_temporary/XMavlinkParamProvider.h"
 #include "openhd_spdlog.h"
+#include "openhd_support_logs.h"
 #include "openhd_settings_registry.h"
 #include "openhd_sysutil_settings_adapter.h"
 #include <chrono>
@@ -18,7 +19,7 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path,
                      uint8_t system = 101, uint8_t component = 100,
                      uint8_t client_component = 190) {
   openhd::settings::MetadataFtpClient client; client.start(path);
-  const bool detailed = path == "/openhd/support-log-v2";
+  const bool detailed = path == "/openhd/support-log-v2" || path == "/openhd/usb-diagnostics";
   const auto open_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
   while(client.active) {
     auto request=client.poll();
@@ -74,6 +75,29 @@ void verify_snapshot_replay() {
 
 int main(int argc,char** argv) {
   verify_snapshot_replay();
+  if (argc > 1) {
+    const auto report = openhd::log::format_usb_diagnostics(
+        std::string(argv[1]) + "/usb",
+        "[ 1.0] usb 1-2.3: device descriptor read/64, error -71\n"
+        "[ 2.0] usb usb2-port1: over-current condition\n"
+        "[ 3.0] rockchip-usb2phy fe8b0000.usb2-phy: illegal mode\n"
+        "[ 4.0] usb 1-2: new high-speed USB device number 2\n");
+    const auto bus1 = report.find("USB bus 1 |");
+    const auto bus2 = report.find("USB bus 2 |");
+    const auto unmatched = report.find("USB events with no matching bus");
+    require(bus1 < bus2 && bus2 < unmatched, "USB report did not group the buses");
+    require(report.find("Hub: Test hub (1234:5678) | 480 Mb/s") < bus2,
+            "USB hub speed or identity was missing");
+    require(report.find("1-2.3  Test radio (0bda:a81a) | 12 Mb/s") < bus2,
+            "USB device port path or speed was missing");
+    require(report.find("error -71") < bus2 &&
+            report.find("over-current condition") > bus2 &&
+            report.find("over-current condition") < unmatched &&
+            report.find("illegal mode", unmatched) != std::string::npos,
+            "USB kernel events were not associated with the expected bus");
+    require(report.find("new high-speed USB device") == std::string::npos,
+            "Ordinary enumeration was reported as an error");
+  }
   const bool test_persistent_logs = std::getenv("OPENHD_PERSISTENT_LOG_DIR") != nullptr;
   if (test_persistent_logs) openhd::log::initialize_persistent_logging();
   for (const uint8_t system : {100, 101}) {
@@ -93,6 +117,10 @@ int main(int argc,char** argv) {
                                    MAV_COMP_ID_ONBOARD_COMPUTER, MAV_COMP_ID_USER1);
     require(!detailed.empty() && detailed.size() <= 96 * 1024,
             "The detailed support snapshot was empty or exceeded the RF budget");
+    const auto usb = download(support_provider, "/openhd/usb-diagnostics", system,
+                              MAV_COMP_ID_ONBOARD_COMPUTER, MAV_COMP_ID_USER1);
+    require(usb.find("OpenHD USB diagnostics\n") == 0 && usb.size() <= 16 * 1024,
+            "The USB diagnostic report could not be collected over MAVLink");
     if (argc > 1) {
       auto output = std::ofstream(std::string(argv[1]) + "/support-" +
                                   std::to_string(system) + ".bin", std::ios::binary);

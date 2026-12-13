@@ -4,7 +4,19 @@ test_binary=${1:?Usage: run_support_log_test.sh TEST_BINARY}
 
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-mkdir "$fixture/bin" "$fixture/logs" "$fixture/control"
+mkdir -p "$fixture/bin" "$fixture/logs" "$fixture/control" \
+  "$fixture/usb/usb1" "$fixture/usb/usb2" "$fixture/usb/1-2" "$fixture/usb/1-2.3"
+printf '480\n' >"$fixture/usb/usb1/speed"
+printf '5000\n' >"$fixture/usb/usb2/speed"
+printf '09\n' >"$fixture/usb/1-2/bDeviceClass"
+printf '1234\n' >"$fixture/usb/1-2/idVendor"
+printf '5678\n' >"$fixture/usb/1-2/idProduct"
+printf 'Test hub\n' >"$fixture/usb/1-2/product"
+printf '480\n' >"$fixture/usb/1-2/speed"
+printf '0bda\n' >"$fixture/usb/1-2.3/idVendor"
+printf 'a81a\n' >"$fixture/usb/1-2.3/idProduct"
+printf 'Test radio\n' >"$fixture/usb/1-2.3/product"
+printf '12\n' >"$fixture/usb/1-2.3/speed"
 cat >"$fixture/bin/journalctl" <<'SH'
 #!/bin/sh
 awk 'BEGIN { for (i = 0; i < 7000; ++i) print "journal line for testing the collection size limit" }'

@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <regex>
+#include <vector>
 #ifdef OPENHD_SUPPORT_ZLIB
 #include <zlib.h>
 #endif
@@ -76,6 +78,141 @@ std::string render(const std::array<Section, 5>& sections, std::size_t limit) {
   }
   return result;
 }
+}
+
+std::string format_usb_diagnostics(const std::string& sysfs, const std::string& kernel) {
+  namespace fs = std::filesystem;
+  struct Bus {
+    std::string controller;
+    std::string description;
+    std::vector<std::string> devices;
+    std::vector<std::string> events;
+  };
+  const auto read = [](const fs::path& path) {
+    std::ifstream input(path);
+    std::string value;
+    std::getline(input, value);
+    value.resize(std::min<std::size_t>(value.size(), 80));
+    for (auto& ch : value) {
+      if (static_cast<unsigned char>(ch) < 32 || ch == 127) ch = ' ';
+    }
+    return value;
+  };
+  const auto speed = [&](const fs::path& path) {
+    const auto value = read(path / "speed");
+    return value.empty() ? std::string("speed unavailable") : value + " Mb/s";
+  };
+  static const std::regex root_name(R"(usb([0-9]+))");
+  static const std::regex port_name(R"(([0-9]+)-[0-9]+(\.[0-9]+)*)");
+  std::map<std::string, Bus> buses;
+  std::map<std::string, std::string> devices;
+  std::error_code error;
+  for (fs::directory_iterator it(sysfs, error), end; !error && it != end; it.increment(error)) {
+    const auto path = it->path();
+    const auto name = path.filename().string();
+    std::smatch match;
+    if (std::regex_match(name, match, root_name)) {
+      std::error_code path_error;
+      const auto controller = fs::canonical(path, path_error).parent_path();
+      auto driver = controller.empty() ? std::string{} :
+          fs::read_symlink(controller / "driver", path_error).filename().string();
+      if (driver.empty()) driver = read(path / "product");
+      auto& bus = buses[match[1].str()];
+      bus.controller = controller.filename().string();
+      bus.description = bus.controller;
+      if (!driver.empty()) bus.description += " (" + driver + ")";
+      if (!bus.description.empty()) bus.description += " | ";
+      bus.description += speed(path);
+    } else if (std::regex_match(name, match, port_name)) {
+      const auto vendor = read(path / "idVendor");
+      const auto product_id = read(path / "idProduct");
+      if (vendor.empty() || product_id.empty()) continue;
+      auto product = read(path / "product");
+      if (read(path / "bDeviceClass") == "09") product = product.empty() ? "Hub" : "Hub: " + product;
+      if (!product.empty()) product += " ";
+      devices.emplace(name, product + "(" + vendor + ":" + product_id + ") | " + speed(path));
+    }
+  }
+  for (const auto& [port, description] : devices) {
+    auto bus = buses.find(port.substr(0, port.find('-')));
+    if (bus != buses.end()) bus->second.devices.push_back("  " + port + "  " + description);
+  }
+
+  static const std::regex port_event(R"(\b(?:usb|hub) (?:usb)?([0-9]+)-(?:port)?[0-9]+\b)", std::regex::icase);
+  static const std::regex usb_event(
+      R"(\b(?:usb|usb[234]|usb[23]?phy|u2phy|xhci|ehci|ohci|dwc2|dwc3|hub|combphy)\b)",
+      std::regex::icase);
+  static const std::regex issue(
+      R"(error|fail|disconnect|reset|over.current|timed? out|timeout|stall|illegal mode|not responding|unable|cannot|can.t|not accept|disabled by hub)",
+      std::regex::icase);
+  std::vector<std::string> unassigned;
+  const auto add_event = [](auto& events, const std::string& line) {
+    if (events.size() == 5) events.erase(events.begin());
+    events.push_back("    " + line);
+  };
+  for (std::size_t start = 0; start < kernel.size();) {
+    const auto newline = kernel.find('\n', start);
+    const auto length = newline == std::string::npos ? kernel.size() - start : newline - start;
+    const auto line = kernel.substr(start, std::min<std::size_t>(length, 220));
+    start += length + 1;
+    if (!std::regex_search(line, usb_event) || !std::regex_search(line, issue)) continue;
+    std::smatch match;
+    if (std::regex_search(line, match, port_event)) {
+      auto bus = buses.find(match[1].str());
+      if (bus != buses.end()) {
+        add_event(bus->second.events, line);
+        continue;
+      }
+    }
+    bool assigned = false;
+    for (auto& [number, bus] : buses) {
+      if (!bus.controller.empty() && line.find(bus.controller + ":") != std::string::npos) {
+        add_event(bus.events, line);
+        assigned = true;
+      }
+    }
+    if (!assigned) add_event(unassigned, line);
+  }
+
+  std::string result = "OpenHD USB diagnostics\n";
+  if (buses.empty()) result += "USB controllers unavailable in sysfs.\n";
+  if (kernel.empty()) result += "Kernel USB history unavailable.\n";
+  for (const auto& [number, bus] : buses) {
+    if (result.size() > 9000) {
+      result += "\n[Additional USB buses omitted]\n";
+      break;
+    }
+    result += "\nUSB bus " + number + " | " + bus.description + "\n";
+    for (std::size_t i = 0; i < std::min<std::size_t>(12, bus.devices.size()); ++i)
+      result += bus.devices[i] + "\n";
+    if (bus.devices.empty()) result += "  No attached devices\n";
+    if (bus.devices.size() > 12) result += "  [Additional devices omitted]\n";
+    if (!bus.events.empty()) {
+      result += "  Recent kernel events\n";
+      for (const auto& event : bus.events) result += event + "\n";
+    } else if (!kernel.empty()) {
+      result += "  No recent USB errors or resets in the available kernel log\n";
+    }
+  }
+  if (!unassigned.empty()) {
+    result += "\nUSB events with no matching bus (including PHY or disconnected controller)\n";
+    for (const auto& event : unassigned) result += event + "\n";
+  }
+  return result;
+}
+
+std::string collect_usb_diagnostics() {
+  auto kernel = command_section("dmesg",
+      "command -v timeout >/dev/null && LC_ALL=C timeout 2 dmesg 2>/dev/null");
+  if (kernel.text.empty()) {
+    kernel = command_section("kernel journal",
+        "command -v timeout >/dev/null && LC_ALL=C timeout 2 journalctl -k -b --no-pager -n 1200 2>/dev/null");
+  }
+  if (kernel.text.empty()) {
+    kernel = command_section("system log",
+        "command -v timeout >/dev/null && LC_ALL=C timeout 2 logread 2>/dev/null");
+  }
+  return format_usb_diagnostics("/sys/bus/usb/devices", kernel.text);
 }
 
 std::string collect_support_logs() {
