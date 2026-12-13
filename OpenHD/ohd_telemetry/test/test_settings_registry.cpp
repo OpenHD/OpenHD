@@ -79,6 +79,7 @@ int main(int argc,char** argv) {
     const auto report = openhd::log::format_usb_diagnostics(
         std::string(argv[1]) + "/usb",
         "[ 1.0] usb 1-2.3: device descriptor read/64, error -71\n"
+        "[ 1.1] usb 1-2.3: not running at top speed; connect to a high speed hub\n"
         "[ 2.0] usb usb2-port1: over-current condition\n"
         "[ 3.0] rockchip-usb2phy fe8b0000.usb2-phy: illegal mode\n"
         "[ 4.0] usb 1-2: new high-speed USB device number 2\n");
@@ -86,11 +87,12 @@ int main(int argc,char** argv) {
     const auto bus2 = report.find("USB bus 2 |");
     const auto unmatched = report.find("USB events with no matching bus");
     require(bus1 < bus2 && bus2 < unmatched, "USB report did not group the buses");
-    require(report.find("Hub: Test hub (1234:5678) | 480 Mb/s") < bus2,
+    require(report.find("Hub: Test hub (1234:5678) | 12 Mb/s [Limits downstream devices to 12 Mb/s]") < bus2,
             "USB hub speed or identity was missing");
     require(report.find("1-2.3  Test radio (0bda:a81a) | 12 Mb/s") < bus2,
             "USB device port path or speed was missing");
     require(report.find("error -71") < bus2 &&
+            report.find("not running at top speed") < bus2 &&
             report.find("over-current condition") > bus2 &&
             report.find("over-current condition") < unmatched &&
             report.find("illegal mode", unmatched) != std::string::npos,

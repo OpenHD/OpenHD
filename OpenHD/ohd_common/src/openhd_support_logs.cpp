@@ -84,6 +84,7 @@ std::string format_usb_diagnostics(const std::string& sysfs, const std::string& 
   namespace fs = std::filesystem;
   struct Bus {
     std::string controller;
+    std::string platform_controller;
     std::string description;
     std::vector<std::string> devices;
     std::vector<std::string> events;
@@ -119,7 +120,10 @@ std::string format_usb_diagnostics(const std::string& sysfs, const std::string& 
       if (driver.empty()) driver = read(path / "product");
       auto& bus = buses[match[1].str()];
       bus.controller = controller.filename().string();
-      bus.description = bus.controller;
+      if (bus.controller.compare(0, 9, "xhci-hcd.") == 0)
+        bus.platform_controller = controller.parent_path().filename().string();
+      bus.description = bus.platform_controller.empty() ? bus.controller :
+          bus.platform_controller + " / " + bus.controller;
       if (!driver.empty()) bus.description += " (" + driver + ")";
       if (!bus.description.empty()) bus.description += " | ";
       bus.description += speed(path);
@@ -128,9 +132,14 @@ std::string format_usb_diagnostics(const std::string& sysfs, const std::string& 
       const auto product_id = read(path / "idProduct");
       if (vendor.empty() || product_id.empty()) continue;
       auto product = read(path / "product");
-      if (read(path / "bDeviceClass") == "09") product = product.empty() ? "Hub" : "Hub: " + product;
+      const bool hub = read(path / "bDeviceClass") == "09";
+      if (hub) product = product.empty() ? "Hub" : "Hub: " + product;
       if (!product.empty()) product += " ";
-      devices.emplace(name, product + "(" + vendor + ":" + product_id + ") | " + speed(path));
+      const auto negotiated = speed(path);
+      auto description = product + "(" + vendor + ":" + product_id + ") | " + negotiated;
+      if (hub && (negotiated == "12 Mb/s" || negotiated == "1.5 Mb/s"))
+        description += " [Limits downstream devices to " + negotiated + "]";
+      devices.emplace(name, std::move(description));
     }
   }
   for (const auto& [port, description] : devices) {
@@ -143,7 +152,7 @@ std::string format_usb_diagnostics(const std::string& sysfs, const std::string& 
       R"(\b(?:usb|usb[234]|usb[23]?phy|u2phy|xhci|ehci|ohci|dwc2|dwc3|hub|combphy)\b)",
       std::regex::icase);
   static const std::regex issue(
-      R"(error|fail|disconnect|reset|over.current|timed? out|timeout|stall|illegal mode|not responding|unable|cannot|can.t|not accept|disabled by hub)",
+      R"(error|fail|disconnect|reset|over.current|timed? out|timeout|stall|illegal mode|not responding|not running at top speed|unable|cannot|can.t|not accept|disabled by hub)",
       std::regex::icase);
   std::vector<std::string> unassigned;
   const auto add_event = [](auto& events, const std::string& line) {
@@ -166,7 +175,8 @@ std::string format_usb_diagnostics(const std::string& sysfs, const std::string& 
     }
     bool assigned = false;
     for (auto& [number, bus] : buses) {
-      if (!bus.controller.empty() && line.find(bus.controller + ":") != std::string::npos) {
+      if ((!bus.controller.empty() && line.find(bus.controller + ":") != std::string::npos) ||
+          (!bus.platform_controller.empty() && line.find(bus.platform_controller + ":") != std::string::npos)) {
         add_event(bus.events, line);
         assigned = true;
       }
