@@ -1,4 +1,5 @@
 #include "mavsdk_temporary/XMavlinkParamProvider.h"
+#include "openhd_spdlog.h"
 #include "openhd_settings_registry.h"
 #include "openhd_sysutil_settings_adapter.h"
 #include <fstream>
@@ -11,12 +12,14 @@
 const char* getVideoPath() { return "/tmp/"; }
 void require(bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }
 
-std::string download(XMavlinkParamProvider& provider,const std::string& path) {
+std::string download(XMavlinkParamProvider& provider,const std::string& path,
+                     uint8_t system = 101, uint8_t component = 100,
+                     uint8_t client_component = 190) {
   openhd::settings::MetadataFtpClient client; client.start(path);
   while(client.active) {
     auto request=client.poll(); require(bool(request),"Expected next FTP block");
     MavlinkMessage message;
-    mavlink_msg_file_transfer_protocol_pack(255,190,&message.m,0,101,100,request->data());
+    mavlink_msg_file_transfer_protocol_pack(255,client_component,&message.m,0,system,component,request->data());
     bool handled=false;
     for(const auto& reply:provider.process_mavlink_messages({message})) {
       if(reply.m.msgid!=MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL) continue;
@@ -29,6 +32,16 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path) {
   require(client.success,"FTP transfer failed"); return client.content;
 }
 int main(int argc,char** argv) {
+  for (const uint8_t system : {100, 101}) {
+    XMavlinkParamProvider support_provider(system, MAV_COMP_ID_ONBOARD_COMPUTER);
+    support_provider.set_ready();
+    openhd::log::get_default()->warn("Support snapshot fixture for system {}", system);
+    const auto report = download(support_provider, "/openhd/support-log.txt", system,
+                                 MAV_COMP_ID_ONBOARD_COMPUTER, MAV_COMP_ID_USER1);
+    require(report.find("Support snapshot fixture for system " + std::to_string(system)) != std::string::npos,
+            "The Air/Ground snapshot did not include a recent log");
+    require(report.size() <= 24 * 1024, "Support snapshot exceeded the RF budget");
+  }
   nlohmann::json debug={{"debug",false}}, display={{"supported",true},{"enabled",false},{"width",1920},{"height",1080},{"refresh_hz",60},{"connector","HDMI-A-1"}};
   display["active_mode_supported"]=true;
   display["active_mode"]="1440x900@120";

@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -49,6 +50,37 @@ static constexpr size_t MAX_BUFFERED_MAVLINK_LOG_MESSAGES = 80;
 namespace {
 constexpr std::size_t kPersistentLogSize = 10 * 1024 * 1024;
 constexpr std::size_t kPersistentLogFiles = 3;
+constexpr std::size_t kSupportLogBytes = 24 * 1024;
+
+struct RecentSupportLog {
+  std::mutex mutex;
+  std::deque<std::string> lines;
+  std::size_t bytes = 0;
+};
+
+RecentSupportLog& recent_support_log() {
+  static RecentSupportLog log;
+  return log;
+}
+
+void retain_support_message(const spdlog::details::log_msg& message) {
+  if (message.level < spdlog::level::info) return;
+  const auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+      message.time.time_since_epoch()).count();
+  auto line = fmt::format("{} [{}] [{}] {}\n", timestamp, message.logger_name,
+                          spdlog::level::to_string_view(message.level),
+                          fmt::string_view(message.payload.data(),
+                                           std::min<std::size_t>(message.payload.size(), 768)));
+  if (line.size() > kSupportLogBytes) return;
+  auto& log = recent_support_log();
+  std::lock_guard<std::mutex> lock(log.mutex);
+  while (log.bytes + line.size() > kSupportLogBytes) {
+    log.bytes -= log.lines.front().size();
+    log.lines.pop_front();
+  }
+  log.bytes += line.size();
+  log.lines.push_back(std::move(line));
+}
 
 class RuntimeFileSink : public spdlog::sinks::base_sink<std::mutex> {
  public:
@@ -247,6 +279,7 @@ class NcursesSink : public spdlog::sinks::base_sink<std::mutex> {
 class MavlinkTelemetrySink : public spdlog::sinks::base_sink<std::mutex> {
  protected:
   void sink_it_(const spdlog::details::log_msg& msg) override {
+    retain_support_message(msg);
     // log_msg is a struct containing the log entry info like level, timestamp,
     // thread id etc. msg.raw contains pre formatted log If needed (very likely
     // but not mandatory), the sink formats the message before sending it to its
@@ -271,6 +304,16 @@ class MavlinkTelemetrySink : public spdlog::sinks::base_sink<std::mutex> {
 };
 
 }  // namespace openhd::log::sink
+
+std::string openhd::log::support_log_snapshot() {
+  auto& log = recent_support_log();
+  std::lock_guard<std::mutex> lock(log.mutex);
+  if (log.lines.empty()) return "No OpenHD log messages in the current session.\n";
+  std::string snapshot;
+  snapshot.reserve(log.bytes);
+  for (const auto& line : log.lines) snapshot.append(line);
+  return snapshot;
+}
 
 std::vector<openhd::log::MavlinkLogMessage>
 openhd::log::MavlinkLogMessageBuffer::dequeue_log_messages() {

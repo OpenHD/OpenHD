@@ -159,13 +159,25 @@ bool XMavlinkParamProvider::process_metadata(const mavlink_message_t& message) {
     if (ftp.target_system!=m_sys_id || ftp.target_component!=m_comp_id) return false;
     openhd::settings::FtpPayload request{};
     std::copy_n(ftp.payload,251,request.begin());
-    // Only resolve capabilities when opening a snapshot, not for every chunk.
-    if (request[3]==4 || request[3]==14) refresh_metadata();
-    if (const auto response=m_metadata_ftp.handle(message.sysid,message.compid,request)) {
+    // Expose an in-memory snapshot at one virtual path on Air and Ground.
+    // The FTP server never resolves client input against the filesystem.
+    constexpr char path[] = "/openhd/support-log.txt";
+    const bool support_log = request[3] == 4 &&
+        m_comp_id == MAV_COMP_ID_ONBOARD_COMPUTER &&
+        (request[4] == sizeof(path) || request[4] == sizeof(path) - 1) &&
+        std::memcmp(request.data() + 12, path, request[4]) == 0;
+    if (support_log) {
+      m_metadata_ftp.files[path] = openhd::log::support_log_snapshot();
+    } else if (request[3] == 4 || request[3] == 14) {
+      // Only resolve capabilities when opening a snapshot, not for every chunk.
+      refresh_metadata();
+    }
+    if (const auto response=m_metadata_ftp.handle(message.sysid,message.compid,request,support_log)) {
       mavlink_message_t out{};
       mavlink_msg_file_transfer_protocol_pack(m_sys_id,m_comp_id,&out,0,message.sysid,message.compid,response->data());
       _sender->send_message(out);
     }
+    if (support_log) m_metadata_ftp.files.erase(path);
     return true;
   }
   if (message.msgid==MAVLINK_MSG_ID_COMMAND_LONG) {

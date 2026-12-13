@@ -76,6 +76,9 @@ void remove_persistent_logging_listener(uint64_t listener_id);
 void attach_persistent_logging_sink(
     const std::shared_ptr<spdlog::logger>& logger);
 
+// Bounded snapshot of recent messages from this OpenHD process.
+std::string support_log_snapshot();
+
 // By default, only messages of level warn or higher are forwarded via mavlink
 // (and then shown in QOpenHD). Use this if you want to show a non-warning
 // message in QOpenHD.

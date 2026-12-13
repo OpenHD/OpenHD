@@ -30,7 +30,8 @@ class MetadataFtpServer {
  public:
   using Files = std::map<std::string, std::string>;
   Files files;
-  std::optional<FtpPayload> handle(uint8_t sys, uint8_t comp, const FtpPayload& q) {
+  std::optional<FtpPayload> handle(uint8_t sys, uint8_t comp, const FtpPayload& q,
+                                   bool retain_open_snapshot = false) {
     if (q[3] >= 128 || q[4] > 239) return std::nullopt; // Not a request, or malformed.
     FtpPayload r{};
     const uint16_t seq = uint16_t(q[0] | (uint16_t(q[1])<<8)) + 1;
@@ -49,8 +50,15 @@ class MetadataFtpServer {
       if (file==files.end()) { fail(10); return r; }
       if (q[3]==14) { r[4]=4; put32(r.data()+12,crc32(file->second)); return r; }
       if (sessions.size()>=16 && !sessions.count(key)) { fail(5); return r; }
-      // Duplicate open requests replace the same client's session with an immutable snapshot.
-      auto& s=sessions[key]; s.content=file->second; s.touched=now;
+      auto& s=sessions[key];
+      // Replaying the open must keep the original snapshot, even when the
+      // virtual file has changed since the first reply.
+      if (!retain_open_snapshot || s.path != path || s.open_sequence != seq) {
+        s.path = path;
+        s.open_sequence = seq;
+        s.content = file->second;
+      }
+      s.touched=now;
       r[2]=0; r[4]=4; put32(r.data()+12,uint32_t(s.content.size()));
     } else if (q[3]==5) { // ReadFile
       auto it=sessions.find(key);
@@ -66,7 +74,12 @@ class MetadataFtpServer {
     return r;
   }
  private:
-  struct Session { std::string content; std::chrono::steady_clock::time_point touched; };
+  struct Session {
+    std::string path;
+    std::string content;
+    std::chrono::steady_clock::time_point touched;
+    uint16_t open_sequence = 0;
+  };
   std::map<std::pair<uint8_t,uint8_t>,Session> sessions;
 };
 
