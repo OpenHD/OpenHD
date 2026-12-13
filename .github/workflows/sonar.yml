@@ -91,7 +91,7 @@ jobs:
 
           cmake --build build --parallel "$(nproc)" --target test_hdmi_edid test_camera_backend_config \
             test_rc_profile_persistence test_rockchip_backend_policy \
-            test_serial_async test_video_crypto
+            test_serial_async test_video_crypto test_settings_registry
           build/ohd_video/test_hdmi_edid
           build/ohd_video/test_rockchip_backend_policy
           timeout 120s build/ohd_telemetry/test_serial_async
@@ -107,6 +107,9 @@ jobs:
             mount --bind "$1" /usr/local/share/openhd
             exec sudo -u "$2" timeout 120s "$3" "$1/recordings"
           ' _ "$settings" "$(id -un)" "$PWD/build/ohd_video/test_camera_backend_config"
+
+      - name: Test the system log bundle over MAVLink
+        run: bash OpenHD/ohd_telemetry/test/run_support_log_test.sh build/ohd_telemetry/test_settings_registry
 
       - name: Test OTA and collect Python coverage
         run: |

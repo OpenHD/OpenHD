@@ -40,7 +40,13 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path,
   require(client.success,"FTP transfer failed"); return client.content;
 }
 int main(int argc,char** argv) {
+  const bool test_persistent_logs = std::getenv("OPENHD_PERSISTENT_LOG_DIR") != nullptr;
+  if (test_persistent_logs) openhd::log::initialize_persistent_logging();
   for (const uint8_t system : {100, 101}) {
+    if (test_persistent_logs) {
+      require(openhd::log::set_persistent_logging_enabled(system == 100, false),
+              "Could not set persistent logging for the support test");
+    }
     XMavlinkParamProvider support_provider(system, MAV_COMP_ID_ONBOARD_COMPUTER);
     support_provider.set_ready();
     openhd::log::get_default()->warn("Support snapshot fixture for system {}", system);
@@ -53,6 +59,12 @@ int main(int argc,char** argv) {
                                    MAV_COMP_ID_ONBOARD_COMPUTER, MAV_COMP_ID_USER1);
     require(!detailed.empty() && detailed.size() <= 96 * 1024,
             "The detailed support snapshot was empty or exceeded the RF budget");
+    if (argc > 1) {
+      auto output = std::ofstream(std::string(argv[1]) + "/support-" +
+                                  std::to_string(system) + ".bin", std::ios::binary);
+      output.write(detailed.data(), detailed.size());
+      require(bool(output), "Could not save the detailed support snapshot");
+    }
   }
   nlohmann::json debug={{"debug",false}}, display={{"supported",true},{"enabled",false},{"width",1920},{"height",1080},{"refresh_hz",60},{"connector","HDMI-A-1"}};
   display["active_mode_supported"]=true;
