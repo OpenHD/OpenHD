@@ -497,8 +497,8 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
             : m_gnd_curr_rx_channel_width.load();
     m_console->info("Selected OpenIPC Devourer userspace WiFi backend");
   }
-  m_tx_header_1 = std::make_shared<RadiotapHeaderTxHolder>();
-  m_tx_header_2 = std::make_shared<RadiotapHeaderTxHolder>();
+  m_tx_header_1 = std::make_shared<RadiotapHeaderTxHolder>(m_profile.is_air);
+  m_tx_header_2 = std::make_shared<RadiotapHeaderTxHolder>(m_profile.is_air);
   {
     const auto settings = m_settings->snapshot();
     auto mcs_index = m_profile.is_air
@@ -2586,7 +2586,8 @@ void WBLink::wt_update_statistics() {
   const bool curr_rx_last_packet_status_good =
       elapsed_since_last_rx_packet_ms <= 5 * 1000;
   const auto bitfield = openhd::link_statistics::MonitorModeLinkBitfield{
-      (bool)curr_settings.wb_enable_stbc, (bool)curr_settings.wb_enable_ldpc,
+      m_tx_header_1->thread_safe_get().stbc_enabled(),
+      (bool)curr_settings.wb_enable_ldpc,
       (bool)curr_settings.wb_enable_short_guard,
       (bool)curr_rx_last_packet_status_good};
   stats.monitor_mode_link.bitfield =
