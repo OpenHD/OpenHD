@@ -53,6 +53,11 @@ target_link_libraries(OHDCommonLib PUBLIC nlohmann_json::nlohmann_json)
 find_package(Threads REQUIRED)
 target_link_libraries(OHDCommonLib PUBLIC Threads::Threads)
 target_link_libraries(OHDCommonLib PUBLIC ${CMAKE_DL_LIBS})
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_compile_definitions(OHDCommonLib PRIVATE OPENHD_SUPPORT_ZLIB)
+    target_link_libraries(OHDCommonLib PUBLIC ZLIB::ZLIB)
+endif()
 
 # Embedded sysroots without curses retain normal stdout logging.
 option(OPENHD_ENABLE_NCURSES "Build the interactive terminal dashboard" ON)
@@ -86,6 +91,7 @@ set(sources
     "src/openhd_profile.cpp"
     "src/openhd_platform.cpp"
     "src/openhd_spdlog.cpp"
+    "src/openhd_support_logs.cpp"
     "src/openhd_ncurses_ui.cpp"
     "src/openhd_reboot_util.cpp"
     "src/openhd_config.cpp"

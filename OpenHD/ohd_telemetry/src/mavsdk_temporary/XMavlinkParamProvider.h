@@ -30,6 +30,7 @@
 
 #include "openhd_settings_imp.h"
 #include "metadata_ftp.h"
+#include <future>
 #include "routing/MavlinkComponent.hpp"
 
 // mavsdk
@@ -67,6 +68,9 @@ class XMavlinkParamProvider : public MavlinkComponent {
   std::mutex _mutex{};
   std::vector<openhd::Setting> m_registered_settings;
   openhd::settings::MetadataFtpServer m_metadata_ftp;
+  std::future<std::string> m_support_log_task;
+  std::string m_support_log_cache;
+  std::chrono::steady_clock::time_point m_support_log_collected{};
   bool m_ready = false;
   void refresh_metadata();
   bool process_metadata(const mavlink_message_t& message);

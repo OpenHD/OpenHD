@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <unistd.h>
 
 const char* getVideoPath() { return "/tmp/"; }
@@ -17,7 +18,11 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path,
                      uint8_t client_component = 190) {
   openhd::settings::MetadataFtpClient client; client.start(path);
   while(client.active) {
-    auto request=client.poll(); require(bool(request),"Expected next FTP block");
+    auto request=client.poll(24);
+    if (!request) {
+      if (client.active) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+      continue;
+    }
     MavlinkMessage message;
     mavlink_msg_file_transfer_protocol_pack(255,client_component,&message.m,0,system,component,request->data());
     bool handled=false;
@@ -27,7 +32,10 @@ std::string download(XMavlinkParamProvider& provider,const std::string& path,
       openhd::settings::FtpPayload payload{}; std::copy_n(ftp.payload,251,payload.begin());
       handled=client.handle(payload);
     }
-    require(handled,"No FTP response");
+    if (!handled) {
+      require(path == "/openhd/support-log-v2" && (*request)[3] == 4,
+              "No FTP response");
+    }
   }
   require(client.success,"FTP transfer failed"); return client.content;
 }
@@ -41,6 +49,10 @@ int main(int argc,char** argv) {
     require(report.find("Support snapshot fixture for system " + std::to_string(system)) != std::string::npos,
             "The Air/Ground snapshot did not include a recent log");
     require(report.size() <= 24 * 1024, "Support snapshot exceeded the RF budget");
+    const auto detailed = download(support_provider, "/openhd/support-log-v2", system,
+                                   MAV_COMP_ID_ONBOARD_COMPUTER, MAV_COMP_ID_USER1);
+    require(!detailed.empty() && detailed.size() <= 96 * 1024,
+            "The detailed support snapshot was empty or exceeded the RF budget");
   }
   nlohmann::json debug={{"debug",false}}, display={{"supported",true},{"enabled",false},{"width",1920},{"height",1080},{"refresh_hz",60},{"connector","HDMI-A-1"}};
   display["active_mode_supported"]=true;

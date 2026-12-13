@@ -24,6 +24,7 @@
 #include "XMavlinkParamProvider.h"
 
 #include <openhd_spdlog.h>
+#include <openhd_support_logs.h>
 #include "openhd_settings_directories.h"
 #include "openhd_settings_registry.h"
 #include "openhd_sysutil_settings_adapter.h"
@@ -162,22 +163,44 @@ bool XMavlinkParamProvider::process_metadata(const mavlink_message_t& message) {
     // Expose an in-memory snapshot at one virtual path on Air and Ground.
     // The FTP server never resolves client input against the filesystem.
     constexpr char path[] = "/openhd/support-log.txt";
-    const bool support_log = request[3] == 4 &&
-        m_comp_id == MAV_COMP_ID_ONBOARD_COMPUTER &&
-        (request[4] == sizeof(path) || request[4] == sizeof(path) - 1) &&
-        std::memcmp(request.data() + 12, path, request[4]) == 0;
-    if (support_log) {
+    constexpr char full_path[] = "/openhd/support-log-v2";
+    const auto opens = [&](const char* name, size_t size) {
+      return request[3] == 4 && m_comp_id == MAV_COMP_ID_ONBOARD_COMPUTER &&
+          (request[4] == size || request[4] == size - 1) &&
+          std::memcmp(request.data() + 12, name, request[4]) == 0;
+    };
+    const bool full_log = opens(full_path, sizeof(full_path));
+    const char* support_log = full_log ? full_path : opens(path, sizeof(path)) ? path : nullptr;
+    if (full_log) {
+      const auto now = std::chrono::steady_clock::now();
+      if (m_support_log_task.valid() &&
+          m_support_log_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+          m_support_log_cache = m_support_log_task.get();
+        } catch (const std::exception&) {
+          m_support_log_cache = "System log collection failed.\n" + openhd::log::support_log_snapshot();
+        }
+        m_support_log_collected = now;
+      }
+      if (m_support_log_cache.empty() || now - m_support_log_collected >= std::chrono::seconds(30)) {
+        if (!m_support_log_task.valid())
+          m_support_log_task = std::async(std::launch::async, openhd::log::collect_support_logs);
+        // The client retries the open while the worker gathers logs.
+        return true;
+      }
+      m_metadata_ftp.files[full_path] = m_support_log_cache;
+    } else if (support_log) {
       m_metadata_ftp.files[path] = openhd::log::support_log_snapshot();
     } else if (request[3] == 4 || request[3] == 14) {
       // Only resolve capabilities when opening a snapshot, not for every chunk.
       refresh_metadata();
     }
-    if (const auto response=m_metadata_ftp.handle(message.sysid,message.compid,request,support_log)) {
+    if (const auto response=m_metadata_ftp.handle(message.sysid,message.compid,request,support_log != nullptr)) {
       mavlink_message_t out{};
       mavlink_msg_file_transfer_protocol_pack(m_sys_id,m_comp_id,&out,0,message.sysid,message.compid,response->data());
       _sender->send_message(out);
     }
-    if (support_log) m_metadata_ftp.files.erase(path);
+    if (support_log) m_metadata_ftp.files.erase(support_log);
     return true;
   }
   if (message.msgid==MAVLINK_MSG_ID_COMMAND_LONG) {
