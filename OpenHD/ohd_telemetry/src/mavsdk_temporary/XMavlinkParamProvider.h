@@ -68,9 +68,13 @@ class XMavlinkParamProvider : public MavlinkComponent {
   std::mutex _mutex{};
   std::vector<openhd::Setting> m_registered_settings;
   openhd::settings::MetadataFtpServer m_metadata_ftp;
-  std::future<std::string> m_support_log_task;
-  std::string m_support_log_cache;
-  std::chrono::steady_clock::time_point m_support_log_collected{};
+  struct DiagnosticSnapshot {
+    std::future<std::string> task;
+    std::string text;
+    std::chrono::steady_clock::time_point collected{};
+  };
+  DiagnosticSnapshot m_support_logs;
+  DiagnosticSnapshot m_usb_diagnostics;
   bool m_ready = false;
   void refresh_metadata();
   bool process_metadata(const mavlink_message_t& message);

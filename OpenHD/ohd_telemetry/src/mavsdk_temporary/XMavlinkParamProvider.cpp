@@ -164,31 +164,37 @@ bool XMavlinkParamProvider::process_metadata(const mavlink_message_t& message) {
     // The FTP server never resolves client input against the filesystem.
     constexpr char path[] = "/openhd/support-log.txt";
     constexpr char full_path[] = "/openhd/support-log-v2";
+    constexpr char usb_path[] = "/openhd/usb-diagnostics";
     const auto opens = [&](const char* name, size_t size) {
       return request[3] == 4 && m_comp_id == MAV_COMP_ID_ONBOARD_COMPUTER &&
           (request[4] == size || request[4] == size - 1) &&
           std::memcmp(request.data() + 12, name, request[4]) == 0;
     };
     const bool full_log = opens(full_path, sizeof(full_path));
-    const char* support_log = full_log ? full_path : opens(path, sizeof(path)) ? path : nullptr;
-    if (full_log) {
+    const bool usb = opens(usb_path, sizeof(usb_path));
+    const char* support_log = usb ? usb_path : full_log ? full_path : opens(path, sizeof(path)) ? path : nullptr;
+    if (full_log || usb) {
+      auto& snapshot = usb ? m_usb_diagnostics : m_support_logs;
       const auto now = std::chrono::steady_clock::now();
-      if (m_support_log_task.valid() &&
-          m_support_log_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      if (snapshot.task.valid() &&
+          snapshot.task.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
-          m_support_log_cache = m_support_log_task.get();
+          snapshot.text = snapshot.task.get();
         } catch (const std::exception&) {
-          m_support_log_cache = "System log collection failed.\n" + openhd::log::support_log_snapshot();
+          snapshot.text = usb ? "OpenHD USB diagnostics\nUSB collection failed.\n" :
+              "System log collection failed.\n" + openhd::log::support_log_snapshot();
         }
-        m_support_log_collected = now;
+        snapshot.collected = now;
       }
-      if (m_support_log_cache.empty() || now - m_support_log_collected >= std::chrono::seconds(30)) {
-        if (!m_support_log_task.valid())
-          m_support_log_task = std::async(std::launch::async, openhd::log::collect_support_logs);
-        // The client retries the open while the worker gathers logs.
+      const auto freshness = std::chrono::seconds(usb ? 3 : 30);
+      if (snapshot.text.empty() || now - snapshot.collected >= freshness) {
+        if (!snapshot.task.valid())
+          snapshot.task = std::async(std::launch::async,
+              usb ? openhd::log::collect_usb_diagnostics : openhd::log::collect_support_logs);
+        // The client retries the open while the worker gathers diagnostics.
         return true;
       }
-      m_metadata_ftp.files[full_path] = m_support_log_cache;
+      m_metadata_ftp.files[support_log] = snapshot.text;
     } else if (support_log) {
       m_metadata_ftp.files[path] = openhd::log::support_log_snapshot();
     } else if (request[3] == 4 || request[3] == 14) {
