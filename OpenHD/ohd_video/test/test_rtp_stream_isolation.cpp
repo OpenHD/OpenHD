@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -66,6 +67,92 @@ static bool check_access_unit_parts(bool hevc) {
   helper.abort_access_unit();
   return helper.feed_access_unit_part(slice.data(), slice.size(), 0x60, true) &&
          batches.size() == 6 && (batches.back().back()[1] & 0x80) != 0;
+}
+
+static bool check_hevc_recovery_headers() {
+  openhd::RTPHelper helper(true);
+  unsigned callbacks = 0;
+  bool valid = true;
+  const std::vector<uint8_t> expected{
+      48 << 1, 1, 0, 3, 0x40, 1, 0x80, 0, 3, 0x42, 1, 0x80,
+      0, 3, 0x44, 1, 0x80, 0, 6, 0x4e, 1, 6, 1, 0xc4, 0x80};
+  helper.set_out_cb([&](const auto& packets) {
+    ++callbacks;
+    if (packets.size() != 2) {
+      valid = false;
+      return;
+    }
+    const auto& ap = *packets.front();
+    const auto& picture = *packets.back();
+    valid = valid && ap.size() == 12 + expected.size() &&
+            std::equal(expected.begin(), expected.end(), ap.begin() + 12) &&
+            (ap[1] & 128) == 0 && picture.size() == 15 &&
+            picture[12] == 0x02 && (picture[1] & 128) != 0 &&
+            std::equal(ap.begin() + 4, ap.begin() + 8, picture.begin() + 4);
+  });
+  const uint8_t headers[]{0, 0, 0, 1, 0x40, 1, 0x80, 0, 0, 0, 1, 0x42,
+                          1, 0x80, 0, 0, 0, 1, 0x44, 1, 0x80};
+  const uint8_t frame[]{0, 0, 0, 1, 0x4e, 1, 6, 1, 0xc4, 0x80,
+                        0, 0, 0, 1, 0x02, 1, 0x80};
+  helper.feed_multiple_nalu(headers, sizeof(headers));
+  for (int i = 0; i < 10; ++i)
+    helper.feed_multiple_nalu(frame, sizeof(frame), true);
+  return valid && callbacks == 10;
+}
+
+static bool check_hevc_prefix_fallback() {
+  openhd::RTPHelper helper(true);
+  std::vector<std::vector<uint8_t>> received;
+  helper.set_out_cb([&](const auto& packets) {
+    for (const auto& p : packets)
+      received.emplace_back(p->begin() + 12, p->end());
+  });
+  // An oversized SPS or different temporal ID must not absorb a pending
+  // prefix. The final lone PPS must also be flushed before the next input.
+  std::vector<uint8_t> large_sps(512, 0x80);
+  large_sps[0] = 0x42;
+  large_sps[1] = 1;
+  const std::vector<std::vector<uint8_t>> expected{
+      {0x40, 1, 0x80}, large_sps, {0x44, 1, 0x80},
+      {0x4e, 2, 0x80}, {0x44, 1, 0x80}};
+  std::vector<uint8_t> input;
+  for (const auto& nal : expected) {
+    input.insert(input.end(), {0, 0, 0, 1});
+    input.insert(input.end(), nal.begin(), nal.end());
+  }
+  helper.feed_nalu(input.data(), input.size());
+  return received == expected;
+}
+
+static bool check_hevc_fragments() {
+  openhd::RTPHelper helper(true);
+  const int capacity = rtp_packet_getsize() - 15;  // 12 RTP + 3 HEVC FU
+  std::vector<std::vector<uint8_t>> batch;
+  helper.set_out_cb([&](const auto& packets) {
+    for (const auto& packet : packets) batch.push_back(*packet);
+  });
+  // Smallest fragmented NAL, exact multiples, and an uneven final fragment.
+  for (int bytes : {capacity + 2, 2 * capacity, 3 * capacity + 1}) {
+    std::vector<uint8_t> nal{0, 0, 0, 1, 0x26, 1};
+    for (int i = 0; i < bytes; ++i) nal.push_back(1 + i % 255);
+    batch.clear();
+    helper.feed_nalu(nal.data(), nal.size());
+    const size_t count = (bytes + capacity - 1) / capacity;
+    if (batch.size() != count) return false;
+    size_t offset = 6;
+    for (size_t i = 0; i < count; ++i) {
+      const auto& p = batch[i];
+      const size_t size = bytes / count + (i < bytes % count);
+      const bool last = i + 1 == count;
+      const int flags = (i == 0 ? 128 : 0) | (last ? 64 : 0);
+      if (p.size() != 15 + size || p[12] != (49 << 1) || p[13] != 1 ||
+          p[14] != (flags | 19) || bool(p[1] & 128) != last ||
+          !std::equal(p.begin() + 15, p.end(), nal.begin() + offset))
+        return false;
+      offset += size;
+    }
+  }
+  return true;
 }
 
 int main() {
@@ -149,5 +236,11 @@ int main() {
   const bool avc_parts = check_access_unit_parts(false);
   const bool hevc_parts = check_access_unit_parts(true);
   std::cout << "AVC parts=" << avc_parts << " HEVC parts=" << hevc_parts << '\n';
-  return corrupt == 0 && grouped && clock_ok && recovery_grouped && avc_parts && hevc_parts ? 0 : 1;
+  const bool hevc_recovery = check_hevc_recovery_headers() && check_hevc_prefix_fallback();
+  const bool hevc_fragments = check_hevc_fragments();
+  std::cout << "HEVC recovery=" << hevc_recovery
+            << " HEVC fragments=" << hevc_fragments << '\n';
+  const bool ok = corrupt == 0 && grouped && clock_ok && recovery_grouped &&
+                  avc_parts && hevc_parts && hevc_recovery && hevc_fragments;
+  return ok ? 0 : 1;
 }
