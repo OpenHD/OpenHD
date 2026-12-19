@@ -81,13 +81,16 @@ inline std::string image_release_row(std::string_view release) {
 // The release of the image OpenHD runs on; empty when it was not installed
 // from a release image (a package update or a build of its own).
 inline std::string get_image_release(const char* file = IMAGE_RELEASE_FILE) {
-  std::array<char, 128> line{};
+  std::array<char, 256> buffer{};
   std::FILE* in = std::fopen(file, "r");
   if (in == nullptr) return {};
-  const bool read = std::fgets(line.data(), static_cast<int>(line.size()), in) != nullptr;
+  const std::size_t size = std::fread(buffer.data(), 1, buffer.size(), in);
   std::fclose(in);
-  if (!read) return {};
-  return std::string(image_release_from_text(line.data()));
+  // Counted, so that a NUL byte makes the name invalid instead of ending it
+  const std::string_view text(buffer.data(), size);
+  // A first line that does not fit is no release name; its start could be one
+  if (size == buffer.size() && text.find('\n') == std::string_view::npos) return {};
+  return std::string(image_release_from_text(text));
 }
 
 }  // namespace openhd

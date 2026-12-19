@@ -79,6 +79,16 @@ int main() {
   openhd::append_image_release_param(params, "/nonexistent/image-release");
   if (params.size() != 1) throw std::runtime_error("expected no further param");
 
+  // The whole first line counts, not the part before a NUL byte or a buffer end
+  std::ofstream(file) << std::string("OpenHD-3.0.0\0-dev.1234\n", 23);
+  expect(openhd::get_image_release(file.c_str()), "");
+  std::ofstream(file) << "OpenHD-3.0.0" << std::string(115, ' ') << "-dev.1234\n";
+  expect(openhd::get_image_release(file.c_str()), "");
+  std::ofstream(file) << "OpenHD-3.0.0" << std::string(300, ' ') << "-dev.1234\n";
+  expect(openhd::get_image_release(file.c_str()), "");
+  std::ofstream(file) << std::string(120, ' ') << "OpenHD-3.0.0\n" << std::string(300, 'x');
+  expect(openhd::get_image_release(file.c_str()), "3.0.0");
+
   std::ofstream(file) << "";
   expect(openhd::get_image_release(file.c_str()), "");
   std::remove(file.c_str());
