@@ -28,6 +28,7 @@
 #include <map>
 #include <sstream>
 
+#include "openhd_image_release.h"
 #include "openhd_spdlog.h"
 
 std::vector<openhd::Setting> openhd::testing::create_dummy_camera_settings() {
@@ -86,6 +87,15 @@ openhd::Setting openhd::create_read_only_string(const std::string& id,
   }
   auto cb = [](const std::string&, const std::string&) { return false; };
   return Setting{id, openhd::StringSetting{value, cb}, nullptr, true};
+}
+
+void openhd::append_image_release_param(std::vector<Setting>& ret,
+                                        const char* file) {
+  const auto image_release = get_image_release(file);
+  const auto release = image_release_for_setting(image_release);
+  if (!release.empty()) {
+    ret.push_back(create_read_only_string("IMAGE_RELEASE", std::string(release)));
+  }
 }
 
 openhd::Setting openhd::create_read_only_int(const std::string& id, int value) {

@@ -46,6 +46,7 @@
 #include "openhd_config.h"
 #include "openhd_global_constants.hpp"
 #include "openhd_sock.h"
+#include "openhd_image_release.h"
 #include "openhd_util_filesystem.h"
 #include "video_crypto.h"
 #include "wb_link.h"
@@ -678,6 +679,7 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   };
   ret.push_back(
       openhd::create_read_only_string("PRIMARY_LINK", get_primary_link()));
+  openhd::append_image_release_param(ret, openhd::IMAGE_RELEASE_FILE);
   std::string active_links;
   if (m_multi_link) {
     for (const auto& name : m_multi_link->link_names()) {
