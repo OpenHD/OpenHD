@@ -55,10 +55,13 @@ The portable ZIP installs no service or driver.
 **QOpenHD** displays video, aircraft positions and telemetry. Online map requests
 reveal the requested area and IP address to the selected provider. Depending
 on your settings these can include [OpenStreetMap](https://osmfoundation.org/wiki/Privacy_Policy)
-and [Mapbox](https://www.mapbox.com/legal/privacy). Internet aircraft lookup
-can send the search coordinates and radius to [adsb.lol](https://www.adsb.lol/).
-IP-based location lookup contacts [IPWhois](https://ipwhois.io/).
-Use offline maps and disable internet aircraft lookup to avoid those requests.
+and [Mapbox](https://www.mapbox.com/legal/privacy). Place searches send your
+query to OpenStreetMap's Nominatim service. Internet aircraft lookup sends
+the search coordinates and radius to [adsb.lol](https://www.adsb.lol/docs/privacy-license).
+When the map or ADS-B is enabled, QOpenHD can automatically request an
+approximate location from [IPWhois](https://ipwhois.io/privacy) if aircraft
+GPS and device location are unavailable. Turn off both the map and ADS-B to
+disable that fallback. Avoid online place searches to keep search terms local.
 Connecting a fleet account also exchanges data with the selected fleet service.
 See the [QOpenHD privacy policy](https://openhdfpv.org/privacy/).
 
