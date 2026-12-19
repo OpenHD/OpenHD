@@ -1,4 +1,9 @@
-# Windows ground dashboard
+# OpenHD Windows ground backend
+
+The 64-bit Windows ZIP contains the receiver, a terminal dashboard and its
+runtime libraries. Use QOpenHD or another compatible viewer to display video.
+Check the build label and the [Code signing policy](https://github.com/OpenHD/OpenHD/blob/dev-release/docs/code-signing.md)
+before running a download. Only use test-signed builds for internal checks.
 
 Extract the portable ZIP and double-click **openhd_ground.exe**. No command-line
 arguments are needed. This is the native Devourer ground backend with the same
@@ -59,6 +64,14 @@ crypto. The local Settings menu configures the Windows ground backend; it does
 not change air-unit settings remotely. Actual RF, video and telemetry operation
 still needs a compatible adapter and a matching air unit.
 
+## Removal
+
+Quit with **Q**, then remove the extracted directory. To remove saved data,
+delete only `%APPDATA%\OpenHD\ground.json` and any ground logs you no longer
+need from `%APPDATA%\OpenHD\logs`. Other OpenHD applications may share this
+directory. If you changed the Wi-Fi adapter driver, restore the original
+driver separately to use the adapter for ordinary Wi-Fi again.
+
 ## Build
 
 Use a 64-bit MSYS2 UCRT64 shell:
@@ -79,27 +92,30 @@ keep the packaged libusb, libsodium, libstdc++, libgcc and libwinpthread DLLs
 beside the executable. Normal Linux builds keep their existing entry point and
 startup behavior.
 
-## Automatic SignPath test signing
+## SignPath signing
 
-The **Windows ground backend** workflow on `openhd-3.0` already builds, tests,
-and packages the Windows executable. Every push to `openhd-3.0` in the canonical
-repository and every manual run automatically requests test signing. Pull requests
+The **Windows ground backend** workflow builds, tests and packages the Windows
+executable. Pushes to `dev-release` in the canonical repository request test
+signing. Manual runs offer `test` (default) or `release`. Pull requests
 and forks produce only `openhd-windows-ground-Unsigned`, without signing credentials.
 The additional job signs only `openhd_ground.exe`, verifies
-its timestamped signature against the configured test certificate, then publishes
-`openhd-windows-ground-Test-Signed` with the runtime DLLs and documentation.
-This is an experimental build signed by a test certificate, not a publicly
-trusted production release. It does not activate the pending release certificate.
+its timestamped signature and packages it with runtime DLLs and documentation.
+Use `openhd-windows-ground-Test-Signed` only for internal verification.
+Public releases require a valid `release-signing` policy, manual approval and
+normal Windows trust. Only `openhd-windows-ground-Signed` is eligible for release.
 Missing signing configuration or a rejected signing request fails the signing job;
 there is no silent fallback to a successful unsigned build.
 
 Required setup in the existing OpenHD SignPath project and GitHub repository:
 
-1. Add an artifact configuration with slug `windows-ground-test`, using
-   `.github/signpath/windows-ground-test.xml`. This test configuration accepts
-   the uploaded ZIP containing only our executable, leaving upstream DLLs unsigned.
-2. Give the CI submitter access to the `test-signing` policy, and store its token
-   in the repository Actions secret `SIGNPATH_API_TOKEN`.
+1. Create `windows-ground` from `.github/signpath/windows-ground.xml`. It
+   requires the product name `OpenHD` and the numeric major, minor, patch and
+   workflow run number. Set the repository variable `SIGNPATH_GROUND_METADATA_ENABLED`
+   to `true` once the configuration exists. Until then only test signing uses
+   `windows-ground-test`. Release signing always requires `windows-ground`.
+   Verify a strict test request before retiring the old configuration.
+2. Give the CI submitter access to the appropriate policy and make the Actions
+   secret `SIGNPATH_API_TOKEN` available to this repository.
 3. Export the public test certificate as DER, base64-encode it, and store it in
    the repository Actions variable `SIGNPATH_TEST_CERTIFICATE_BASE64`.
 
@@ -125,18 +141,3 @@ Use `--help` for overrides, `--config FILE` for another saved profile and
 Windows bus numbering can change between libusb contexts, so prefer automatic
 selection or stable VID/PID selection for a single adapter. Ambiguous identical
 adapters are refused without resetting either one.
-# SignPath signing
-
-Pushes to `openhd-3.0` request a test signature. Manual Windows ground workflow
-runs select `test` (default) or `release`. Production signing requires SignPath
-to issue the production certificate and activate `release-signing` first.
-Both modes use the `windows-ground-test` artifact configuration, which signs
-only `openhd_ground.exe` inside the GitHub artifact ZIP. The configuration name
-is retained for compatibility. Third-party runtime DLLs remain unchanged.
-
-Configure organization secret `SIGNPATH_API_TOKEN` for this repository and
-repository variable `SIGNPATH_TEST_CERTIFICATE_BASE64` with the public DER test
-certificate encoded as base64. Test trust is installed only in the ephemeral
-GitHub-hosted runner; release verification uses normal Windows trust. Both
-modes require a valid timestamped signature. Failed signing fails the job.
-

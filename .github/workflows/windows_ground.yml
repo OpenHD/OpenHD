@@ -37,7 +37,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libsodium
             mingw-w64-ucrt-x86_64-pdcurses
       - name: Configure
-        run: cmake -S OpenHD -B out/windows-ground -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENHD_PORTABLE_GROUND=ON -Dsodium_DIR="$(cygpath -m "$MINGW_PREFIX")"
+        run: cmake -S OpenHD -B out/windows-ground -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENHD_PORTABLE_GROUND=ON -DOPENHD_WINDOWS_BUILD="$GITHUB_RUN_NUMBER" -Dsodium_DIR="$(cygpath -m "$MINGW_PREFIX")"
       - name: Build
         run: cmake --build out/windows-ground --target openhd_ground test_ground_udp test_ground_pipeline test_ground_rx_worker test_ground_dashboard test_ground_app -j 4
       - name: Test
@@ -49,6 +49,7 @@ jobs:
           cp "$MINGW_PREFIX"/bin/{libusb-1.0,libstdc++-6,libgcc_s_seh-1,libwinpthread-1}.dll out/windows-ground-package/
           cp "$MINGW_PREFIX"/bin/libsodium-*.dll out/windows-ground-package/
           cp docs/windows-ground.md out/windows-ground-package/README.md
+          cp docs/code-signing.md out/windows-ground-package/
           cp LICENSE out/windows-ground-package/
           cp -r "$MINGW_PREFIX"/share/licenses/{libusb,libsodium} out/windows-ground-package/
       - uses: actions/upload-artifact@v7
@@ -61,6 +62,9 @@ jobs:
     name: Sign Windows ground backend
     env:
       SIGNING_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.signing_mode || 'test' }}
+      # Use the existing test-only configuration until the strict XML is deployed.
+      # A release always requires the metadata-restricted configuration.
+      STRICT_METADATA: ${{ inputs.signing_mode == 'release' || vars.SIGNPATH_GROUND_METADATA_ENABLED == 'true' }}
     if: github.repository == 'OpenHD/OpenHD' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: ground
     runs-on: windows-latest
@@ -86,6 +90,16 @@ jobs:
         with:
           name: openhd-windows-ground-Unsigned
           path: out/windows-ground-package
+      - name: Check Windows product metadata
+        shell: pwsh
+        run: |
+          $info = (Get-Item -LiteralPath 'out/windows-ground-package/openhd_ground.exe').VersionInfo
+          if ($info.ProductName -cne 'OpenHD' -or $info.ProductVersion -notmatch '^\d+\.\d+\.\d+\.\d+$' -or
+              $info.ProductVersion -ne $info.FileVersion -or $info.ProductPrivatePart -ne [int]$env:GITHUB_RUN_NUMBER) {
+            throw 'Unexpected OpenHD product name or version'
+          }
+          "GROUND_VERSION=$($info.ProductVersion)" >> $env:GITHUB_ENV
+          Write-Host "OpenHD $($info.ProductVersion), metadata restrictions enabled: $env:STRICT_METADATA"
       - name: Upload executable for origin-verified signing
         id: unsigned
         uses: actions/upload-artifact@v4
@@ -101,7 +115,9 @@ jobs:
           organization-id: 630b3214-208a-4670-bfa3-1955f878b88c
           project-slug: OpenHD
           signing-policy-slug: ${{ env.SIGNING_MODE == 'release' && 'release-signing' || 'test-signing' }}
-          artifact-configuration-slug: windows-ground-test
+          artifact-configuration-slug: ${{ env.STRICT_METADATA == 'true' && 'windows-ground' || 'windows-ground-test' }}
+          parameters: >-
+            ${{ env.STRICT_METADATA == 'true' && format('version: "{0}"', env.GROUND_VERSION) || '' }}
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 1800
@@ -123,7 +139,7 @@ jobs:
             -SigningMode $env:SIGNING_MODE -ExpectedSignerThumbprint $thumbprint
           Copy-Item -LiteralPath out/signed-ground/openhd_ground.exe -Destination out/windows-ground-package/openhd_ground.exe -Force
           if ($env:SIGNING_MODE -eq 'test') {
-            'Experimental test-signed build. The certificate is not publicly trusted. Not a production release.' |
+            'Test-signed build for internal verification only. The certificate is not publicly trusted.' |
               Set-Content out/windows-ground-package/TEST-SIGNED.txt
           }
       - uses: actions/upload-artifact@v4
