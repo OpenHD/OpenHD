@@ -126,7 +126,7 @@ jobs:
             --exclude-throw-branches --exclude-unreachable-branches
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@v6
+        uses: SonarSource/sonarqube-scan-action@v9
         with:
           # Sources, compile commands and coverage come from
           # sonar-project.properties.
