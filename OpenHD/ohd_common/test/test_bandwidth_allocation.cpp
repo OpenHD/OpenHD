@@ -71,6 +71,11 @@ int main() {
     auto selected = routes.update(eth, 24000);
     assert(selected && selected->transport == eth &&
            selected->primary_queue_cap_kbits == cap);
+    // Independent queues can each constrain the same primary encoder.
+    assert(routes.update(eth, 24000, 7000)->primary_queue_cap_kbits == 7000);
+    assert(routes.update(eth, 24000, 9000)->primary_queue_cap_kbits == cap);
+    assert(routes.update(eth, 24000, cap)->primary_queue_cap_kbits == cap);
+    assert(routes.update(eth, 24000)->primary_queue_cap_kbits == cap);
     auto primary = camera(0, 60), secondary = camera(1, 40);
     Consumer telemetry{10, wifi, Priority::Essential, Control::Fixed,
                        true, true, 20};

@@ -40,6 +40,28 @@ bool contains(const std::filesystem::path& path, const char* message) {
                              std::istreambuf_iterator<char>()};
   return contents.find(message) != std::string::npos;
 }
+bool check_devourer_failures(const std::filesystem::path& root) {
+  using openhd::log::prepare_devourer_log;
+  const auto dir = root / "sparse";
+  const auto active = dir / "devourer.log";
+  const auto backup = dir / "devourer.log.1";
+  // A trailing slash and an explicit current directory are valid.
+  if (prepare_devourer_log(dir / "." / "").empty()) return false;
+  if (!prepare_devourer_log(root / std::string(512, 'x')).empty()) return false;
+  std::ofstream(active) << "keep";
+  std::filesystem::create_hard_link(active, dir / "link");
+  if (!prepare_devourer_log(dir).empty()) return false;
+  std::filesystem::remove(dir / "link");
+  std::filesystem::resize_file(active, 10 * 1024 * 1024);
+  // A missing generation is fine, but never overwrite a directory.
+  std::filesystem::create_directory(dir / "devourer.log.3");
+  std::ofstream(dir / "devourer.log.2") << "archive";
+  if (!prepare_devourer_log(dir).empty() || !contains(active, "keep")) return false;
+  std::filesystem::remove(dir / "devourer.log.3");
+  if (prepare_devourer_log(dir) != active.string()) return false;
+  return contains(backup, "keep") && contains(dir / "devourer.log.3", "archive");
+}
+
 bool check_devourer_rotation(const std::filesystem::path& root) {
   using openhd::log::prepare_devourer_log;
   const auto dir = root / "rotation";
@@ -73,7 +95,8 @@ int main(int argc, char *argv[]) {
     setVideoPath(recordings);
     char scratch[] = "/tmp/openhd-log-test-XXXXXX";
     if (!::mkdtemp(scratch)) return 1;
-    const bool passed = check_devourer_rotation(std::filesystem::canonical(scratch));
+    const auto root = std::filesystem::canonical(scratch);
+    const bool passed = check_devourer_rotation(root) && check_devourer_failures(root);
     std::filesystem::remove_all(scratch);
     if (!passed) return 1;
   }
