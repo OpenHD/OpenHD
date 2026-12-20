@@ -49,6 +49,7 @@
 #include "openhd_spdlog.h"
 #include "openhd_util_time.h"
 #include "subframe_tx_queue.h"
+#include "wb_auto_rate.h"
 #include "wb_link_helper.h"
 #include "wb_link_manager.h"
 #include "wb_link_settings.h"
@@ -116,7 +117,8 @@ class WBLink : public OHDLink {
   // be able to reason about weather the given change will be successfully or
   // not beforehand.
   bool request_set_frequency(int frequency);
-  bool schedule_air_channel_change(int frequency, int channel_width);
+  bool schedule_air_channel_change(int frequency, int channel_width,
+                                   bool automatic = false);
   // Channel width / bandwidth is local to the air, and can be changed without
   // synchronization due to 20Mhz management packets
   bool request_set_air_tx_channel_width(int channel_width);
@@ -169,6 +171,13 @@ class WBLink : public OHDLink {
   void wt_update_statistics();
   // Do rate adjustments, does nothing if variable bitrate is disabled
   void wt_perform_rate_adjustment();
+  void wt_auto_rate();
+  openhd::wb::AutoRate m_auto_rate;
+  std::atomic<int> m_auto_mcs{-1};
+  std::atomic<int> m_auto_fec{-1};
+  int effective_video_fec() const;
+  int m_auto_last_drops = 0;
+  std::chrono::steady_clock::time_point m_auto_next_restore{};
   void wt_gnd_perform_channel_management();
   void wt_gnd_recover_channel_width();
   void wt_air_perform_frequency_retry();

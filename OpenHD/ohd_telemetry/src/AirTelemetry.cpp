@@ -22,6 +22,7 @@
  ******************************************************************************/
 
 #include "AirTelemetry.h"
+#include "video_feedback_uart.h"
 
 #include "endpoints/SerialPortDiscovery.h"
 
@@ -213,6 +214,14 @@ AirTelemetry::AirTelemetry(bool ignoreSerial)
 }
 
 AirTelemetry::~AirTelemetry() {
+  // Ground requests can still arrive while the tethered TCP server is being
+  // shut down. Drain all senders while their destinations are still alive.
+  if (m_wb_endpoint) m_wb_endpoint->registerCallback(nullptr);
+  if (m_tcp_server) m_tcp_server->registerCallback(nullptr);
+  if (m_openhd_uart_serial) m_openhd_uart_serial->disable();
+  if (m_fc_serial) m_fc_serial->disable();
+  m_wb_endpoint.reset();
+  m_tcp_server.reset();
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
 }
 
@@ -1004,7 +1013,16 @@ void AirTelemetry::setup_openhd_uart_telemetry() {
         if (!messages.empty()) {
           openhd::SecondaryTelemetryStatus::instance().note_received("UART");
         }
-        auto filtered = m_uart_deduplicator.filter_and_mark(messages);
+        std::vector<MavlinkMessage> ordinary;
+        for (const auto& msg : messages) {
+          openhd::VideoFeedback v;
+          if (openhd::unpack_video_feedback(msg, v))
+            openhd::VideoFeedbackPort::air().deliver(v);
+          else
+            ordinary.push_back(msg);
+        }
+        if (ordinary.empty()) return;
+        auto filtered = m_uart_deduplicator.filter_and_mark(ordinary);
         if (!filtered.empty()) {
           this->on_messages_ground_unit(filtered);
         }

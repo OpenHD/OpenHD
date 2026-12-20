@@ -382,6 +382,138 @@
           "value": 1
         }
       ],
+      "description": "Requires Fast video repair and automatic video bitrate. Adjusts MCS 0 to 5, width 20 or 40 MHz and video FEC 10 to 40% using Ground loss reports. RC control, FHSS and adaptive channels take priority.",
+      "group": "General",
+      "hidden": true,
+      "id": "WB_AUTO_RATE",
+      "label": "Auto MCS, width and FEC",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": false,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
+          "label": "Disable",
+          "value": 0
+        },
+        {
+          "label": "Enable",
+          "value": 1
+        }
+      ],
+      "description": "Air supports receiver-assisted rate control.",
+      "group": "General",
+      "hidden": true,
+      "id": "WB_AUTO_CAP",
+      "label": "Automatic rate support",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": true,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
+          "label": "Disable",
+          "value": 0
+        },
+        {
+          "label": "Enable",
+          "value": 1
+        }
+      ],
+      "description": "Send fast repair requests and automatic rate reports exclusively over the OpenHD telemetry UART. Requires a working UART on both ends. No automatic radio fallback.",
+      "group": "General",
+      "hidden": true,
+      "id": "WB_UART_FB",
+      "label": "Video feedback via UART only",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": false,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
+          "label": "Disable",
+          "value": 0
+        },
+        {
+          "label": "Enable",
+          "value": 1
+        }
+      ],
+      "description": "Air accepts video feedback from the OpenHD telemetry UART.",
+      "group": "General",
+      "hidden": true,
+      "id": "WB_UART_CAP",
+      "label": "Video feedback via UART support",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": true,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
+          "label": "Disable",
+          "value": 0
+        },
+        {
+          "label": "Enable",
+          "value": 1
+        }
+      ],
+      "description": "Request up to two fragments after FEC on primary video. Air skips late repairs and prioritizes new video. Requires a return link.",
+      "group": "General",
+      "hidden": true,
+      "id": "WB_FAST_REPAIR",
+      "label": "Fast video repair",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": false,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
+          "label": "Disable",
+          "value": 0
+        },
+        {
+          "label": "Enable",
+          "value": 1
+        }
+      ],
+      "description": "Air supports deadline-limited video repair.",
+      "group": "General",
+      "hidden": true,
+      "id": "WB_REPAIR_CAP",
+      "label": "Fast video repair support",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": true,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
+          "label": "Disable",
+          "value": 0
+        },
+        {
+          "label": "Enable",
+          "value": 1
+        }
+      ],
       "description": "Enable ARQ retransmission for video packets. Requires restart to take effect.",
       "group": "General",
       "hidden": true,

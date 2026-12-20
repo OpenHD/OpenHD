@@ -59,7 +59,8 @@ void MEndpoint::sendMessages(const std::vector<MavlinkMessage>& messages) {
 }
 
 void MEndpoint::registerCallback(MAV_MSG_CALLBACK cb) {
-  if (m_callback != nullptr) {
+  std::lock_guard<std::mutex> lock(m_callback_mutex);
+  if (cb && m_callback != nullptr) {
     // this might be a common programming mistake - you can only register one
     // callback here
     openhd::log::get_default()->warn("Overwriting already existing callback");
@@ -120,6 +121,7 @@ void MEndpoint::onNewMavlinkMessages(std::vector<MavlinkMessage> messages) {
   // receive:{}",messages.size());
   lastMessage = std::chrono::steady_clock::now();
   m_n_messages_received += messages.size();
+  std::lock_guard<std::mutex> lock(m_callback_mutex);
   if (m_callback != nullptr) {
     const auto begin = std::chrono::steady_clock::now();
     m_callback(messages);

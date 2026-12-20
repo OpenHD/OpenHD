@@ -187,6 +187,11 @@ struct WBLinkSettings {
   // Enable ARQ retransmission (standard: disabled)
   bool wb_enable_retransmission = false;
   // Enable ARQ retransmission for specific packet types
+  bool wb_fast_repair = false;
+  bool wb_auto_rate = false;
+  bool wb_uart_feedback = false;
+  // Transient Air state. Persist the operator's width even during auto mode.
+  int wb_manual_width = 0;
   bool wb_enable_retransmission_video = false;
   bool wb_enable_retransmission_telemetry = false;
   bool wb_enable_retransmission_rc = false;

@@ -162,7 +162,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(
     enable_wb_video_variable_bitrate, wb_enable_listen_only_mode, wb_pit_mode,
     wb_dev_air_set_high_retransmit_count, wb_enable_redundant_tx,
     wb_enable_adaptive_channel, wb_enable_esp_analyse, wb_enable_fhss, wb_fhss_slot_ms,
-    wb_enable_retransmission, wb_enable_retransmission_video,
+    wb_enable_retransmission, wb_fast_repair, wb_auto_rate, wb_uart_feedback, wb_enable_retransmission_video,
     wb_enable_retransmission_telemetry, wb_enable_retransmission_rc,
     wb_retransmission_history_video_ms, wb_retransmission_history_telemetry_ms,
     wb_retransmission_history_rc_ms, wb_retransmission_request_retries,
@@ -266,6 +266,9 @@ std::optional<WBLinkSettings> openhd::WBLinkSettingsHolder::impl_deserialize(
         parsed.value("wb_fhss_slot_ms", settings.wb_fhss_slot_ms);
     settings.wb_enable_retransmission = parsed.value(
         "wb_enable_retransmission", settings.wb_enable_retransmission);
+    settings.wb_uart_feedback = parsed.value("wb_uart_feedback", false);
+    settings.wb_auto_rate = parsed.value("wb_auto_rate", false);
+    settings.wb_fast_repair = parsed.value("wb_fast_repair", false);
     settings.wb_enable_retransmission_video =
         parsed.value("wb_enable_retransmission_video",
                      settings.wb_enable_retransmission_video);
@@ -339,7 +342,9 @@ std::string WBLinkSettingsHolder::imp_serialize(
     saved[rc_profile_keys[3]] = data.wb_bw_rc_ranges;
     return saved.dump(4);
   }
-  const nlohmann::json tmp = data;
+  nlohmann::json tmp = data;
+  if (data.wb_manual_width)
+    tmp["wb_air_tx_channel_width"] = data.wb_manual_width;
   return tmp.dump(4);
 }
 

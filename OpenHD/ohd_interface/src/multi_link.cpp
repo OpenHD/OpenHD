@@ -66,7 +66,7 @@ void MultiLink::clear_links() {
     }
     endpoint->link->register_on_receive_video_data_cb(nullptr);
     endpoint->link->register_on_receive_telemetry_data_cb(nullptr);
-    endpoint->link->m_audio_data_rx_cb = nullptr;
+    endpoint->link->register_on_receive_audio_data_cb(nullptr);
     stop_endpoint(endpoint);
   }
 }
@@ -116,14 +116,14 @@ void MultiLink::add_link(std::string name, std::shared_ptr<OHDLink> link) {
           gate->owner->on_receive_telemetry_data(std::move(data));
         }
       });
-  link->m_audio_data_rx_cb = [gate](const uint8_t* data, int data_len) {
+  link->register_on_receive_audio_data_cb([gate](const uint8_t* data, int data_len) {
     std::lock_guard<std::mutex> lock(gate->mutex);
     if (gate->owner && !gate->owner->is_duplicate_data(
                            data, data_len, gate->owner->m_recent_audio,
                            kDataDuplicateLifetime)) {
       gate->owner->on_receive_audio_data(data, data_len);
     }
-  };
+  });
 }
 
 void MultiLink::remove_link(const std::shared_ptr<OHDLink>& link) {
@@ -141,7 +141,7 @@ void MultiLink::remove_link(const std::shared_ptr<OHDLink>& link) {
   }
   removed->link->register_on_receive_video_data_cb(nullptr);
   removed->link->register_on_receive_telemetry_data_cb(nullptr);
-  removed->link->m_audio_data_rx_cb = nullptr;
+  removed->link->register_on_receive_audio_data_cb(nullptr);
   if (removed->name != "WIFIBROADCAST") {
     openhd::SecondaryTelemetryStatus::instance().set_configured(removed->name,
                                                                 false);

@@ -109,6 +109,27 @@ bool SerialEndpoint::sendMessagesImpl(
   return accepted;  // accepted by the queue, not proof of physical transmission
 }
 
+bool SerialEndpoint::try_video_feedback(const MavlinkMessage& msg, bool report) {
+  std::unique_lock<std::mutex> lock(m_tx_mutex, std::try_to_lock);
+  if (!lock || TAG != "openhd_uart" || _stop_requested || m_fd < 0 ||
+      m_tx_link_failed || m_options.baud_rate <= 0) return false;
+  const auto now = SerialTxQueue::Clock::now();
+  // 30 bytes at 8N1. Limit requests to about 15% of line speed. Reports
+  // may still go through when a request would already miss its deadline.
+  if (!report && (now < m_next_feedback || m_options.baud_rate < 38400))
+    return false;
+  if (!m_tx_queue.push_feedback(msg, now, m_connection_generation.load(), report))
+    return false;
+  m_next_feedback = now + std::chrono::microseconds(2000000000 / m_options.baud_rate);
+  m_tx_cv.notify_one();
+  return true;
+}
+
+bool SerialEndpointManager::try_video_feedback(const MavlinkMessage& msg, bool report) {
+  std::unique_lock<std::mutex> lock(m_serial_endpoint_mutex, std::try_to_lock);
+  return lock && m_serial_endpoint && m_serial_endpoint->try_video_feedback(msg, report);
+}
+
 void SerialEndpoint::write_loop() {
   auto last_log = std::chrono::steady_clock::now();
   while (!_stop_requested) {

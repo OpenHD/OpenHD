@@ -385,6 +385,7 @@ target_link_libraries(test_wifi_commands OHDInterfaceLib)
 add_executable(test_wifi_set_channel test/test_wifi_set_channel.cpp)
 target_link_libraries(test_wifi_set_channel OHDInterfaceLib)
 
+add_executable(test_wb_auto_rate EXCLUDE_FROM_ALL test/test_wb_auto_rate.cpp)
 add_executable(test_wb_link_rate_helper test/test_wb_link_rate_helper.cpp)
 target_link_libraries(test_wb_link_rate_helper OHDInterfaceLib)
 
