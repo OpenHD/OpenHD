@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 
@@ -32,7 +33,12 @@ class AutoRate {
                 bool wide, bool congested) {
     using namespace std::chrono_literals;
     Target result{std::clamp(current, 0, 5), width};
+    // A worker tick between reports may be the only indication of a
+    // dropped frame. Preserve that veto until the next fresh report.
+    pending_congestion |= congested;
     if (report == last) return result;
+    congested = pending_congestion;
+    pending_congestion = false;
     if (report - last > 850ms) clean = poor = lighter = 0;
     last = report;
     if (expected < 20 || missing > expected) {
@@ -56,13 +62,30 @@ class AutoRate {
     // Never queue a retry for an old width decision. Wait for fresh evidence.
     if (loss >= 120 || poor >= 2) {
       result.mcs = std::max(0, result.mcs - (loss >= 120 ? 2 : 1));
+      // A marginal MCS can look perfect one step lower. Back off only
+      // the failed MCS at this width, without slowing any downward step.
+      if (result.mcs < current && current <= 5) {
+        auto& gate = retry[width == 40][current];
+        gate.delay = now < gate.until + 15s && gate.delay.count()
+                         ? std::min(gate.delay * 2, 20s) : 5s;
+        gate.until = now + gate.delay;
+      }
       if (width == 40 && result.mcs <= 2 && now >= narrow_after) {
         result.width = 20;
         widen_after = now + 15s;
       }
     } else if (clean >= 15) {
-      if (result.mcs < 5) ++result.mcs;
-      else if (width == 20 && wide && now >= widen_after) {
+      // After a fallback, retry the familiar 40 MHz MCS 2 profile
+      // without requiring a clean MCS 5 link on the narrow channel.
+      if (width == 20 && wide && widen_after != Clock::time_point{} &&
+          now >= widen_after && result.mcs >= 2 && now >= retry[1][2].until) {
+        result.width = 40;
+        result.mcs = 2;
+        narrow_after = now + 2s;
+        widen_after = now + 15s;
+      } else if (result.mcs < 5) {
+        if (now >= retry[width == 40][result.mcs + 1].until) ++result.mcs;
+      } else if (width == 20 && wide && widen_after == Clock::time_point{}) {
         result.width = 40;
         narrow_after = now + 2s;
         widen_after = now + 15s;
@@ -76,7 +99,13 @@ class AutoRate {
   }
 
  private:
+  struct RetryGate {
+    Clock::time_point until{};
+    std::chrono::seconds delay{};
+  };
+  std::array<std::array<RetryGate, 6>, 2> retry{};
   Clock::time_point last{}, settle{}, widen_after{}, narrow_after{};
+  bool pending_congestion = false;
   int clean = 0, poor = 0;
   int fec = 20, lighter = 0;
 };

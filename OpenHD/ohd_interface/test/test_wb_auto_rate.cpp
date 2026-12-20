@@ -45,6 +45,16 @@ int main() {
   if (radio.mcs != 2 || radio.width != 20 || budget() != 10450) return 9;
   for (int i = 0; i < 70; ++i) sample(0);
   if (radio.width != 20) return 10;
+  for (int i = 0; i < 5; ++i) sample(0);
+  if (radio.width != 40 || radio.mcs != 2 || budget() != 16308) return 20;
+  AutoRate veto;
+  for (int i = 0; i < 14; ++i) {
+    now += 200ms;
+    veto.update(now, now, 200, 0, 2, 40, true, false);
+  }
+  veto.update(now + 100ms, now, 200, 0, 2, 40, true, true);
+  now += 200ms;
+  if (veto.update(now, now, 200, 0, 2, 40, true, false).mcs != 2) return 21;
   if (AutoRate::fresh(now, now - 1500ms) || !AutoRate::fresh(now, now - 1499ms))
     return 11;
   // Check parity and the resulting camera budget at fixed MCS 5 / 40 MHz.
@@ -80,5 +90,18 @@ int main() {
                             selected.width, true, false);
   }
   if (selected.mcs != 5 || selected.width != 40) return 17;
+  AutoRate marginal;
+  for (int wait : {25, 50, 100}) {
+    now += 500ms;
+    marginal.update(now, now, 100, 5, 4, 20, false, false);
+    now += 200ms;
+    if (marginal.update(now, now, 100, 5, 4, 20, false, false).mcs != 3)
+      return 18;
+    for (int tick = 1; tick <= wait; ++tick) {
+      now += 200ms;
+      if (marginal.update(now, now, 100, 0, 3, 20, false, false).mcs !=
+          (tick == wait ? 4 : 3)) return 19;
+    }
+  }
   return 0;
 }
