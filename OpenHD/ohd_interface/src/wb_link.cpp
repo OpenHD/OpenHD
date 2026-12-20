@@ -2968,24 +2968,13 @@ void WBLink::wt_perform_rate_adjustment() {
             max_video_rate_for_current_wifi_fec_config));
     m_max_video_rate_for_current_wifi_fec_config =
         max_video_rate_for_current_wifi_fec_config;
-    m_recommended_video_bitrate_kbits =
-        m_auto_rate.limit_video(m_max_video_rate_for_current_wifi_fec_config);
+    m_recommended_video_bitrate_kbits = max_video_rate_for_current_wifi_fec_config;
     m_curr_n_rate_adjustments = 0;
-    recommend_bitrate_to_encoder(m_recommended_video_bitrate_kbits);
     // Start fresh drop diagnostics for the new radio profile.
     m_frame_drop_helper.delay_for(std::chrono::seconds(5));
     m_primary_total_dropped_frames = 0;
     m_auto_last_drops = 0;
     m_secondary_total_dropped_frames = 0;
-    return;
-  }
-  // Only fresh, automatic feedback can set a queue cap. Leaving automatic
-  // mode resets the controller and restores the normal MCS/FEC budget.
-  const int limited = m_auto_rate.limit_video(max_video_rate_for_current_wifi_fec_config);
-  if (limited != m_recommended_video_bitrate_kbits) {
-    m_console->info("Video TX queue budget {} -> {} kbit/s",
-                    m_recommended_video_bitrate_kbits, limited);
-    m_recommended_video_bitrate_kbits = limited;
   }
   // Extra x20 - thermal protection
   if (OHDPlatform::instance().is_x20()) {
@@ -3026,6 +3015,11 @@ void WBLink::recommend_bitrate_to_encoder(int recommended_video_bitrate_kbits) {
   }
   openhd::LinkActionHandler::LinkBitrateInformation lb{};
   lb.recommended_encoder_bitrate_kbits = recommended_video_bitrate_kbits;
+  // The queue limit is already in primary encoder units. Keep the actual
+  // transport budget intact for telemetry, fixed traffic and other cameras.
+  const int limited = m_auto_rate.limit_video(recommended_video_bitrate_kbits);
+  if (limited < recommended_video_bitrate_kbits)
+    lb.primary_queue_cap_kbits = limited;
   lb.transport = openhd::bandwidth::Transport::WiFiBroadcast;
   lb.dynamic_enabled = openhd::LinkActionHandler::instance().video_auto_bitrate_enabled();
   openhd::LinkActionHandler::instance().action_request_bitrate_change_handle(

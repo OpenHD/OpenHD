@@ -59,6 +59,42 @@ int main() {
   assert(router.update(Transport::Ethernet, 40000)->kbits == 40000);
   router.routed(Transport::Lte, true);
   assert(router.update(Transport::Lte, 2000)->kbits == 2000);
+  // Reproduce the 8,898 -> 7,183 kbit/s drop seen on the Zero 3.
+  {
+    constexpr auto wifi = Transport::WiFiBroadcast;
+    constexpr auto eth = Transport::Ethernet;
+    BudgetRouter routes;
+    routes.routed(wifi, true);
+    routes.routed(eth, true);
+    const int cap = 8898 * 9 / 10;
+    routes.update(wifi, 34545, cap);
+    auto selected = routes.update(eth, 24000);
+    assert(selected && selected->transport == eth &&
+           selected->primary_queue_cap_kbits == cap);
+    auto primary = camera(0, 60), secondary = camera(1, 40);
+    Consumer telemetry{10, wifi, Priority::Essential, Control::Fixed,
+                       true, true, 20};
+    Allocator bench;
+    auto old = bench.calculate(wifi, cap, true, {primary, telemetry}, 0);
+    assert(old.streams[0].kbits == 7183);
+    auto base = bench.calculate(wifi, 34545, true, {primary, secondary, telemetry}, 1);
+    primary.queue_cap_kbits = selected->primary_queue_cap_kbits;
+    auto limited = bench.calculate(wifi, 34545, true, {primary, secondary, telemetry}, 2);
+    assert(limited.streams[0].kbits == 8008);
+    assert(limited.streams[1].kbits == base.streams[1].kbits);
+    assert(limited.capacity_kbits == base.capacity_kbits);
+    auto single = bench.calculate(wifi, 34545, true, {primary, telemetry}, 3);
+    assert(single.streams[0].kbits == 8008);
+    auto narrow = bench.calculate(wifi, 6000, true, {primary, telemetry}, 4);
+    assert(narrow.streams[0].kbits == 5375);
+    primary.queue_cap_kbits = 500;
+    assert(bench.calculate(wifi, 6000, true, {primary, telemetry}, 5)
+               .streams[0].kbits == primary.minimum_kbits);
+    assert(routes.update(wifi, 34545)->primary_queue_cap_kbits == 0);
+    routes.update(wifi, 34545, cap);
+    routes.routed(wifi, false);
+    assert(routes.update(eth, 24000)->primary_queue_cap_kbits == 0);
+  }
   Allocator allocator;
   for (auto transport : {Transport::WiFiBroadcast, Transport::Ethernet,
                          Transport::Microhard, Transport::Artosyn, Transport::Lte}) {

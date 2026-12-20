@@ -43,17 +43,23 @@ class AutoRate {
       if (queue_drops < 2) return;
       const int current = queue_cap ? std::min(camera_kbits, queue_cap)
                                     : camera_kbits;
-      if (current > 2000) queue_cap = std::max(2000, current * 9 / 10);
+      if (current > 2000) {
+        recovery_target = std::max(recovery_target, current);
+        queue_cap = std::max(2000, current * 9 / 10);
+      }
       queue_drops = 0;
       queue_settle = now + 2s;
     } else if (queue_cap && now >= recover_after) {
       queue_cap += 1000;
+      if (queue_cap >= recovery_target) queue_cap = recovery_target = 0;
       recover_after = now + 5s;
     }
   }
 
   int limit_video(int capacity) {
-    if (queue_cap >= capacity && capacity > 0) queue_cap = 0;
+    // A lower radio budget can mask queue pressure without resolving it.
+    // Keep recovery gradual up to the highest budget seen during backoff.
+    if (queue_cap) recovery_target = std::max(recovery_target, capacity);
     return queue_cap ? std::min(capacity, queue_cap) : capacity;
   }
 
@@ -65,6 +71,13 @@ class AutoRate {
     // A worker tick between reports may be the only indication of a
     // dropped frame. Preserve that veto until the next fresh report.
     pending_congestion |= congested;
+    // Repair requests can arrive between reports or during sparse video.
+    // Raise the parity floor without counting another loss sample.
+    if (burst) {
+      fec = std::max(fec, 30);
+      clean = 0;
+      if (fec == 30) lighter = 0;
+    }
     if (report == last) return result;
     congested = pending_congestion;
     pending_congestion = false;
@@ -75,10 +88,11 @@ class AutoRate {
       return result;
     }
     const auto loss = uint64_t(missing) * 1000 / expected;
+    const bool low_loss = uint64_t(missing) * 200 <= expected;
     // Parity changes do not require retuning either radio. Raise protection
     // immediately, but release only one tier per ten consecutive good reports.
     const int needed = loss >= 80 ? 40 : (burst || loss >= 30) ? 30
-                                      : loss > 5 ? 20 : 10;
+                                      : !low_loss ? 20 : 10;
     if (needed >= fec) {
       fec = needed;
       lighter = 0;
@@ -86,7 +100,7 @@ class AutoRate {
       fec -= 10;
       lighter = 0;
     }
-    clean = loss <= 5 && !congested && !burst ? std::min(clean + 1, 15) : 0;
+    clean = low_loss && !congested && !burst ? std::min(clean + 1, 15) : 0;
     poor = loss >= 40 ? std::min(poor + 1, 2) : 0;
     if (now < settle) return result;
     // Never queue a retry for an old width decision. Wait for fresh evidence.
@@ -130,7 +144,7 @@ class AutoRate {
 
  private:
   Clock::time_point queue_settle{}, count_until{}, recover_after{};
-  int queue_drops = 0, queue_cap = 0;
+  int queue_drops = 0, queue_cap = 0, recovery_target = 0;
   struct RetryGate {
     Clock::time_point until{};
     std::chrono::seconds delay{};
