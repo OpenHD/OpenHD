@@ -106,6 +106,7 @@ class MEndpoint {
       const std::vector<MavlinkMessage>& messages) = 0;
 
  private:
+  std::mutex m_callback_mutex;
   MAV_MSG_CALLBACK m_callback = nullptr;
   // increases message count and forwards the messages via the callback if
   // registered.

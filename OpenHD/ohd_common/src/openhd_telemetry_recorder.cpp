@@ -400,7 +400,8 @@ void TelemetryRecorder::flush() {
 }
 
 void TelemetryRecorder::flush_locked() {
-  ensure_stream_is_ready();
+  // Only an open stream can enqueue lines. Never create a log or invoke
+  // logging callbacks from the singleton destructor during static teardown.
   if (!m_stream_ready || !m_stream.is_open() || m_pending_lines.empty()) {
     m_last_flush = std::chrono::steady_clock::now();
     return;

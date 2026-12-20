@@ -2883,6 +2883,9 @@ void WBLink::wt_auto_rate() {
   int next_width = width;
   if (active) {
     const int drops = m_primary_total_dropped_frames.load();
+    const int newly_dropped = std::max(0, drops - m_auto_last_drops);
+    const auto camera = openhd::LinkActionHandler::instance().get_cam_info(0);
+    m_auto_rate.observe_queue(now, newly_dropped, camera.target_bitrate_kbits);
     const auto target = m_auto_rate.update(now, q.received, q.expected, q.missing,
         get_configured_tx_mcs_index(), width, q.wide, drops > m_auto_last_drops);
     m_auto_last_drops = drops;
@@ -2890,6 +2893,7 @@ void WBLink::wt_auto_rate() {
     next_width = target.width;
   } else {
     m_auto_rate = {};
+    m_auto_last_drops = m_primary_total_dropped_frames.load();
     if (!blocked && s.wb_manual_width && now >= m_auto_next_restore) {
       next_width = s.wb_manual_width;
       m_auto_next_restore = now + 2s;
@@ -2946,8 +2950,7 @@ void WBLink::wt_perform_rate_adjustment() {
           max_video_rate_for_current_wifi_fec_config ||
       m_rate_adjustment_frequency_changed) {
     m_rate_adjustment_frequency_changed = false;
-    // Apply the capacity for the new configuration. TX/RX errors and dropped
-    // frames do not reduce this recommendation on subsequent calls.
+    // Recalculate the capacity whenever the radio profile changes.
     m_console->debug(
         "MCS:{} ch_width:{} Calculated max_rate:{}, max_video_rate:{}",
         mcs, settings.wb_air_tx_channel_width,
@@ -2957,18 +2960,24 @@ void WBLink::wt_perform_rate_adjustment() {
     m_max_video_rate_for_current_wifi_fec_config =
         max_video_rate_for_current_wifi_fec_config;
     m_recommended_video_bitrate_kbits =
-        m_max_video_rate_for_current_wifi_fec_config;
+        m_auto_rate.limit_video(m_max_video_rate_for_current_wifi_fec_config);
     m_curr_n_rate_adjustments = 0;
     recommend_bitrate_to_encoder(m_recommended_video_bitrate_kbits);
-    // Reset drop diagnostics after a configuration change; these counters do
-    // not drive encoder bitrate reduction.
+    // Start fresh drop diagnostics for the new radio profile.
     m_frame_drop_helper.delay_for(std::chrono::seconds(5));
     m_primary_total_dropped_frames = 0;
+    m_auto_last_drops = 0;
     m_secondary_total_dropped_frames = 0;
     return;
   }
-  // Keep the configured MCS/FEC video target; TX frame drops must not
-  // automatically lower the encoder bitrate.
+  // Only fresh, automatic feedback can set a queue cap. Leaving automatic
+  // mode resets the controller and restores the normal MCS/FEC budget.
+  const int limited = m_auto_rate.limit_video(max_video_rate_for_current_wifi_fec_config);
+  if (limited != m_recommended_video_bitrate_kbits) {
+    m_console->info("Video TX queue budget {} -> {} kbit/s",
+                    m_recommended_video_bitrate_kbits, limited);
+    m_recommended_video_bitrate_kbits = limited;
+  }
   // Extra x20 - thermal protection
   if (OHDPlatform::instance().is_x20()) {
     const int factor = !m_is_armed ? 50 : 100;

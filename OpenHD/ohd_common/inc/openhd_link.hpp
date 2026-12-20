@@ -25,6 +25,7 @@
 #define OPENHD_OPENHD_OHD_COMMON_OHD_LINK_HPP_
 
 #include <cstdint>
+#include <mutex>
 #include <utility>
 
 #include "openhd_profile.h"
@@ -90,6 +91,7 @@ class OHDLink {
    * @param data the received message
    */
   void on_receive_telemetry_data(std::shared_ptr<std::vector<uint8_t>> data) {
+    std::lock_guard<std::recursive_mutex> lock(m_tele_mutex);
     auto tmp = m_tele_data_cb;
     if (tmp) {
       auto& cb = *tmp;
@@ -97,6 +99,7 @@ class OHDLink {
     }
   }
   void register_on_receive_telemetry_data_cb(const ON_TELE_DATA_CB& cb) {
+    std::lock_guard<std::recursive_mutex> lock(m_tele_mutex);
     if (cb == nullptr) {
       m_tele_data_cb = nullptr;
       return;
@@ -124,6 +127,7 @@ class OHDLink {
   // Called by the wifibroadcast receiver on the ground unit only
   void on_receive_video_data(int stream_index, const uint8_t* data,
                              int data_len) {
+    std::lock_guard<std::recursive_mutex> lock(m_video_mutex);
     auto tmp = m_video_data_cb;
     if (tmp) {
       auto& cb = *tmp;
@@ -131,6 +135,7 @@ class OHDLink {
     }
   }
   void register_on_receive_video_data_cb(const ON_VIDEO_DATA_CB& cb) {
+    std::lock_guard<std::recursive_mutex> lock(m_video_mutex);
     if (cb == nullptr) {
       m_video_data_cb = nullptr;
       return;
@@ -139,17 +144,29 @@ class OHDLink {
   }
 
  private:
+  // Unregister waits for in-flight calls into the endpoint being destroyed.
+  // Keep the high-rate video path independent of telemetry processing.
+  std::recursive_mutex m_tele_mutex, m_video_mutex, m_audio_mutex;
   std::shared_ptr<ON_TELE_DATA_CB> m_tele_data_cb;
   std::shared_ptr<ON_VIDEO_DATA_CB> m_video_data_cb;
 
  public:
   typedef std::function<void(const uint8_t* data, int data_len)>
       ON_AUDIO_DATA_RX_CB;
+ private:
   ON_AUDIO_DATA_RX_CB m_audio_data_rx_cb = nullptr;
+
+ public:
+  void register_on_receive_audio_data_cb(ON_AUDIO_DATA_RX_CB cb) {
+    std::lock_guard<std::recursive_mutex> lock(m_audio_mutex);
+    m_audio_data_rx_cb = std::move(cb);
+  }
   virtual void transmit_audio_data(const openhd::AudioPacket& audio_packet) = 0;
   void on_receive_audio_data(const uint8_t* data, int data_len) {
-    if (m_audio_data_rx_cb) {
-      m_audio_data_rx_cb(data, data_len);
+    std::lock_guard<std::recursive_mutex> lock(m_audio_mutex);
+    auto cb = m_audio_data_rx_cb;
+    if (cb) {
+      cb(data, data_len);
     }
   }
 };

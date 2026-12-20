@@ -65,10 +65,10 @@ OHDVideoGround::OHDVideoGround(std::shared_ptr<OHDLink> link_handle)
         [this](int stream_index, const uint8_t* data, int data_len) {
           on_video_data(stream_index, data, data_len);
         });
-    m_link_handle->m_audio_data_rx_cb = [this](const uint8_t* data,
+    m_link_handle->register_on_receive_audio_data_cb([this](const uint8_t* data,
                                                int data_len) {
       on_audio_data(data, data_len);
-    };
+    });
   } else {
     m_console->warn("No link handle, no video forwarding");
   }
@@ -85,7 +85,7 @@ OHDVideoGround::OHDVideoGround(std::shared_ptr<OHDLink> link_handle)
 OHDVideoGround::~OHDVideoGround() {
   if (m_link_handle) {
     m_link_handle->register_on_receive_video_data_cb(nullptr);
-    m_link_handle->m_audio_data_rx_cb = nullptr;
+    m_link_handle->register_on_receive_audio_data_cb(nullptr);
   }
 }
 

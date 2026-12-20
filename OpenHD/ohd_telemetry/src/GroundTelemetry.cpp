@@ -154,15 +154,16 @@ GroundTelemetry::~GroundTelemetry() {
   openhd::VideoFeedbackPort::ground().bind(nullptr);
   openhd::LinkActionHandler::instance().register_relay_bitrate_report(nullptr);
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
-  // first, stop all the endpoints that have their own threads
-  m_wb_endpoint = nullptr;
-  m_gcs_endpoint = nullptr;
-  if (m_gcs_endpoint) {
-    m_gcs_endpoint = nullptr;
-  }
-  if (m_tcp_server) {
-    m_tcp_server = nullptr;
-  }
+  // Each receiver may send through the other endpoints. Drain their
+  // callbacks before destroying any destination, including tethered clients.
+  if (m_wb_endpoint) m_wb_endpoint->registerCallback(nullptr);
+  if (m_gcs_endpoint) m_gcs_endpoint->registerCallback(nullptr);
+  if (m_tcp_server) m_tcp_server->registerCallback(nullptr);
+  if (m_openhd_uart_serial) m_openhd_uart_serial->disable();
+  if (m_endpoint_tracker) m_endpoint_tracker->disable();
+  m_wb_endpoint.reset();
+  m_tcp_server.reset();
+  m_gcs_endpoint.reset();
 }
 
 void GroundTelemetry::on_messages_air_unit(

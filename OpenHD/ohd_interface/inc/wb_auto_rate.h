@@ -28,6 +28,35 @@ class AutoRate {
 
   int fec_percent() const { return fec; }
 
+  // Packets discarded by the sender never appear in the receiver's loss
+  // window. Use the actual camera target, which may be below radio capacity.
+  void observe_queue(Clock::time_point now, int dropped, int camera_kbits) {
+    using namespace std::chrono_literals;
+    if (dropped > 0) {
+      recover_after = now + 10s;
+      if (now < queue_settle || camera_kbits <= 0) return;
+      if (now >= count_until) {
+        count_until = now + 3s;
+        queue_drops = 0;
+      }
+      queue_drops += dropped;
+      if (queue_drops < 2) return;
+      const int current = queue_cap ? std::min(camera_kbits, queue_cap)
+                                    : camera_kbits;
+      if (current > 2000) queue_cap = std::max(2000, current * 9 / 10);
+      queue_drops = 0;
+      queue_settle = now + 2s;
+    } else if (queue_cap && now >= recover_after) {
+      queue_cap += 1000;
+      recover_after = now + 5s;
+    }
+  }
+
+  int limit_video(int capacity) {
+    if (queue_cap >= capacity && capacity > 0) queue_cap = 0;
+    return queue_cap ? std::min(capacity, queue_cap) : capacity;
+  }
+
   Target update(Clock::time_point now, Clock::time_point report,
                 uint32_t expected, uint32_t missing, int current, int width,
                 bool wide, bool congested) {
@@ -99,6 +128,8 @@ class AutoRate {
   }
 
  private:
+  Clock::time_point queue_settle{}, count_until{}, recover_after{};
+  int queue_drops = 0, queue_cap = 0;
   struct RetryGate {
     Clock::time_point until{};
     std::chrono::seconds delay{};

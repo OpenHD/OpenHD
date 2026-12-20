@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -184,5 +185,27 @@ int main() {
   send_part(0, 8);
   const std::vector<uint8_t> recovered{0x34, 1, 2, 3, 4, 6, 8};
   assert(slow->wait_for_packets(recovered.size()) == recovered);
+  // Tethered clients may still be receiving when Ground shuts down.
+  // Detaching the sink must wait until the last in-flight dispatch exits.
+  std::promise<void> entered, release, disconnecting;
+  auto unblock = release.get_future();
+  first->register_on_receive_telemetry_data_cb([&](auto) {
+    entered.set_value();
+    unblock.wait();
+  });
+  auto dispatch = std::async(std::launch::async, [&] {
+    first->on_receive_telemetry_data(telemetry);
+  });
+  entered.get_future().wait();
+  auto detach = std::async(std::launch::async, [&] {
+    disconnecting.set_value();
+    first->register_on_receive_telemetry_data_cb(nullptr);
+  });
+  disconnecting.get_future().wait();
+  assert(detach.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+  release.set_value();
+  dispatch.get();
+  detach.get();
+  first->on_receive_telemetry_data(telemetry);
   return 0;
 }

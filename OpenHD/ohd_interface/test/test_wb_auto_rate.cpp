@@ -103,5 +103,20 @@ int main() {
           (tick == wait ? 4 : 3)) return 19;
     }
   }
+  AutoRate queue;
+  queue.observe_queue(now, 1, 25000);
+  if (queue.limit_video(34545) != 34545) return 22;
+  queue.observe_queue(now + 4s, 1, 25000);  // isolated drop
+  if (queue.limit_video(34545) != 34545) return 23;
+  queue.observe_queue(now + 5s, 1, 25000);
+  queue.observe_queue(now + 6s, 3, 25000);  // settling
+  if (queue.limit_video(34545) != 22500) return 24;
+  queue.observe_queue(now + 15s, 0, 22500);
+  if (queue.limit_video(34545) != 22500) return 25;
+  queue.observe_queue(now + 16s, 0, 22500);
+  if (queue.limit_video(34545) != 23500) return 26;
+  if (queue.limit_video(16000) != 16000) return 27;
+  queue = {};
+  if (queue.limit_video(34545) != 34545) return 28;
   return 0;
 }
