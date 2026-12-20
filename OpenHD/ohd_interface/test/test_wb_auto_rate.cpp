@@ -115,6 +115,13 @@ int main() {
     bursts.update(now, now, 400, 0, 3, 40, true, false);
   }
   if (bursts.fec_percent() != 20) return 31;
+  // At the 2 Mbit/s floor, a queue drop must not leave a stale cap.
+  AutoRate floor_rate;
+  floor_rate.observe_queue(now, 2, 2000);
+  if (floor_rate.limit_video(24000) != 24000) return 40;
+  floor_rate.observe_queue(now + 3s, 2, 2100);
+  if (floor_rate.limit_video(24000) != 2000) return 41;
+
   AutoRate queue;
   queue.observe_queue(now, 1, 25000);
   if (queue.limit_video(34545) != 34545) return 22;
