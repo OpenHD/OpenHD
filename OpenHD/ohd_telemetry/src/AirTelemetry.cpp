@@ -214,6 +214,14 @@ AirTelemetry::AirTelemetry(bool ignoreSerial)
 }
 
 AirTelemetry::~AirTelemetry() {
+  // Ground requests can still arrive while the tethered TCP server is being
+  // shut down. Drain all senders while their destinations are still alive.
+  if (m_wb_endpoint) m_wb_endpoint->registerCallback(nullptr);
+  if (m_tcp_server) m_tcp_server->registerCallback(nullptr);
+  if (m_openhd_uart_serial) m_openhd_uart_serial->disable();
+  if (m_fc_serial) m_fc_serial->disable();
+  m_wb_endpoint.reset();
+  m_tcp_server.reset();
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
 }
 

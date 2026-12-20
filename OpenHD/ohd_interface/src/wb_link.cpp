@@ -2637,6 +2637,14 @@ void WBLink::wt_update_statistics() {
           clamp_to_int16(wb_rx_stats.curr_retransmission_requests_per_second);
       ground_video.dummy0 =
           clamp_to_int8(wb_rx_stats.curr_retransmission_packets_per_second);
+      // Ground FEC v1 carries rolling packet counters in the unused fields.
+      // Keep VIDEO_GROUND rates intact for older tethered clients. Both
+      // counters wrap at 32768, far above one second of repair traffic.
+      if (i == 0) {
+        gnd_fec.dummy0 = 1;
+        gnd_fec.dummy2 = wb_rx_stats.n_requested_packets & 0x7fff;
+        gnd_fec.dummy1 = wb_rx_stats.n_retransmitted_packets_received & 0x7fff;
+      }
       gnd_fec.curr_fec_decode_time_avg_us =
           openhd::util::get_micros(fec_stats.curr_fec_decode_time.avg);
       gnd_fec.curr_fec_decode_time_min_us =
