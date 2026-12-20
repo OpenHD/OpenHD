@@ -103,6 +103,18 @@ int main() {
           (tick == wait ? 4 : 3)) return 19;
     }
   }
+  AutoRate bursts;
+  for (int tick = 0; tick < 16; ++tick) {
+    now += 200ms;
+    if (bursts.update(now, now, 400, 1, 3, 40, true, false, true).mcs != 3)
+      return 29;
+  }
+  if (bursts.fec_percent() != 30) return 30;
+  for (int tick = 0; tick < 10; ++tick) {
+    now += 200ms;
+    bursts.update(now, now, 400, 0, 3, 40, true, false);
+  }
+  if (bursts.fec_percent() != 20) return 31;
   AutoRate queue;
   queue.observe_queue(now, 1, 25000);
   if (queue.limit_video(34545) != 34545) return 22;

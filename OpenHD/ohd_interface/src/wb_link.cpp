@@ -2895,7 +2895,8 @@ void WBLink::wt_auto_rate() {
     const auto camera = openhd::LinkActionHandler::instance().get_cam_info(0);
     m_auto_rate.observe_queue(now, newly_dropped, camera.target_bitrate_kbits);
     const auto target = m_auto_rate.update(now, q.received, q.expected, q.missing,
-        get_configured_tx_mcs_index(), width, q.wide, drops > m_auto_last_drops);
+        get_configured_tx_mcs_index(), width, q.wide, drops > m_auto_last_drops,
+        now < q.burst_until);
     m_auto_last_drops = drops;
     next_mcs = target.mcs;
     next_width = target.width;

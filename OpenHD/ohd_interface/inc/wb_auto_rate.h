@@ -59,7 +59,7 @@ class AutoRate {
 
   Target update(Clock::time_point now, Clock::time_point report,
                 uint32_t expected, uint32_t missing, int current, int width,
-                bool wide, bool congested) {
+                bool wide, bool congested, bool burst = false) {
     using namespace std::chrono_literals;
     Target result{std::clamp(current, 0, 5), width};
     // A worker tick between reports may be the only indication of a
@@ -77,7 +77,8 @@ class AutoRate {
     const auto loss = uint64_t(missing) * 1000 / expected;
     // Parity changes do not require retuning either radio. Raise protection
     // immediately, but release only one tier per ten consecutive good reports.
-    const int needed = loss >= 80 ? 40 : loss >= 30 ? 30 : loss > 5 ? 20 : 10;
+    const int needed = loss >= 80 ? 40 : (burst || loss >= 30) ? 30
+                                      : loss > 5 ? 20 : 10;
     if (needed >= fec) {
       fec = needed;
       lighter = 0;
@@ -85,7 +86,7 @@ class AutoRate {
       fec -= 10;
       lighter = 0;
     }
-    clean = loss <= 5 && !congested ? std::min(clean + 1, 15) : 0;
+    clean = loss <= 5 && !congested && !burst ? std::min(clean + 1, 15) : 0;
     poor = loss >= 40 ? std::min(poor + 1, 2) : 0;
     if (now < settle) return result;
     // Never queue a retry for an old width decision. Wait for fresh evidence.
