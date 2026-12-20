@@ -33,7 +33,7 @@ class RockchipMppStream::Impl {
     bitrate = s.h26x_bitrate_kbits;
     qp_min = s.qp_min;
     qp_max = s.qp_max;
-    orientation = (s.camera_rotation_degree / 90 << 2) | s.openhd_flip;
+    rotation_degrees = s.camera_rotation_degree;
     record_mode = s.air_recording;
   }
 
@@ -132,6 +132,7 @@ class RockchipMppStream::Impl {
     VENC_CHN_ATTR_S encoder{};
     encoder.stVencAttr.enType = h265 ? RK_VIDEO_ID_HEVC : RK_VIDEO_ID_AVC;
     encoder.stVencAttr.enPixelFormat = RK_FMT_YUV420SP;
+    encoder.stVencAttr.enMirror = MIRROR_NONE;
     encoder.stVencAttr.u32Profile = h265 ? 0 : 100;
     encoder.stVencAttr.u32PicWidth = encoder.stVencAttr.u32VirWidth = width;
     encoder.stVencAttr.u32PicHeight = encoder.stVencAttr.u32VirHeight = height;
@@ -175,7 +176,7 @@ class RockchipMppStream::Impl {
       bound = true;
     }
     rate_dirty = true;
-    orientation_dirty = true;
+    rotation_dirty = true;
     rtp = std::make_unique<openhd::RTPHelper>(h265);
     rtp->set_out_cb([this](auto fragments) {
       if (!owner.m_output_cb || fragments.empty()) return;
@@ -229,14 +230,9 @@ class RockchipMppStream::Impl {
         set_qp_limits(parameters.stParamH264);
       check(RK_MPI_VENC_SetRcParam(0, &parameters), "Set encoder QP");
     }
-    if (orientation_dirty.exchange(false)) {
-      const int value = orientation;
-      const int flip = value & 3;
-      VENC_CHN_ATTR_S attributes{};
-      check(RK_MPI_VENC_GetChnAttr(0, &attributes), "Read encoder orientation");
-      attributes.stVencAttr.enMirror = static_cast<MIRROR_E>(flip);
-      check(RK_MPI_VENC_SetChnAttr(0, &attributes), "Set encoder mirror");
-      check(RK_MPI_VENC_SetChnRotation(0, static_cast<ROTATION_E>(value >> 2)), "Set encoder rotation");
+    if (rotation_dirty.exchange(false)) {
+      const auto rotation = static_cast<ROTATION_E>(rotation_degrees.load() / 90);
+      check(RK_MPI_VENC_SetChnRotation(0, rotation), "Set encoder rotation");
     }
     if (!refresh_enabled && force_keyframe.exchange(false))
       check(RK_MPI_VENC_RequestIDR(0, RK_FALSE), "Request IDR");
@@ -418,8 +414,8 @@ class RockchipMppStream::Impl {
   RockchipMppStream& owner;
   std::shared_ptr<spdlog::logger> log = openhd::log::create_or_get("pico_mpi");
   std::thread thread;
-  std::atomic<bool> running{false}, armed{false}, rate_dirty{true}, orientation_dirty{true}, force_keyframe{false};
-  std::atomic<int> bitrate{8000}, qp_min{5}, qp_max{51}, orientation{0}, record_mode{0};
+  std::atomic<bool> running{false}, armed{false}, rate_dirty{true}, rotation_dirty{true}, force_keyframe{false};
+  std::atomic<int> bitrate{8000}, qp_min{5}, qp_max{51}, rotation_degrees{0}, record_mode{0};
   int width = 0, height = 0, fps = 0, sensor_width = 0, sensor_height = 0;
   openhd::mpp::IntraRefreshPlan refresh{};
   VENC_ROI_ATTR_S refresh_roi{};
@@ -454,8 +450,9 @@ void RockchipMppStream::request_keyframe() { m_impl->force_keyframe = true; }
 void RockchipMppStream::set_qp_limits(int minimum, int maximum) {
   m_impl->qp_min = minimum; m_impl->qp_max = maximum; m_impl->rate_dirty = true;
 }
-void RockchipMppStream::set_orientation(int rotation, int flip) {
-  m_impl->orientation = (rotation / 90 << 2) | flip; m_impl->orientation_dirty = true;
+void RockchipMppStream::set_orientation(int rotation, int /*flip*/) {
+  m_impl->rotation_degrees = rotation;
+  m_impl->rotation_dirty = true;
 }
 int RockchipMppStream::recording_setting() const { return m_impl->record_mode; }
 void RockchipMppStream::handle_change_bitrate_request(openhd::LinkActionHandler::LinkBitrateInformation request) {
