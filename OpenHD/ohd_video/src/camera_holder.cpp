@@ -436,7 +436,7 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
     }
   }
 #endif
-  const bool supports_rotation_vflip_hflip =
+  const bool supports_rotation =
       (m_camera.requires_rpi_libcamera_pipeline() &&
        !OHDPlatform::instance().is_rpi5()) ||
       m_camera.requires_rpi_mmal_pipeline() ||
@@ -448,7 +448,7 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
       m_camera.requires_rockchip1126_mpp_csi_pipeline() ||
       m_camera.requires_rockchip1126_mpp_testsrc_pipeline() ||
       m_camera.camera_type == X_CAM_TYPE_DEVELOPMENT_FILESRC;
-  if (supports_rotation_vflip_hflip) {
+  if (supports_rotation) {
     auto c_rotation = [this](std::string, int value) {
       return set_camera_rotation(value);
     };
@@ -456,7 +456,8 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
         "ROTATION_DEG",
         openhd::IntSetting{get_settings().camera_rotation_degree, c_rotation}});
   }
-  if (supports_rotation_vflip_hflip) {
+  if (supports_rotation && !OHDPlatform::instance().is_luckfox_pico() &&
+      !m_camera.requires_rockchip_rv_pipeline()) {
     auto c_openhd_flip = [this](std::string, int value) {
       return set_openhd_flip(value);
     };
