@@ -24,6 +24,7 @@
  ******************************************************************************/
 
 #include "wb_link.h"
+#include "openhd_video_feedback.h"
 
 #include "wifi_command_helper.h"
 // #include "wifi_command_helper2.h"
@@ -652,14 +653,33 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
       // TODO: In ohd_video,  differentiate between "frame" and NALU (nalu can
       // also be config data) such that we can make this queue smaller.
       options_video_tx.block_data_queue_size = 2;
+      options_video_tx.allow_video_repair = true;
       options_video_tx.radio_port = openhd::VIDEO_PRIMARY_RADIO_PORT;
       auto primary = std::make_unique<WBStreamTx>(m_wb_txrx, options_video_tx,
                                                   m_tx_header_1);
+      options_video_tx.allow_video_repair = false;
       options_video_tx.radio_port = openhd::VIDEO_SECONDARY_RADIO_PORT;
       auto secondary = std::make_unique<WBStreamTx>(m_wb_txrx, options_video_tx,
                                                     m_tx_header_1);
       primary->set_encryption(false);
       secondary->set_encryption(false);
+      openhd::VideoFeedbackPort::air().bind(
+          [tx = primary.get()](const openhd::VideoFeedback& v) {
+            video_repair::Report report;
+            auto& msg = report.feedback;
+            msg.header.stream_packet_idx = v.sequence;
+            if (v.first < 128) msg.request(v.first);
+            if (v.second < 128) msg.request(v.second);
+            if (v.flags & 1) {
+              msg.header.packet_type = video_repair::kReport;
+              msg.header.total_length = sizeof(report);
+              msg.header.packet_flags = (v.flags >> 1) & 1;
+              report.expected = v.expected;
+              report.missing = v.missing;
+            }
+            tx->on_uart_feedback(report);
+            return true;
+          });
       m_wb_video_tx_list.push_back(std::move(primary));
       m_wb_video_tx_list.push_back(std::move(secondary));
       m_subframe_tx_queues.resize(m_wb_video_tx_list.size());
@@ -718,7 +738,38 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
           (1u << WB_PACKET_TYPE_VIDEO);
       options_video_rx.retransmission_request_retries =
           settings.wb_retransmission_request_retries;
+      options_video_rx.repair_header = m_tx_header_2;
+      options_video_rx.send_uart_feedback = [](const video_repair::Report& report) {
+        openhd::VideoFeedback v;
+        const auto& msg = report.feedback;
+        v.sequence = msg.header.stream_packet_idx;
+        for (unsigned j = 0; j < 128; ++j) {
+          if (!msg.wants(j)) continue;
+          if (v.first == 255) v.first = j;
+          else { v.second = j; break; }
+        }
+        if (msg.header.packet_type == video_repair::kReport) {
+          v.flags = 1 | (msg.header.packet_flags << 1);
+          v.expected = std::min<uint32_t>(65535, report.expected);
+          v.missing = std::min<uint32_t>(65535, report.missing);
+        }
+        return openhd::VideoFeedbackPort::ground().deliver(v);
+      };
+      options_video_rx.can_receive_40mhz = [this]() {
+        const int freq = m_gnd_curr_rx_frequency.load();
+        return freq > 0 && !m_broadcast_cards.empty() &&
+            std::all_of(m_broadcast_cards.begin(), m_broadcast_cards.end(),
+                        [freq](const auto& card) {
+                          return wifi_card_supports_frequency_channel_width(card, freq, 40);
+                        });
+      };
       auto primary = std::make_unique<WBStreamRx>(m_wb_txrx, options_video_rx);
+      primary->set_video_repair(settings.wb_fast_repair);
+      primary->set_auto_rate(settings.wb_auto_rate);
+      primary->set_uart_feedback(settings.wb_uart_feedback);
+      options_video_rx.send_uart_feedback = {};
+      options_video_rx.can_receive_40mhz = {};
+      options_video_rx.repair_header.reset();
       primary->set_callback(cb1);
       options_video_rx.radio_port = openhd::VIDEO_SECONDARY_RADIO_PORT;
       auto secondary =
@@ -872,6 +923,7 @@ void WBLink::init_ota_stream() {
 }
 
 WBLink::~WBLink() {
+  if (m_profile.is_air) openhd::VideoFeedbackPort::air().bind(nullptr);
   if (m_profile.is_air) {
     openhd::LinkActionHandler::instance().wb_legacy_auto_bitrate = nullptr;
     openhd::LinkActionHandler::instance().wb_sync_auto_bitrate = nullptr;
@@ -928,6 +980,8 @@ int8_t clamp_to_int8(int value) {
 }
 
 int WBLink::get_configured_tx_mcs_index() const {
+  const int automatic = m_auto_mcs.load();
+  if (m_profile.is_air && automatic >= 0) return automatic;
   const auto settings = m_settings->snapshot();
   return m_profile.is_air ? static_cast<int>(settings.wb_air_mcs_index)
                           : static_cast<int>(settings.wb_gnd_uplink_mcs_index);
@@ -1020,12 +1074,13 @@ bool WBLink::request_set_frequency(int frequency) {
   return schedule_air_channel_change(frequency, current_channel_width);
 }
 
-bool WBLink::schedule_air_channel_change(int frequency, int channel_width) {
+bool WBLink::schedule_air_channel_change(int frequency, int channel_width,
+                                         bool automatic) {
   if (!openhd::wb::validate_frequency_change(
           frequency, channel_width, m_broadcast_cards, m_console)) return false;
   auto work_item = std::make_shared<WorkItem>(
       fmt::format("SET_FREQ:{}", frequency),
-      [this, frequency, channel_width]() {
+      [this, frequency, channel_width, automatic]() {
         const auto settings_before = m_settings->snapshot();
         const int previous_frequency = settings_before.wb_frequency;
         const int previous_width = settings_before.wb_air_tx_channel_width;
@@ -1077,9 +1132,14 @@ bool WBLink::schedule_air_channel_change(int frequency, int channel_width) {
         }
         m_management_air->finish_frequency_change(transaction_id, true,
                                                   previous_frequency);
-        m_settings->unsafe_get_settings().wb_air_tx_channel_width = channel_width;
-        m_settings->unsafe_get_settings().wb_frequency = frequency;
-        m_settings->persist();
+        auto& current = m_settings->unsafe_get_settings();
+        if (automatic && !current.wb_manual_width)
+          current.wb_manual_width = previous_width;
+        if (!automatic || channel_width == current.wb_manual_width)
+          current.wb_manual_width = 0;
+        current.wb_air_tx_channel_width = channel_width;
+        current.wb_frequency = frequency;
+        if (!automatic) m_settings->persist();
         apply_txpower();
         m_rate_adjustment_frequency_changed = true;
         if (m_adaptive_pending_target.load() == frequency) {
@@ -1626,7 +1686,7 @@ void WBLink::update_udp_data_rate_limit() {
     const int channel_width = m_profile.is_air
                                   ? settings.wb_air_tx_channel_width
                                   : m_gnd_curr_rx_channel_width.load();
-    const int mcs = m_profile.is_air ? settings.wb_air_mcs_index
+    const int mcs = m_profile.is_air ? get_configured_tx_mcs_index()
                                      : settings.wb_gnd_uplink_mcs_index;
     available = openhd::wb::calculate_bitrate_for_wifi_config_kbits(
         m_broadcast_cards.front(), settings.wb_frequency, channel_width, mcs,
@@ -1735,6 +1795,9 @@ std::vector<openhd::Setting> WBLink::get_all_settings() {
         (int)settings.wb_air_mcs_index, [this](std::string, int value) {
           return request_set_air_mcs_index(value);
         }};
+    change_wb_air_mcs_index.get_callback = [this]() {
+      return get_configured_tx_mcs_index();
+    };
     ret.push_back(Setting{WB_MCS_INDEX, change_wb_air_mcs_index});
     // Channel width is only changeable on the air
     auto change_wb_channel_width = openhd::IntSetting{
@@ -1748,10 +1811,10 @@ std::vector<openhd::Setting> WBLink::get_all_settings() {
     auto cb_change_video_fec_percentage = [this](std::string, int value) {
       return set_air_video_fec_percentage(value);
     };
-    ret.push_back(
-        Setting{WB_VIDEO_FEC_PERCENTAGE,
-                openhd::IntSetting{(int)settings.wb_video_fec_percentage,
-                                   cb_change_video_fec_percentage}});
+    auto video_fec = openhd::IntSetting{effective_video_fec(),
+                                       cb_change_video_fec_percentage};
+    video_fec.get_callback = [this]() { return effective_video_fec(); };
+    ret.push_back(Setting{WB_VIDEO_FEC_PERCENTAGE, video_fec});
     auto cb_enable_wb_video_variable_bitrate = [this](std::string, int value) {
       return set_air_enable_wb_video_variable_bitrate(value);
     };
@@ -2006,6 +2069,43 @@ std::vector<openhd::Setting> WBLink::get_all_settings() {
         Setting{openhd::WB_ENABLE_RETRANSMISSION,
                 openhd::IntSetting{(int)settings.wb_enable_retransmission,
                                    cb_retransmission}});
+  }
+  if (m_profile.is_air) {
+    ret.push_back(openhd::create_read_only_int("WB_REPAIR_CAP", 1));
+    ret.push_back(openhd::create_read_only_int("WB_UART_CAP", 1));
+    ret.push_back(openhd::create_read_only_int("WB_AUTO_CAP",
+        !m_broadcast_cards.empty() && wifi_card_supports_variable_mcs(m_broadcast_cards.front())));
+  } else {
+    auto cb = [this](std::string, int value) {
+      if (!validate_yes_or_no(value)) return false;
+      m_settings->unsafe_get_settings().wb_fast_repair = value;
+      m_settings->persist();
+      if (!m_wb_video_rx_list.empty())
+        m_wb_video_rx_list.front()->set_video_repair(value);
+      return true;
+    };
+    auto cb_uart = [this](std::string, int value) {
+      if (!validate_yes_or_no(value)) return false;
+      m_settings->unsafe_get_settings().wb_uart_feedback = value;
+      m_settings->persist();
+      if (!m_wb_video_rx_list.empty())
+        m_wb_video_rx_list.front()->set_uart_feedback(value);
+      return true;
+    };
+    ret.push_back(Setting{"WB_UART_FB",
+                          openhd::IntSetting{(int)settings.wb_uart_feedback, cb_uart}});
+    auto cb_auto = [this](std::string, int value) {
+      if (!validate_yes_or_no(value)) return false;
+      m_settings->unsafe_get_settings().wb_auto_rate = value;
+      m_settings->persist();
+      if (!m_wb_video_rx_list.empty())
+        m_wb_video_rx_list.front()->set_auto_rate(value);
+      return true;
+    };
+    ret.push_back(Setting{"WB_AUTO_RATE",
+                          openhd::IntSetting{(int)settings.wb_auto_rate, cb_auto}});
+    ret.push_back(Setting{"WB_FAST_REPAIR",
+                          openhd::IntSetting{(int)settings.wb_fast_repair, cb}});
   }
   {
     // Retransmission per packet type
@@ -2355,6 +2455,7 @@ void WBLink::loop_do_work() {
     // air_perform_reset_frequency();
     // Perform thermal protection level calculation before rate adjustment !
     wt_perform_update_thermal_protection();
+    wt_auto_rate();
     wt_perform_rate_adjustment();
     //  After we've applied the rate, we update the tx header mcs index if
     //  necessary
@@ -2507,8 +2608,7 @@ void WBLink::wt_update_statistics() {
       air_fec.curr_tx_delay_min_us = curr_tx_stats.curr_block_until_tx_min_us;
       air_fec.curr_tx_delay_max_us = curr_tx_stats.curr_block_until_tx_max_us;
       air_fec.curr_tx_delay_avg_us = curr_tx_stats.curr_block_until_tx_avg_us;
-      air_video.curr_fec_percentage =
-          m_settings->unsafe_get_settings().wb_video_fec_percentage;
+      air_video.curr_fec_percentage = effective_video_fec();
       stats.stats_wb_video_air.push_back(air_video);
       if (i == 0) stats.air_fec_performance = air_fec;
     }
@@ -2549,6 +2649,8 @@ void WBLink::wt_update_statistics() {
     }
   }
   const auto rxStats = m_wb_txrx->get_rx_stats();
+  if (m_profile.is_air && !m_wb_video_tx_list.empty())
+    m_wb_video_tx_list.front()->update_uplink_loss(rxStats.curr_lowest_packet_loss);
   const auto txStats = m_wb_txrx->get_tx_stats();
   stats.monitor_mode_link.curr_rx_packet_loss_perc =
       rxStats.curr_lowest_packet_loss;
@@ -2755,19 +2857,73 @@ void WBLink::wt_update_statistics() {
   // chan_width:{}",rxStats.last_received_packet_mcs_index,rxStats.last_received_packet_channel_width);
 }
 
+int WBLink::effective_video_fec() const {
+  const int fec = m_auto_fec.load();
+  return fec >= 0 ? fec : static_cast<int>(m_settings->get_settings().wb_video_fec_percentage);
+}
+
+void WBLink::wt_auto_rate() {
+  using namespace std::chrono_literals;
+  if (!m_profile.is_air || !m_radio_available || m_wb_video_tx_list.empty() ||
+      m_broadcast_cards.empty() || !m_management_air) return;
+  const auto q = m_wb_video_tx_list.front()->video_quality();
+  const auto now = std::chrono::steady_clock::now();
+  const auto& s = m_settings->get_settings();
+  const int width = s.wb_air_tx_channel_width;
+  const bool rc_width = m_settings->get_rc_channel(
+      &openhd::WBLinkSettings::wb_bw_via_rc_channel) > 0;
+  const bool blocked = rc_width || s.wb_enable_fhss ||
+      s.wb_enable_adaptive_channel || m_settings->get_rc_channel(
+          &openhd::WBLinkSettings::wb_mcs_index_via_rc_channel) > 0;
+  const bool active = !blocked && (width == 20 || width == 40) &&
+      openhd::wb::AutoRate::fresh(now, q.received) &&
+      openhd::LinkActionHandler::instance().video_auto_bitrate_enabled() &&
+      wifi_card_supports_variable_mcs(m_broadcast_cards.front());
+  int next_mcs = -1;
+  int next_width = width;
+  if (active) {
+    const int drops = m_primary_total_dropped_frames.load();
+    const auto target = m_auto_rate.update(now, q.received, q.expected, q.missing,
+        get_configured_tx_mcs_index(), width, q.wide, drops > m_auto_last_drops);
+    m_auto_last_drops = drops;
+    next_mcs = target.mcs;
+    next_width = target.width;
+  } else {
+    m_auto_rate = {};
+    if (!blocked && s.wb_manual_width && now >= m_auto_next_restore) {
+      next_width = s.wb_manual_width;
+      m_auto_next_restore = now + 2s;
+    }
+  }
+  const int next_fec = active ? m_auto_rate.fec_percent() : -1;
+  const bool fec_changed = m_auto_fec.exchange(next_fec) != next_fec;
+  const bool mcs_changed = m_auto_mcs.exchange(next_mcs) != next_mcs;
+  if (mcs_changed) m_request_apply_tx_mcs_index = true;
+  if (mcs_changed || fec_changed) {
+    m_console->info("Video auto rate {} MCS {} width {} MHz FEC {}% loss {}/{}",
+                    active, get_configured_tx_mcs_index(), width,
+                    effective_video_fec(), q.missing, q.expected);
+  }
+  if (next_width == width) return;
+  if (!openhd::wb::validate_air_channel_width_change(
+          next_width, m_broadcast_cards.front(), m_console)) return;
+  schedule_air_channel_change(s.wb_frequency, next_width, true);
+}
+
 void WBLink::wt_perform_rate_adjustment() {
   using namespace openhd::wb;
   if (!m_profile.is_air) return;  // Only done on air unit
   // Capacity estimation remains active in manual mode. The common camera
   // policy decides whether to apply it and can compare parallel transports.
   const auto& settings = m_settings->get_settings();
+  const int mcs = get_configured_tx_mcs_index();
   const auto& card = m_broadcast_cards.at(0);
   // First we calculate the theoretical rate for the current "wifi config" aka
   // taking mcs index, channel width, ... into account
   const int max_rate_for_current_wifi_config =
       calculate_bitrate_for_wifi_config_kbits(
           card, settings.wb_frequency, settings.wb_air_tx_channel_width,
-          settings.wb_air_mcs_index,
+          mcs,
           settings.wb_video_rate_for_mcs_adjustment_percent, false);
   m_max_total_rate_for_current_wifi_config_kbits =
       max_rate_for_current_wifi_config;
@@ -2779,9 +2935,9 @@ void WBLink::wt_perform_rate_adjustment() {
                 (100 - settings.wb_udp_data_link_budget_percent) / 100
           : max_rate_for_current_wifi_config;
   const int max_video_rate_for_current_wifi_fec_config =
-      wifi_video_budget_kbits(video_radio_budget, settings.wb_video_fec_percentage,
-                             settings.wb_air_tx_channel_width,
-                             settings.wb_air_mcs_index);
+      wifi_video_budget_kbits(
+          AutoRate::video_budget(video_radio_budget, m_auto_mcs.load() >= 0),
+          effective_video_fec(), settings.wb_air_tx_channel_width, mcs);
   // const auto stats=m_wb_txrx->get_rx_stats();
   // m_foreign_p_helper.update(stats.count_p_any,stats.count_p_valid);
   // m_console->debug("N foreign packets per second
@@ -2794,7 +2950,7 @@ void WBLink::wt_perform_rate_adjustment() {
     // frames do not reduce this recommendation on subsequent calls.
     m_console->debug(
         "MCS:{} ch_width:{} Calculated max_rate:{}, max_video_rate:{}",
-        settings.wb_air_mcs_index, settings.wb_air_tx_channel_width,
+        mcs, settings.wb_air_tx_channel_width,
         openhd::kbits_per_second_to_string(max_rate_for_current_wifi_config),
         openhd::kbits_per_second_to_string(
             max_video_rate_for_current_wifi_fec_config));
@@ -2990,7 +3146,7 @@ void WBLink::transmit_video_data(
     }
   }
   const int max_fec_block_size = get_max_fec_block_size();
-  const int fec_perc = m_settings->get_settings().wb_video_fec_percentage;
+  const int fec_perc = effective_video_fec();
   int n_dropped_frames = 0;
   if (fragmented_video_frame.dirty_frame != nullptr) {
     // non rtp

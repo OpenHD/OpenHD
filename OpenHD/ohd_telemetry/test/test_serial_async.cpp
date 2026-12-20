@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "endpoints/SerialEndpoint.h"
+#include "video_feedback_uart.h"
 #include "legacy_radio_settings.h"
 #include <fcntl.h>
 #include <pty.h>
@@ -30,6 +31,29 @@ int main() {
     auto bulk = message(MAVLINK_MSG_ID_PARAM_VALUE);
     auto rc = message(MAVLINK_MSG_ID_RC_CHANNELS_OVERRIDE);
     auto command = message(MAVLINK_MSG_ID_COMMAND_LONG);
+    openhd::VideoFeedback fb;
+    fb.sequence = 0xff123456;
+    fb.first = 0;
+    fb.second = 127;
+    fb.flags = 3;
+    fb.expected = 500;
+    fb.missing = 32;
+    const auto request = openhd::pack_video_feedback(fb);
+    CHECK(request.pack().size() == 30);
+    SerialTxQueue stale;
+    CHECK(stale.push_feedback(request, now, 0, false));
+    CHECK(!stale.pop(now + std::chrono::milliseconds(5)));
+    CHECK(stale.push_feedback(request, now, 0, true));
+    CHECK(stale.pop(now + std::chrono::milliseconds(5)));
+    CHECK(stale.push_feedback(request, now, 0, true));
+    CHECK(!stale.pop(now + std::chrono::milliseconds(101)));
+    auto urgent = request;
+    urgent.uart_priority = 2;
+    CHECK(stale.push(bulk, now));
+    CHECK(stale.push_feedback(urgent, now, 0, false));
+    CHECK(stale.push(rc, now));
+    CHECK(stale.pop(now)->message.m.msgid == rc.m.msgid);
+    CHECK(stale.pop(now)->message.m.msgid == MAVLINK_MSG_ID_DATA16);
     SerialTxQueue queue;
     CHECK(queue.push(bulk, now)); CHECK(queue.push(command, now)); CHECK(queue.push(rc, now));
     CHECK(queue.pop(now)->message.m.msgid == rc.m.msgid);
@@ -93,6 +117,34 @@ int main() {
     CHECK(fcntl(master, F_SETFL, O_NONBLOCK) == 0);
     SerialEndpoint::HWOptions options{};
     options.linux_filename = path; options.enable_reading = false;
+    {
+      options.baud_rate = 115200;
+      SerialEndpoint port("openhd_uart", options);
+      port.registerCallback([](auto) {});
+      bool queued = false;
+      for (int i = 0; i < 100 && !queued; ++i) {
+        usleep(10000);
+        queued = port.try_video_feedback(request, true);
+      }
+      CHECK(queued);
+      ParserEndpoint parser;
+      bool ok = false;
+      parser.registerCallback([&](auto messages) {
+        openhd::VideoFeedback decoded;
+        CHECK(openhd::unpack_video_feedback(messages.front(), decoded));
+        ok = decoded.sequence == fb.sequence && decoded.first == 0 &&
+             decoded.second == 127 && decoded.expected == 500 &&
+             decoded.missing == 32 && decoded.flags == 3;
+      });
+      uint8_t input[128];
+      for (int i = 0; i < 100 && !ok; ++i) {
+        usleep(1000);
+        const auto n = read(master, input, sizeof(input));
+        if (n > 0) parser.feed(input, n);
+      }
+      CHECK(ok);
+      std::cout << "UART DATA16 video feedback PTY passed, 30 bytes" << std::endl;
+    }
     SerialEndpoint endpoint("async_test", options);
     endpoint.registerCallback([](auto) {});
     mavlink_message_t heartbeat{};

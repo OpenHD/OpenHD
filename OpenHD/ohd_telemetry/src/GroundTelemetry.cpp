@@ -22,6 +22,7 @@
  ******************************************************************************/
 
 #include "GroundTelemetry.h"
+#include "video_feedback_uart.h"
 
 #include "endpoints/SerialPortDiscovery.h"
 
@@ -140,10 +141,17 @@ GroundTelemetry::GroundTelemetry(bool ignoreSerial)
     mavlink_msg_data96_encode(OHD_SYS_ID_GROUND, MAV_COMP_ID_ONBOARD_COMPUTER, &message.m, &payload);
     send_messages_air_unit({message});
   });
+  openhd::VideoFeedbackPort::ground().bind([this](const openhd::VideoFeedback& v) {
+    if (!m_openhd_uart_serial) return false;
+    auto msg = openhd::pack_video_feedback(v);
+    msg.uart_priority = get_openhd_uart_priority_profile().openhd_priority;
+    return m_openhd_uart_serial->try_video_feedback(msg, (v.flags & 1) || v.first == 255);
+  });
   m_console->debug("Created GroundTelemetry");
 }
 
 GroundTelemetry::~GroundTelemetry() {
+  openhd::VideoFeedbackPort::ground().bind(nullptr);
   openhd::LinkActionHandler::instance().register_relay_bitrate_report(nullptr);
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
   // first, stop all the endpoints that have their own threads

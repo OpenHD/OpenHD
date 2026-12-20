@@ -22,6 +22,7 @@
  ******************************************************************************/
 
 #include "AirTelemetry.h"
+#include "video_feedback_uart.h"
 
 #include "endpoints/SerialPortDiscovery.h"
 
@@ -1004,7 +1005,16 @@ void AirTelemetry::setup_openhd_uart_telemetry() {
         if (!messages.empty()) {
           openhd::SecondaryTelemetryStatus::instance().note_received("UART");
         }
-        auto filtered = m_uart_deduplicator.filter_and_mark(messages);
+        std::vector<MavlinkMessage> ordinary;
+        for (const auto& msg : messages) {
+          openhd::VideoFeedback v;
+          if (openhd::unpack_video_feedback(msg, v))
+            openhd::VideoFeedbackPort::air().deliver(v);
+          else
+            ordinary.push_back(msg);
+        }
+        if (ordinary.empty()) return;
+        auto filtered = m_uart_deduplicator.filter_and_mark(ordinary);
         if (!filtered.empty()) {
           this->on_messages_ground_unit(filtered);
         }

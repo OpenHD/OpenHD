@@ -18,6 +18,7 @@ class SerialTxQueue {
     Clock::time_point queued;
     int priority;
     uint64_t generation;
+    int feedback_ttl_ms = 0;
   };
   static bool is_rc(const MavlinkMessage& message) {
     return message.m.msgid == MAVLINK_MSG_ID_RC_CHANNELS_OVERRIDE ||
@@ -41,6 +42,25 @@ class SerialTxQueue {
   static int priority(const MavlinkMessage& message) {
     return (message.uart_priority >= 0 ? std::min(10, message.uart_priority) * 4 : 0)
            + traffic_priority(message);
+  }
+  // No eviction of RC or commands. At most one unsent report and one
+  // short-lived request. Never delay a new video frame for a serial write.
+  bool push_feedback(const MavlinkMessage& message, Clock::time_point now,
+                     uint64_t generation, bool report) {
+    expire(now);
+    const int ttl = report ? 100 : 4;
+    // Use the configured OpenHD priority band, above routine telemetry.
+    const int rank = priority(message) + 1;
+    for (auto& item : items) {
+      if (item.feedback_ttl_ms == ttl) {
+        item = {message, now, rank, generation, ttl};
+        return true;
+      }
+    }
+    if (items.size() >= capacity) return false;
+    items.push_back({message, now, rank, generation, ttl});
+    high_water = std::max(high_water, items.size());
+    return true;
   }
   bool push(const MavlinkMessage& message, Clock::time_point now = Clock::now(),
             uint64_t generation = 0) {
@@ -77,6 +97,11 @@ class SerialTxQueue {
           [](const Item& a, const Item& b) { return a.priority < b.priority; });
       ++priority_burst;
     } else { priority_burst = 0; }
+    if (chosen->feedback_ttl_ms) {
+      auto rc = std::find_if(items.begin(), items.end(),
+                             [](const Item& i) { return is_rc(i.message); });
+      if (rc != items.end()) chosen = rc;
+    }
     // Signed MAVLink uses monotonic timestamps. Preserve signed frame order
     // within a sender even when a later command has a higher traffic priority.
     if (chosen->message.m.incompat_flags & MAVLINK_IFLAG_SIGNED) {
@@ -100,7 +125,8 @@ class SerialTxQueue {
  private:
   void expire(Clock::time_point now) {
     for (auto i = items.begin(); i != items.end();) {
-      const auto ttl = is_rc(i->message) ? std::chrono::milliseconds(250)
+      const auto ttl = i->feedback_ttl_ms ? std::chrono::milliseconds(i->feedback_ttl_ms)
+                         : is_rc(i->message) ? std::chrono::milliseconds(250)
                                       : std::chrono::milliseconds(5000);
       if (now - i->queued > ttl) { i = items.erase(i); ++expired; }
       else ++i;

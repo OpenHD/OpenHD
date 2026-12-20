@@ -84,6 +84,7 @@ class SerialEndpoint : public MEndpoint {
   // given baud rate is actually supported by the HW, but checks if it is at
   // least a somewhat sane value
   static bool is_valid_linux_baudrate(int baudrate);
+  bool try_video_feedback(const MavlinkMessage& message, bool report);
 
  private:
   bool uart_log_warning_once = false;
@@ -101,6 +102,7 @@ class SerialEndpoint : public MEndpoint {
 
  private:
   const HWOptions m_options;
+  SerialTxQueue::Clock::time_point m_next_feedback{};
   std::atomic<int> m_fd{-1};
   // Serialize FD close/reconnect with writes. The reader alone opens/closes.
   std::mutex m_fd_mutex;
@@ -141,6 +143,7 @@ class SerialEndpointManager {
   /**
    * Send messages if serial is currently enabled, otherwise, do nothing
    */
+  bool try_video_feedback(const MavlinkMessage& message, bool report);
   void send_messages_if_enabled(const std::vector<MavlinkMessage>& messages);
   /**
    * (Re-)configure the wrapped serial endpoint. Stops then restarts if serial
