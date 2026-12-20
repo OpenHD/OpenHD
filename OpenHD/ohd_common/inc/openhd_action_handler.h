@@ -148,6 +148,7 @@ class LinkActionHandler {
     openhd::bandwidth::Transport transport = openhd::bandwidth::Transport::Unknown;
     bool dynamic_enabled = true;
     bool automatic_allocation = false;
+    int primary_queue_cap_kbits = 0;
   };
   typedef std::function<void(LinkBitrateInformation link_bitrate_info)>
       ACTION_REQUEST_BITRATE_CHANGE;
@@ -178,8 +179,10 @@ class LinkActionHandler {
       const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
       link_bitrate_info.recommended_encoder_bitrate_kbits = m_relay_constraint.constrain(link_bitrate_info.recommended_encoder_bitrate_kbits, now);
       const auto selected = m_bitrate_router.update(link_bitrate_info.transport,
-          link_bitrate_info.recommended_encoder_bitrate_kbits);
+          link_bitrate_info.recommended_encoder_bitrate_kbits,
+          link_bitrate_info.primary_queue_cap_kbits);
       if (!selected) return;
+      link_bitrate_info.primary_queue_cap_kbits = selected->primary_queue_cap_kbits;
       link_bitrate_info.transport = selected->transport;
       link_bitrate_info.recommended_encoder_bitrate_kbits = selected->kbits;
     }

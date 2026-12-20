@@ -24,6 +24,7 @@
  ******************************************************************************/
 
 #include "wb_link.h"
+#include "devourer_log.h"
 #include "openhd_video_feedback.h"
 
 #include "wifi_command_helper.h"
@@ -79,27 +80,6 @@ constexpr int OTA_CLIENT_PORT = 47601;
 constexpr int OTA_GROUND_TX_RADIO_PORT = 24;
 constexpr int OTA_AIR_TX_RADIO_PORT = 25;
 constexpr std::size_t OTA_MAX_DATAGRAM = 937;
-
-std::string prepare_devourer_log(const std::string& directory) {
-  OHDFilesystemUtil::create_directories(directory);
-  const std::filesystem::path active =
-      std::filesystem::path(directory) / "devourer.log";
-  std::error_code error;
-  if (std::filesystem::file_size(active, error) < 10 * 1024 * 1024 || error)
-    return active.string();
-  std::filesystem::remove(active.string() + ".3", error);
-  error.clear();
-  for (int index = 2; index >= 1; --index) {
-    const auto source = active.string() + "." + std::to_string(index);
-    const auto destination = active.string() + "." + std::to_string(index + 1);
-    if (std::filesystem::exists(source)) {
-      std::filesystem::rename(source, destination, error);
-      error.clear();
-    }
-  }
-  std::filesystem::rename(active, active.string() + ".1", error);
-  return active.string();
-}
 
 std::optional<int> read_proc_int(const std::string& base_dir,
                                  const std::string& entry) {
@@ -490,7 +470,7 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
     if (settings.wb_enable_devourer_logging ||
         openhd::log::persistent_logging_enabled()) {
       const auto directory = openhd::log::persistent_log_directory();
-      txrx_options.devourer_log_path = prepare_devourer_log(directory);
+      txrx_options.devourer_log_path = openhd::log::prepare_devourer_log(directory);
     }
     txrx_options.devourer_channel_width_mhz =
         m_profile.is_air
@@ -876,7 +856,7 @@ WBLink::WBLink(OHDProfile profile, std::vector<WiFiCard> broadcast_cards)
         const bool devourer_enabled =
             enabled || m_settings->get_settings().wb_enable_devourer_logging;
         const auto path = devourer_enabled
-                              ? prepare_devourer_log(
+                              ? openhd::log::prepare_devourer_log(
                                     openhd::log::persistent_log_directory())
                               : std::string{};
         m_wb_txrx->set_devourer_log_path(path);
@@ -2311,7 +2291,7 @@ std::vector<openhd::Setting> WBLink::get_all_settings() {
     m_settings->persist();
     const bool enabled = value != 0 || openhd::log::persistent_logging_enabled();
     const auto path = enabled
-                          ? prepare_devourer_log(
+                          ? openhd::log::prepare_devourer_log(
                                 openhd::log::persistent_log_directory())
                           : std::string{};
     m_wb_txrx->set_devourer_log_path(path);
@@ -2968,24 +2948,13 @@ void WBLink::wt_perform_rate_adjustment() {
             max_video_rate_for_current_wifi_fec_config));
     m_max_video_rate_for_current_wifi_fec_config =
         max_video_rate_for_current_wifi_fec_config;
-    m_recommended_video_bitrate_kbits =
-        m_auto_rate.limit_video(m_max_video_rate_for_current_wifi_fec_config);
+    m_recommended_video_bitrate_kbits = max_video_rate_for_current_wifi_fec_config;
     m_curr_n_rate_adjustments = 0;
-    recommend_bitrate_to_encoder(m_recommended_video_bitrate_kbits);
     // Start fresh drop diagnostics for the new radio profile.
     m_frame_drop_helper.delay_for(std::chrono::seconds(5));
     m_primary_total_dropped_frames = 0;
     m_auto_last_drops = 0;
     m_secondary_total_dropped_frames = 0;
-    return;
-  }
-  // Only fresh, automatic feedback can set a queue cap. Leaving automatic
-  // mode resets the controller and restores the normal MCS/FEC budget.
-  const int limited = m_auto_rate.limit_video(max_video_rate_for_current_wifi_fec_config);
-  if (limited != m_recommended_video_bitrate_kbits) {
-    m_console->info("Video TX queue budget {} -> {} kbit/s",
-                    m_recommended_video_bitrate_kbits, limited);
-    m_recommended_video_bitrate_kbits = limited;
   }
   // Extra x20 - thermal protection
   if (OHDPlatform::instance().is_x20()) {
@@ -3026,6 +2995,11 @@ void WBLink::recommend_bitrate_to_encoder(int recommended_video_bitrate_kbits) {
   }
   openhd::LinkActionHandler::LinkBitrateInformation lb{};
   lb.recommended_encoder_bitrate_kbits = recommended_video_bitrate_kbits;
+  // The queue limit is already in primary encoder units. Keep the actual
+  // transport budget intact for telemetry, fixed traffic and other cameras.
+  if (const int limited = m_auto_rate.limit_video(recommended_video_bitrate_kbits);
+      limited < recommended_video_bitrate_kbits)
+    lb.primary_queue_cap_kbits = limited;
   lb.transport = openhd::bandwidth::Transport::WiFiBroadcast;
   lb.dynamic_enabled = openhd::LinkActionHandler::instance().video_auto_bitrate_enabled();
   openhd::LinkActionHandler::instance().action_request_bitrate_change_handle(

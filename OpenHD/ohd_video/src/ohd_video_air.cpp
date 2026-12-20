@@ -653,7 +653,8 @@ void OHDVideoAir::apply_bandwidth_allocation(openhd::LinkActionHandler::LinkBitr
     const auto maximum = stream->m_camera_holder->get_max_video_bitrate_kbits();
     consumers.push_back({i, transport, Priority::Media, controllable ? Control::Dynamic : Control::Fixed,
         active, bool(usage) && measured(i + 1) > 0, measured(i + 1),
-        stream->minimum_link_bitrate_kbits(), maximum, i == 0 ? primary_percent : 100 - primary_percent});
+        stream->minimum_link_bitrate_kbits(), maximum, i == 0 ? primary_percent : 100 - primary_percent,
+        0, i == 0 ? lb.primary_queue_cap_kbits : 0});
   }
   auto snapshot = m_bandwidth_allocator.calculate(transport, lb.recommended_encoder_bitrate_kbits, bool(usage), consumers, now);
   Store::instance().publish(transport, snapshot);

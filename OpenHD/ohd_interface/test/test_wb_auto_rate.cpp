@@ -115,6 +115,13 @@ int main() {
     bursts.update(now, now, 400, 0, 3, 40, true, false);
   }
   if (bursts.fec_percent() != 20) return 31;
+  // At the 2 Mbit/s floor, a queue drop must not leave a stale cap.
+  AutoRate floor_rate;
+  floor_rate.observe_queue(now, 2, 2000);
+  if (floor_rate.limit_video(24000) != 24000) return 40;
+  floor_rate.observe_queue(now + 3s, 2, 2100);
+  if (floor_rate.limit_video(24000) != 2000) return 41;
+
   AutoRate queue;
   queue.observe_queue(now, 1, 25000);
   if (queue.limit_video(34545) != 34545) return 22;
@@ -130,5 +137,38 @@ int main() {
   if (queue.limit_video(16000) != 16000) return 27;
   queue = {};
   if (queue.limit_video(34545) != 34545) return 28;
+  // A brief radio downgrade must not erase the sender's queue backoff.
+  AutoRate dip;
+  dip.observe_queue(now, 2, 25000);
+  if (dip.limit_video(16000) != 16000 || dip.limit_video(34545) != 22500)
+    return 32;
+  dip.observe_queue(now + 10s, 0, 22500);
+  if (dip.limit_video(34545) != 23500) return 33;
+  dip.observe_queue(now + 15s, 0, 23500);
+  dip.observe_queue(now + 20s, 0, 24500);
+  if (dip.limit_video(34545) != 25500) return 34;
+  for (int i = 1; i <= 10; ++i)
+    dip.observe_queue(now + 20s + i * 5s, 0, 25500);
+  if (dip.limit_video(40000) != 40000) return 40;
+
+  // One loss in 199 is above 0.5%, even though integer permille rounds down.
+  AutoRate boundary;
+  for (int i = 0; i < 15; ++i) {
+    now += 200ms;
+    if (boundary.update(now, now, 199, 1, 2, 20, false, false).mcs != 2)
+      return 35;
+  }
+  if (boundary.fec_percent() != 20) return 36;
+
+  // NACKs arrive independently of the 200 ms quality report.
+  AutoRate between;
+  between.update(now, now, 200, 0, 2, 20, false, false);
+  between.update(now + 100ms, now, 200, 0, 2, 20, false, false, true);
+  if (between.fec_percent() != 30) return 37;
+  between.update(now + 200ms, now + 200ms, 10, 0, 2, 20, false, false, true);
+  if (between.fec_percent() != 30) return 38;
+  between.update(now + 400ms, now + 400ms, 200, 20, 2, 20, false, false);
+  between.update(now + 500ms, now + 400ms, 200, 20, 2, 20, false, false, true);
+  if (between.fec_percent() != 40) return 39;
   return 0;
 }

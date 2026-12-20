@@ -63,8 +63,10 @@ class RateController {
 };
 
 struct Recommendation {
+  // Shared primary encoder must respect every active sender queue.
   Transport transport = Transport::Unknown;
   int kbits = 0;
+  int primary_queue_cap_kbits = 0;
 };
 class RelayConstraint {
  public:
@@ -83,19 +85,26 @@ class BudgetRouter {
     if (enabled) active_.insert(transport);
     else { active_.erase(transport); budgets_.erase(transport); }
   }
-  std::optional<Recommendation> update(Transport transport, int kbits) {
+  std::optional<Recommendation> update(Transport transport, int kbits,
+                                       int primary_cap = 0) {
     if (!active_.count(transport) || kbits <= 0) return std::nullopt;
-    budgets_[transport] = kbits;
+    budgets_[transport] = {transport, kbits, primary_cap};
+    int cap = 0;
     std::optional<Recommendation> result;
     for (const auto& entry : budgets_) {
       if (!active_.count(entry.first)) continue;
-      if (!result || entry.second < result->kbits) result = Recommendation{entry.first, entry.second};
+      const auto& budget = entry.second;
+      if (!result || budget.kbits < result->kbits) result = budget;
+      if (budget.primary_queue_cap_kbits > 0 &&
+          (!cap || budget.primary_queue_cap_kbits < cap))
+        cap = budget.primary_queue_cap_kbits;
     }
+    if (result) result->primary_queue_cap_kbits = cap;
     return result;
   }
  private:
   std::set<Transport> active_;
-  std::map<Transport, int> budgets_;
+  std::map<Transport, Recommendation> budgets_;
 };
 inline Transport transport_for(const std::string& name) {
   if (name == "WIFIBROADCAST") return Transport::WiFiBroadcast;
