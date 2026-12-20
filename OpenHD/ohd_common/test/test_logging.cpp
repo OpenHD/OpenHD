@@ -31,6 +31,7 @@
 #include <iterator>
 
 #include "config_paths.h"
+#include "../../ohd_interface/src/devourer_log.h"
 
 namespace {
 bool contains(const std::filesystem::path& path, const char* message) {
@@ -39,6 +40,30 @@ bool contains(const std::filesystem::path& path, const char* message) {
                              std::istreambuf_iterator<char>()};
   return contents.find(message) != std::string::npos;
 }
+bool check_devourer_rotation(const std::filesystem::path& root) {
+  using openhd::log::prepare_devourer_log;
+  const auto dir = root / "rotation";
+  const auto active = dir / "devourer.log";
+  if (!prepare_devourer_log("relative").empty() ||
+      !prepare_devourer_log(root / "..").empty() ||
+      prepare_devourer_log(dir) != active.string()) return false;
+  std::ofstream(active) << "original";
+  if (prepare_devourer_log(dir) != active.string() ||
+      !contains(active, "original")) return false;
+  std::filesystem::resize_file(active, 10 * 1024 * 1024);
+  std::ofstream(dir / "devourer.log.1") << "first";
+  std::ofstream(dir / "devourer.log.2") << "second";
+  std::ofstream(dir / "devourer.log.3") << "expired";
+  if (prepare_devourer_log(dir) != active.string() ||
+      std::filesystem::exists(active) ||
+      !contains(dir / "devourer.log.1", "original") ||
+      !contains(dir / "devourer.log.2", "first") ||
+      !contains(dir / "devourer.log.3", "second")) return false;
+  std::filesystem::create_symlink("devourer.log.1", active);
+  std::filesystem::create_directory_symlink(dir, root / "alias");
+  return prepare_devourer_log(dir).empty() &&
+         prepare_devourer_log(root / "alias").empty();
+}
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -46,6 +71,11 @@ int main(int argc, char *argv[]) {
   // without forcing logging on through OPENHD_PERSISTENT_LOG_DIR.
   if (const char* recordings = std::getenv("OPENHD_TEST_RECORDINGS_DIR")) {
     setVideoPath(recordings);
+    char scratch[] = "/tmp/openhd-log-test-XXXXXX";
+    if (!::mkdtemp(scratch)) return 1;
+    const bool passed = check_devourer_rotation(std::filesystem::canonical(scratch));
+    std::filesystem::remove_all(scratch);
+    if (!passed) return 1;
   }
   openhd::log::initialize_persistent_logging();
   if (argc > 1 && openhd::log::persistent_logging_enabled() !=
