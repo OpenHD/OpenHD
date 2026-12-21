@@ -29,6 +29,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace openhd {
@@ -46,7 +47,7 @@ namespace openhd {
 //    tcp endpoint.
 
 struct ExternalDevice {
-  // for debugging purposes only
+  // Stable discovery source, e.g. usb0, manual or MAV TCP CLIENT
   std::string tag;
   // TODO I don't know exactly how to call this
   // This is the IP address the network this device is connected to has on the
@@ -108,7 +109,10 @@ class ExternalDeviceManager {
 
  private:
   std::mutex m_ext_devices_lock;
-  std::map<std::string, ExternalDevice> m_curr_ext_devices;
+  // Keep one logical destination per IP. A non-TCP source also needs
+  // UDP telemetry, so it sorts before TCP-only discovery in each map.
+  using Sources = std::map<std::pair<bool, std::string>, ExternalDevice>;
+  std::map<std::string, Sources> m_curr_ext_devices;
   std::vector<EXTERNAL_DEVICE_CALLBACK> m_callbacks;
   std::vector<std::string> m_manual_ips;
   bool m_remove_all_called = false;

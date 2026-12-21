@@ -98,6 +98,7 @@ void OHDVideoGround::addForwarder(const std::string& client_addr) {
 void OHDVideoGround::removeForwarder(const std::string& client_addr) {
   m_primary_video_forwarder->removeForwarder(client_addr, 5600);
   m_secondary_video_forwarder->removeForwarder(client_addr, 5601);
+  m_audio_forwarder->removeForwarder(client_addr, 5610);
 }
 
 void OHDVideoGround::on_video_data(int stream_index, const uint8_t* data,

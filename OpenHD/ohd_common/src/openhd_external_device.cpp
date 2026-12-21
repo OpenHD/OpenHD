@@ -62,34 +62,42 @@ void openhd::ExternalDeviceManager::on_new_external_device(
   openhd::log::get_default()->debug("Got {} {}", external_device.to_string(),
                                     connected);
   const auto id = external_device.create_identifier();
+  const auto source = std::make_pair(external_device.discovered_by_mavlink_tcp_server,
+                                     external_device.tag);
+  auto notify = [&](const ExternalDevice& device, bool up) {
+    for (auto& cb : m_callbacks) cb(device, up);
+  };
   if (connected) {
-    if (m_curr_ext_devices.find(id) != m_curr_ext_devices.end()) {
-      openhd::log::get_default()->warn("Device {} already exists",
-                                       external_device.to_string());
-      return;
+    auto& sources = m_curr_ext_devices[id];
+    const auto previous = sources.begin();
+    if (!sources.emplace(source, external_device).second) return;
+    if (sources.size() == 1) {
+      openhd::log::log_via_mavlink(5, "External device connected");
+      ++m_external_device_count;
+      notify(external_device, true);
+    } else if (previous->second.discovered_by_mavlink_tcp_server &&
+               !external_device.discovered_by_mavlink_tcp_server) {
+      // A USB or manual route became available after TCP discovery.
+      notify(previous->second, false);
+      notify(external_device, true);
     }
-    // New external device connected
-    // log such that the message is shown in QOpenHD
-    openhd::log::log_via_mavlink(5, "External device connected");
-    m_curr_ext_devices[id] = external_device;
-    m_external_device_count++;
-    for (auto& cb : m_callbacks) {
-      cb(external_device, true);
-    }
-  } else {
-    if (m_curr_ext_devices.find(id) == m_curr_ext_devices.end()) {
-      openhd::log::get_default()->warn("Device {} does not exist",
-                                       external_device.to_string());
-      return;
-    }
-    // warning in QOpenHD
+    return;
+  }
+
+  auto found = m_curr_ext_devices.find(id);
+  if (found == m_curr_ext_devices.end()) return;
+  auto& sources = found->second;
+  if (!sources.erase(source)) return;
+  if (sources.empty()) {
     openhd::log::get_default()->warn("External device disconnected");
-    // existing external device disconnected
-    m_curr_ext_devices.erase(id);
-    m_external_device_count--;
-    for (auto& cb : m_callbacks) {
-      cb(external_device, false);
-    }
+    m_curr_ext_devices.erase(found);
+    --m_external_device_count;
+    notify(external_device, false);
+  } else if (!external_device.discovered_by_mavlink_tcp_server &&
+             sources.begin()->second.discovered_by_mavlink_tcp_server) {
+    // The last UDP route disappeared. Keep forwarding video for TCP.
+    notify(external_device, false);
+    notify(sources.begin()->second, true);
   }
 }
 
@@ -97,8 +105,8 @@ void openhd::ExternalDeviceManager::register_listener(
     openhd::EXTERNAL_DEVICE_CALLBACK cb) {
   std::lock_guard<std::mutex> guard(m_ext_devices_lock);
   // Notify the callback to register of any already connected devices
-  for (auto& [id, device] : m_curr_ext_devices) {
-    cb(device, true);
+  for (const auto& [id, sources] : m_curr_ext_devices) {
+    cb(sources.begin()->second, true);
   }
   m_callbacks.push_back(cb);
 }
@@ -108,7 +116,7 @@ void openhd::ExternalDeviceManager::remove_all() {
   console->debug("removing all devices - begin");
   std::lock_guard<std::mutex> guard(m_ext_devices_lock);
   for (auto& device_and_ip : m_curr_ext_devices) {
-    auto external_device = device_and_ip.second;
+    const auto& external_device = device_and_ip.second.begin()->second;
     console->debug("Removing {}", external_device.to_string());
     for (auto& cb : m_callbacks) {
       cb(external_device, false);
