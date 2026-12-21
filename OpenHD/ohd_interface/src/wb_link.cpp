@@ -1279,6 +1279,9 @@ bool WBLink::request_set_air_mcs_index(int mcs_index) {
   auto work_item = std::make_shared<WorkItem>(
       tag,
       [this, mcs_index]() {
+        // A deliberate local setting can release fallback even if Ground
+        // was switched off before it could send a manual-mode heartbeat.
+        m_auto_rate = {};
         m_settings->unsafe_get_settings().wb_air_mcs_index = mcs_index;
         m_settings->persist();
         m_request_apply_tx_mcs_index = true;
@@ -2444,7 +2447,10 @@ void WBLink::loop_do_work() {
       const int mcs_index = get_configured_tx_mcs_index();
       m_tx_header_1->update_mcs_index(mcs_index);
       if (!m_wb_txrx->uses_devourer()) {
-        m_tx_header_2->update_mcs_index(mcs_index);
+        // Keep width announcements and session packets decodable during
+        // a fade, even when the last video profile was aggressive.
+        m_tx_header_2->update_mcs_index(
+            m_profile.is_air && m_auto_mcs.load() >= 0 ? 0 : mcs_index);
       }
     }
     // update statistics in regular intervals
@@ -2802,6 +2808,13 @@ void WBLink::wt_update_statistics() {
         }
       }
     }
+    // Driver SNR is only a fallback on cards without per-packet noise.
+    // Never use the USB-wide survey as a video stream measurement.
+    if (m_profile.is_ground() && !m_wb_txrx->uses_devourer() &&
+        !m_wb_video_rx_list.empty()) {
+      m_wb_video_rx_list.front()->set_card_snr(
+          i, std::max(card_stats.rx_snr_antenna1, card_stats.rx_snr_antenna2));
+    }
     card_stats.count_p_received = rxStatsCard.count_p_valid;
     card_stats.count_p_injected = 0;
     card_stats.curr_rx_packet_loss_perc = rxStatsCard.curr_packet_loss;
@@ -2863,25 +2876,35 @@ void WBLink::wt_auto_rate() {
   const bool blocked = rc_width || s.wb_enable_fhss ||
       s.wb_enable_adaptive_channel || m_settings->get_rc_channel(
           &openhd::WBLinkSettings::wb_mcs_index_via_rc_channel) > 0;
-  const bool active = !blocked && (width == 20 || width == 40) &&
-      openhd::wb::AutoRate::fresh(now, q.received) &&
+  using Mode = openhd::wb::AutoRate::Mode;
+  const bool eligible = !blocked && (width == 20 || width == 40) &&
       openhd::LinkActionHandler::instance().video_auto_bitrate_enabled() &&
       wifi_card_supports_variable_mcs(m_broadcast_cards.front());
+  const auto mode = m_auto_rate.mode(now, q.received, eligible, q.manual);
+  const bool active = mode != Mode::Manual;
   int next_mcs = -1;
   int next_width = width;
-  if (active) {
+  if (mode == Mode::Fallback) {
+    next_mcs = openhd::wb::AutoRate::fallback.mcs;
+    m_auto_last_drops = m_primary_total_dropped_frames.load();
+    next_width = openhd::wb::AutoRate::fallback.width;
+  } else if (active) {
     const int drops = m_primary_total_dropped_frames.load();
     const int newly_dropped = std::max(0, drops - m_auto_last_drops);
     const auto camera = openhd::LinkActionHandler::instance().get_cam_info(0);
     m_auto_rate.observe_queue(now, newly_dropped, camera.target_bitrate_kbits);
-    const auto target = m_auto_rate.update(now, q.received, q.expected, q.missing,
-        get_configured_tx_mcs_index(), width, q.wide, drops > m_auto_last_drops,
-        now < q.burst_until);
+    const bool wide = width == 20 && q.wide &&
+        wifi_card_supports_40Mhz_channel_width_injection(m_broadcast_cards.front()) &&
+        openhd::wb::all_cards_support_frequency_and_channel_width(
+            s.wb_frequency, 40, m_broadcast_cards, nullptr);
+    const auto target = m_auto_rate.update(
+        now, q.received, q.expected, q.missing, get_configured_tx_mcs_index(),
+        width, wide, newly_dropped > 0, now < q.burst_until, q.signal.rssi,
+        q.signal.snr);
     m_auto_last_drops = drops;
     next_mcs = target.mcs;
     next_width = target.width;
   } else {
-    m_auto_rate = {};
     m_auto_last_drops = m_primary_total_dropped_frames.load();
     if (!blocked && s.wb_manual_width && now >= m_auto_next_restore) {
       next_width = s.wb_manual_width;
@@ -2893,10 +2916,13 @@ void WBLink::wt_auto_rate() {
   const bool mcs_changed = m_auto_mcs.exchange(next_mcs) != next_mcs;
   if (mcs_changed) m_request_apply_tx_mcs_index = true;
   if (mcs_changed || fec_changed) {
-    m_console->info("Video auto rate {} MCS {} width {} MHz FEC {}% loss {}/{}",
-                    active, get_configured_tx_mcs_index(), width,
-                    effective_video_fec(), q.missing, q.expected);
+    m_console->info("Video auto rate {} MCS {} width {} MHz FEC {}% loss {}/{} "
+                    "ground RSSI {} SNR {}",
+                    mode == Mode::Fallback ? "fallback" : active ? "tracking" : "manual",
+                    get_configured_tx_mcs_index(), width, effective_video_fec(),
+                    q.missing, q.expected, q.signal.rssi, q.signal.snr);
   }
+  if (active) next_width = m_auto_rate.requested_width(now, width, next_width);
   if (next_width == width) return;
   if (!openhd::wb::validate_air_channel_width_change(
           next_width, m_broadcast_cards.front(), m_console)) return;
@@ -3945,8 +3971,14 @@ void WBLink::wt_gnd_recover_channel_width() {
   }
 
   const int current_width = m_gnd_curr_rx_channel_width.load();
-  if (current_width != 10 && current_width != 20) return;
-  const int probe_width = current_width == 10 ? 20 : 10;
+  const auto& settings = m_settings->get_settings();
+  const bool automatic = settings.wb_auto_rate && settings.wb_fast_repair &&
+                         !settings.wb_enable_adaptive_channel;
+  // Air falls back to 20 MHz on feedback loss. If every announcement was
+  // lost, a Ground unit still listening at 40 MHz must be able to follow.
+  if (current_width != 10 && current_width != 20 &&
+      !(automatic && current_width == 40)) return;
+  const int probe_width = current_width == 20 ? 10 : 20;
   const int frequency = m_gnd_curr_rx_frequency > 0
                             ? m_gnd_curr_rx_frequency.load()
                             : m_settings->get_settings().wb_frequency;

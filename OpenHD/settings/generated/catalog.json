@@ -382,7 +382,7 @@
           "value": 1
         }
       ],
-      "description": "Requires Fast video repair and automatic video bitrate. Adjusts MCS 0 to 5, width 20 or 40 MHz and video FEC 10 to 40% using Ground loss reports. RC control, FHSS and adaptive channels take priority.",
+      "description": "Requires Fast video repair and automatic video bitrate. Uses Ground packet loss, RSSI and SNR to adjust MCS 0 to 5, 20 or 40 MHz width and 10 to 40% video FEC. After 1.5 seconds without reports, Air targets MCS 0, 20 MHz and 40% FEC. RC control, FHSS and adaptive channels take priority.",
       "group": "General",
       "hidden": true,
       "id": "WB_AUTO_RATE",
