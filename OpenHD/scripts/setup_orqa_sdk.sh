@@ -188,7 +188,7 @@ package_gst_perf_plugin() {
 build_libsodium() {
   local version="1.0.19"
   local tarball="libsodium-${version}.tar.gz"
-  local url="https://download.libsodium.org/libsodium/releases/${tarball}"
+  local url="https://github.com/jedisct1/libsodium/releases/download/${version}-RELEASE/${tarball}"
   local archive="$work_dir/$tarball"
 
   download "$url" "$archive"
