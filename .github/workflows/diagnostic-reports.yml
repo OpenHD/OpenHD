@@ -1,0 +1,31 @@
+name: Diagnostic reports
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev-release]
+    paths:
+      - scripts/openhd-report
+      - scripts/test_openhd_report.py
+      - systemd/openhd-report-*
+      - systemd/openhd.service.d/**
+      - .github/workflows/diagnostic-reports.yml
+  pull_request:
+    branches: [dev-release]
+    paths:
+      - scripts/openhd-report
+      - scripts/test_openhd_report.py
+      - systemd/openhd-report-*
+      - systemd/openhd.service.d/**
+      - .github/workflows/diagnostic-reports.yml
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Collect, scrub and send reports against a fake Igor
+        run: python3 scripts/test_openhd_report.py -v
+      - name: Units are valid
+        run: |
+          mkdir -p /tmp/units && cp systemd/openhd-report-upload.* /tmp/units/
+          sed -i 's|/usr/local/bin/openhd-report|/bin/true|' /tmp/units/*.service
+          systemd-analyze verify /tmp/units/openhd-report-upload.service /tmp/units/openhd-report-upload.timer

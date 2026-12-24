@@ -26,6 +26,7 @@
 systemctl daemon-reload
 systemctl enable --now openhd-fleet-setup.service
 systemctl enable openhd.service
+systemctl enable --now openhd-report-upload.timer || true
 if [[ -f /etc/systemd/system/openhd-npu-detection.socket ]]; then
     systemctl enable --now openhd-npu-detection.socket || true
 fi
