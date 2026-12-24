@@ -103,9 +103,14 @@ struct XCamera {
   bool uses_ochin_csi() const {
     return ochin_csi_port(camera_type) >= 0;
   }
+  bool is_rock3_radxa_sensor() const {
+    return camera_type == X_CAM_TYPE_ROCK_3_IMX577 ||
+           camera_type == X_CAM_TYPE_ROCK_3_AR0234;
+  }
   bool requires_rockchip3_mpp_pipeline() const {
     return (camera_type >= 90 && camera_type < 100) ||
            uses_ochin_csi() ||
+           is_rock3_radxa_sensor() ||
            camera_type == X_CAM_TYPE_ZERO3W_IMX415 ||
            camera_type == X_CAM_TYPE_ROCK_3_IMX477 ||
            camera_type == X_CAM_TYPE_ROCK_3_RK628_HDMI_IN;
@@ -118,6 +123,12 @@ struct XCamera {
   bool uses_zero3w_native_mpp(int platform_type) const {
     return platform_type == X_PLATFORM_TYPE_ROCKCHIP_RK3566_RADXA_ZERO3W &&
            requires_rockchip3_mpp_pipeline();
+  }
+  bool uses_rk356x_native_csi(int platform_type) const {
+    return uses_rk356x_imx477(platform_type) ||
+           (is_rock3_radxa_sensor() &&
+            (platform_type == X_PLATFORM_TYPE_ROCKCHIP_RK3566_RADXA_ZERO3W ||
+             platform_type == X_PLATFORM_TYPE_ROCKCHIP_RK3568_RADXA_ROCK3));
   }
   bool uses_rk356x_imx477(int platform_type) const {
     return camera_type == X_CAM_TYPE_ROCK_3_IMX477 &&
@@ -220,6 +231,7 @@ static bool is_rpi_csi_camera(int cam_type) {
 }
 static bool is_rock_csi_camera(int cam_type) {
   return (cam_type >= 80 && cam_type <= 100) ||
+         cam_type == X_CAM_TYPE_ROCK_3_IMX577 || cam_type == X_CAM_TYPE_ROCK_3_AR0234 ||
          cam_type == X_CAM_TYPE_ROCK_3_IMX477 || ochin_csi_port(cam_type) >= 0;
 }
 static bool is_orqa_csi_camera(int cam_type) {

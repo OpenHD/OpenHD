@@ -25,6 +25,16 @@ int main() {
   const auto imx415_mode = camera.get_default_resolution_fps();
   assert(imx415_mode.width_px == 1920 && imx415_mode.height_px == 1080 &&
          imx415_mode.fps == 30);
+  for (const int type : {X_CAM_TYPE_ROCK_3_IMX577, X_CAM_TYPE_ROCK_3_AR0234}) {
+    camera.camera_type = type;
+    assert(camera.uses_zero3w_native_mpp(zero3w));
+    assert(is_rock_csi_camera(type));
+    assert(camera.uses_rk356x_native_csi(X_PLATFORM_TYPE_ROCKCHIP_RK3568_RADXA_ROCK3));
+    assert(!camera.uses_rk356x_native_csi(X_PLATFORM_TYPE_ROCKCHIP_RK3566_RADXA_CM3));
+    const auto mode = camera.get_default_resolution_fps();
+    assert(mode.width_px == 1920 && mode.height_px == 1080);
+    assert(mode.fps == (type == X_CAM_TYPE_ROCK_3_IMX577 ? 30 : 60));
+  }
   camera.camera_type = X_CAM_TYPE_USB_GENERIC;
   assert(is_usb_camera(camera.camera_type));
   assert(is_valid_primary_cam_type(camera.camera_type));

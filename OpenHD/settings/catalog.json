@@ -6385,6 +6385,20 @@
               ]
             },
             {
+              "id": "rock3-radxa",
+              "displayName": "Radxa",
+              "options": [
+                {
+                  "id": "IMX577",
+                  "valueWritten": "116"
+                },
+                {
+                  "id": "AR0234",
+                  "valueWritten": "117"
+                }
+              ]
+            },
+            {
               "id": "rock3-hdmi-csi",
               "displayName": "HDMI to CSI",
               "options": [
@@ -6485,6 +6499,20 @@
                 {
                   "id": "VEYE",
                   "valueWritten": "97"
+                }
+              ]
+            },
+            {
+              "id": "rock3-radxa",
+              "displayName": "Radxa",
+              "options": [
+                {
+                  "id": "IMX577",
+                  "valueWritten": "116"
+                },
+                {
+                  "id": "AR0234",
+                  "valueWritten": "117"
                 }
               ]
             },

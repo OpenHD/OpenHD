@@ -990,6 +990,15 @@ class RockchipMppStream::Impl {
       }
     }
     std::string capture_device;
+    if (camera.is_rock3_radxa_sensor()) {
+      const auto* sensor = camera.camera_type == X_CAM_TYPE_ROCK_3_IMX577
+                               ? "imx577" : "ar0234";
+      if (OHDUtil::run_command("/usr/local/libexec/openhd-rk356x-radxa-media",
+                               {"--check", sensor}) != 0) {
+        log->error("RK356x {} sensor or ISP initialization failed", sensor);
+        return false;
+      }
+    }
     if (camera.camera_type == X_CAM_TYPE_ZERO3W_IMX415) {
       // The image initializes the binned sensor and ISP together before RKAIQ.
       constexpr auto helper = "/usr/local/libexec/openhd-zero3w-imx415-media";

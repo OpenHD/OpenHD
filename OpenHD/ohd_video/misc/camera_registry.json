@@ -596,6 +596,32 @@
       "resolutions": [{"width": 1920, "height": 1080, "fps": 30}]
     },
     {
+      "key": "X_CAM_TYPE_ROCK_3_IMX577",
+      "id": 116,
+      "name": "ROCK_3_IMX577",
+      "ui_label": "IMX577",
+      "resolutions": [
+        {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30
+        }
+      ]
+    },
+    {
+      "key": "X_CAM_TYPE_ROCK_3_AR0234",
+      "id": 117,
+      "name": "ROCK_3_AR0234",
+      "ui_label": "AR0234",
+      "resolutions": [
+        {
+          "width": 1920,
+          "height": 1080,
+          "fps": 60
+        }
+      ]
+    },
+    {
       "key": "X_CAM_TYPE_ROCK_3_IMX477",
       "id": 115,
       "name": "ROCK_3_IMX477",
@@ -1227,6 +1253,11 @@
       "cameras": ["X_CAM_TYPE_ROCK_3_IMX462_PIVARIETY"]
     },
     {
+      "key": "ROCK3_RADXA",
+      "name": "Radxa",
+      "cameras": ["X_CAM_TYPE_ROCK_3_IMX577", "X_CAM_TYPE_ROCK_3_AR0234"]
+    },
+    {
       "key": "ZERO3W_SONY",
       "name": "Sony",
       "cameras": ["X_CAM_TYPE_ZERO3W_IMX415", "X_CAM_TYPE_ROCK_3_IMX477"]
@@ -1387,7 +1418,7 @@
     },
     {
       "platform": "X_PLATFORM_TYPE_ROCKCHIP_RK3566_RADXA_ZERO3W",
-      "manufacturers": ["ROCK3_HDMI", "ROCK3_RK628", "ROCK3_RPIF", "ROCK3_ARDUCAM", "ZERO3W_SONY", "ZERO3W_PIVARIETY", "IP_CAMERA", "USB", "DEBUG"]
+      "manufacturers": ["ROCK3_HDMI", "ROCK3_RK628", "ROCK3_RPIF", "ROCK3_ARDUCAM", "ROCK3_RADXA", "ZERO3W_SONY", "ZERO3W_PIVARIETY", "IP_CAMERA", "USB", "DEBUG"]
     },
     {
       "platform": "X_PLATFORM_TYPE_RADXA_CM3_OCHIN",
@@ -1399,7 +1430,7 @@
     },
     {
       "platform": "X_PLATFORM_TYPE_ROCKCHIP_RK3568_RADXA_ROCK3",
-      "manufacturers": ["ROCK3_RPIF", "ROCK3_SONY", "ROCK3_HDMI_2LANE", "USB", "DEBUG"]
+      "manufacturers": ["ROCK3_RPIF", "ROCK3_SONY", "ROCK3_RADXA", "ROCK3_HDMI_2LANE", "USB", "DEBUG"]
     },
     {
       "platform": "X_PLATFORM_TYPE_ROCKCHIP_RK3566_RADXA_ROCK3C",

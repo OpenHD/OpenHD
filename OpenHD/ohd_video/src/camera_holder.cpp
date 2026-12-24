@@ -627,7 +627,7 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
 #ifdef OPENHD_ROCKCHIP_MPP_PRESENT
   const bool zero3w_mpp =
       m_camera.uses_zero3w_native_mpp(OHDPlatform::instance().platform_type) ||
-      m_camera.uses_rk356x_imx477(OHDPlatform::instance().platform_type);
+      m_camera.uses_rk356x_native_csi(OHDPlatform::instance().platform_type);
   has_mpp_intra_refresh |= zero3w_mpp;
   if ((rv1126_mpp_camera &&
        get_settings().rockchip_impl == ROCKCHIP_IMPL_NATIVE_MPP) ||

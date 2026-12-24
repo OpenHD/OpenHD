@@ -107,6 +107,7 @@ class CameraHolder :
     if (m_camera.requires_x20_cedar_pipeline() ||
         m_camera.camera_type == X_CAM_TYPE_ORQA_HORNET ||
         m_camera.camera_type == X_CAM_TYPE_ORQA_REKINDLE ||
+        m_camera.is_rock3_radxa_sensor() ||
         m_camera.camera_type == X_CAM_TYPE_ZERO3W_IMX415) {
       const auto native_format = m_camera.get_default_resolution_fps();
       auto& configured_format = unsafe_get_settings().streamed_video_format;
@@ -295,6 +296,7 @@ class CameraHolder :
       return false;
     }
     if (m_camera.camera_type == X_CAM_TYPE_ROCK_3_IMX462_PIVARIETY ||
+        m_camera.is_rock3_radxa_sensor() ||
         m_camera.camera_type == X_CAM_TYPE_ZERO3W_IMX415) {
       const auto mode = m_camera.get_default_resolution_fps();
       if (width != mode.width_px || height != mode.height_px ||
@@ -687,7 +689,7 @@ class CameraHolder :
     if (m_camera.requires_rockchip_rv_pipeline()) return true;
 #endif
     return m_camera.uses_zero3w_native_mpp(platform.platform_type) ||
-           m_camera.uses_rk356x_imx477(platform.platform_type) ||
+           m_camera.uses_rk356x_native_csi(platform.platform_type) ||
            (platform.is_x21() &&
             backend == ROCKCHIP_IMPL_NATIVE_MPP &&
             (m_camera.requires_rockchip1126_mpp_csi_pipeline() ||
