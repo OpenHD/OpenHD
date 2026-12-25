@@ -26,7 +26,7 @@ g++ -std=c++17 -Wno-address-of-packed-member -I"$mav" -I"$root/OpenHD/ohd_common
 ./release >ka/src/app/release.h
 version=$(cut -d'"' -f2 < <(grep '^#define OHD_RELEASE ' ka/src/app/release.h))
 test -n "$version"
-cp "$root/OpenHD/ohd_telemetry/src/ohd_wire.h" "$src"/endpoint.c "$src"/endpoint_test.inc ka/src/app/
+cp "$root/OpenHD/ohd_telemetry/src/ohd_wire.h" "$src"/hevc.{c,h} "$src"/endpoint.c "$src"/endpoint_test.inc ka/src/app/
 tar xf "$inputs/musl.tar.gz"
 export REALGCC=arm-linux-gnueabi-gcc
 flags="-mcpu=cortex-a7 -mfloat-abi=softfp -mfpu=neon-vfpv4"
@@ -56,7 +56,7 @@ done
 readelf -l "$app" | grep '/lib/ld-musl-arm.so.1'
 qemu-arm-static -L "$build/sky/rootfs" -E LD_LIBRARY_PATH="$build/overlay/fpv/air/lib:$air/lib" "$app" --openhd-test
 mkdir -p "$out"
-name="openhd-$version-ascent-lite-plus-telemetry"
+name="openhd-$version-ascent-lite-plus-artlink"
 tar czf "$out/$name.tar.gz" -C overlay fpv
 {
   echo "openhd=$version"
@@ -67,3 +67,29 @@ tar czf "$out/$name.tar.gz" -C overlay fpv
   sha256sum "$app" "$lib"
 } > "$out/$name.manifest"
 (cd "$out"; sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+# Leave the boot chain, version fields, USB updater and factory data intact.
+# The H_Sky updater requires this exact basename.
+install -m755 "$app" "$air/kestrel-air"
+install -m755 "$lib" "$air/lib/libar8030_client.so"
+rm "$air/open8030/always" "$air/ssh/root.hash"
+test ! -e "$air/ssh/authorized_keys"
+test -s sky/fpv/fpv/boot_ar8030/bb_demo_sky_cx472.img
+test -s sky/fpv/fpv/boot_ar8030/bb_config_sky_cx472_v11.json
+echo "$version" >"$air/openhd.version"
+image=Ascent_H_Sky_18_21_10.img
+python3 "$inputs/mkascentimg.py" pack --base "$inputs/fpvos.img" --fpv sky/fpv -o "$image"
+python3 - "$inputs" "$image" <<'PY'
+from pathlib import Path
+import sys
+sys.path.insert(0,sys.argv[1])
+import mkascentimg as asw
+h, before = asw.read_asw(Path(sys.argv[1]) / 'fpvos.img')
+k, after = asw.read_asw(sys.argv[2])
+assert h[:0x70] == k[:0x70] and h[0x78:] == k[0x78:]
+assert [s['id'] for s in after] == [0,1,2,4,5]
+assert before[:-1] == after[:-1] and before[-1]['data'] != after[-1]['data']
+print('Verified unchanged H_Sky descriptors, boot, env, kernel and rootfs')
+PY
+cp "$image" "$out/"
+(cd "$out"; sha256sum "$image" > "$image.sha256")

@@ -1,6 +1,6 @@
 --- a/src/app/app.c
 +++ b/src/app/app.c
-@@ -275,9 +275,9 @@
+@@ -275,9 +275,10 @@
      if (radio_start(&hooks)) {
          fprintf(stderr, "app: radio setup failed\n");
          radio_init_failed = 1;
@@ -10,26 +10,20 @@
 +    } else {
 +        extern int openhd_start(void);
 +        if (openhd_start()) return 1;
++        if (camera && video_start()) return 1;
      }
      if (platform_fc_device()) fc_start(platform_fc_device());
      if (!radio_init_failed && camera) ready(1);
-@@ -298,15 +298,13 @@
+@@ -298,8 +299,7 @@
          atomic_store(&shared.camera_failed, 0);
          puts("app: camera up");
          if (!radio_init_failed) {
 -            video_start();
 -            ground_start();
++            if (video_start()) return 1;
              ready(1);
          }
      }
- 
-     ready(0);
-     printf("app: stop streaming\n");
--    if (camera) video_stop();
-+
-     imu_stop();
-     if (camera) {
-         image_pause();
 --- a/src/radio/client.c
 +++ b/src/radio/client.c
 @@ -77,7 +77,7 @@
@@ -45,10 +39,47 @@
 +++ b/src/main.c
 @@ -87,6 +87,8 @@
  }
- 
+
  int main(int argc, char *argv[]) {
 +  extern int openhd_test(void);
 +  if (argc == 2 && !strcmp(argv[1], "--openhd-test")) return openhd_test();
    for (int i = 1; i < argc; i++) {
      const char *a = argv[i];
      const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+--- a/src/video/video.c
++++ b/src/video/video.c
+@@ -395,24 +395,7 @@
+
+ // ---- sending ---------------------------------------------------------------
+
+-// With --bb-window above 1: send without waiting for this packet's
+-// acknowledgement (the radio acknowledges in order; only the window
+-// limit makes us wait).
+-static int stream_send_async(uint8_t *p, uint32_t n) {
+-    if (!radio_connected()) return -1;
+-    return bbc_write_async(&radio_video, p, n, video_window, 1500) == 0 ? (int)n : -1;
+-}
+-
+-static int stream_send(uint8_t *p, uint32_t n) {
+-    uint32_t off = 0;
+-    while (off < n) {
+-        if (!radio_connected()) return -1;
+-        int w = bbc_write(&radio_video, p + off, n - off, 1500);
+-        if (w <= 0) return -1;
+-        off += (uint32_t)w;
+-    }
+-    return (int)n;
+-}
++#include "app/hevc.h"
+
+ static void *send_thread(void *arg) {
+     (void)arg;
+@@ -482,7 +465,7 @@
+         uint8_t *tr = p + HDR + EXT + len;
+         tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
+         uint64_t t_start = mono_us();
+-        int sent = video_window > 1 ? stream_send_async(p, total) : stream_send(p, total);
++        int sent = openhd_video(p + HDR + EXT, len, h) ? -1 : (int)total;
+         last_write_us = mono_us() - t_start;
+         if (sent != (int)total) shared.vsend_fail++;
+         if (dump_fd >= 0 && sent == (int)total && dump_left >= len) {

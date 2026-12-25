@@ -1,6 +1,10 @@
 // OpenHD Ascent Lite+ telemetry target. One receiver and one periodic sender.
 // Port 3 is shared by P401 records inside the Artosyn SDK datagram envelope.
 #include "release.h"
+#include "hevc.h"
+#include "kestrel_air.h"
+#include "app/state.h"
+#include "video/video.h"
 #include "common/clock.h"
 #include "radio/radio.h"
 #include <openhd/mavlink.h>
@@ -40,6 +44,35 @@ static void send_message(mavlink_message_t *msg) {
     if (output(wire, n)) fprintf(stderr, "OpenHD: radio write failed\n");
 }
 
+static uint32_t last_camera;
+
+static int video_batch(const uint8_t *p, size_t n) {
+    pthread_mutex_lock(&tx);
+    int rc = output(p, n);
+    pthread_mutex_unlock(&tx);
+    return rc;
+}
+
+int openhd_video(const uint8_t *data, size_t size, const uint8_t *h) {
+    if (!radio_connected()) return -1;
+    uint64_t pts;
+    memcpy(&pts, h + KA_H_PTS, sizeof pts);
+    uint32_t now = mono_ms32();
+    if (!last_camera || now - last_camera >= 1000) {
+        uint16_t w, height;
+        memcpy(&w, h + KA_H_WIDTH, 2);
+        memcpy(&height, h + KA_H_HEIGHT, 2);
+        mavlink_message_t m;
+        pthread_mutex_lock(&tx);
+        mavlink_msg_openhd_camera_status_air_pack(AIR_ID, MAV_COMP_ID_CAMERA, &m,
+            0, 1, 1, 0, 1, video_kbps(), 0, w, height, h[KA_H_FPS], 0, 0, 0);
+        send_message(&m);
+        pthread_mutex_unlock(&tx);
+        last_camera = now;
+    }
+    return hevc_slice(data, size, pts, h[KA_H_SLICE] & KA_SLICE_LAST, video_batch);
+}
+
 static void announce(int version) {
     mavlink_message_t m;
     pthread_mutex_lock(&tx);
@@ -53,11 +86,17 @@ static void announce(int version) {
 }
 
 static void handle(const mavlink_message_t *msg) {
-    if (msg->sysid != GROUND_ID || msg->msgid != MAVLINK_MSG_ID_TIMESYNC) return;
+    if (msg->sysid != GROUND_ID || msg->compid != COMPONENT) return;
+    if (msg->msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+        atomic_store(&shared.stream_pause, 0);
+        return;
+    }
+    if (msg->msgid != MAVLINK_MSG_ID_TIMESYNC) return;
     mavlink_timesync_t sync;
     mavlink_msg_timesync_decode(msg, &sync);
     if (sync.tc1 || (sync.target_system && sync.target_system != AIR_ID) ||
         (sync.target_component && sync.target_component != COMPONENT)) return;
+    atomic_store(&shared.stream_pause, 0);
     mavlink_message_t reply;
     pthread_mutex_lock(&tx);
     ohd_timesync_reply(AIR_ID, COMPONENT, &reply, msg, mono_us() * 1000, sync.ts1);

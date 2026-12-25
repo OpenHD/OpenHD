@@ -1,4 +1,4 @@
-name: Build Ascent Lite+ ArtLink telemetry
+name: Build Ascent Lite+ ArtLink firmware
 on:
   workflow_dispatch:
   workflow_call:
@@ -30,17 +30,19 @@ jobs:
       - name: Install ARM EABI cross compiler and firmware test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi libc6-dev-armel-cross g++ make patch qemu-user-static fakeroot python3-venv
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi libc6-dev-armel-cross g++ make patch qemu-user-static fakeroot ffmpeg mtd-utils python3-venv
           python3 -m venv "$RUNNER_TEMP/ubi"
           "$RUNNER_TEMP/ubi/bin/pip" install 'ubi-reader==0.8.16'
           echo "$RUNNER_TEMP/ubi/bin" >> "$GITHUB_PATH"
       - name: Fetch pinned Kestrel, ar_libre, fpvOS, musl and MAVLink sources
         run: scripts/fetch_ascent_air.sh "$RUNNER_TEMP/ascent"
+      - name: Round-trip H.265 over P401 and RTP
+        run: python3 OpenHD/platform/ascent/test_hevc.py
       - name: Cross-compile and run ARM tests against fpvOS
         run: scripts/build_ascent_air.sh "$RUNNER_TEMP/ascent" ascent-output
       - uses: actions/upload-artifact@v7
         with:
-          name: ascent-lite-plus-telemetry
+          name: ascent-lite-plus-firmware
           path: ascent-output/
           if-no-files-found: error
           retention-days: 30

@@ -29,6 +29,7 @@ static int capture(const uint8_t *p, size_t n) {
 }
 
 int openhd_test(void) {
+    atomic_store(&shared.stream_pause, 1);
     output = capture;
     announce(1);
     assert(count == 2);
@@ -38,12 +39,12 @@ int openhd_test(void) {
     size_t n = frame(buf, &request);
     buf[n-2] ^= 1;
     receive(buf, n, NULL);
-    assert(count == 2);
+    assert(count == 2 && atomic_load(&shared.stream_pause));
     buf[n-2] ^= 1;
     memcpy(buf+n, buf, n);
     for (size_t i = 0; i < n; ++i) receive(buf+i, 1, NULL);
     receive(buf, n*2, NULL);
-    assert(count == 5);
+    assert(count == 5 && !atomic_load(&shared.stream_pause));
     puts("PASS OpenHD " OHD_RELEASE " heartbeat, version, CRC, split and batched TIMESYNC");
     return 0;
 }

@@ -1,28 +1,34 @@
-# Ascent Lite+ 472 telemetry target
+# Ascent Lite+ 472 ArtLink firmware
 
-The GitHub Actions workflow **Build Ascent Lite+ ArtLink telemetry** builds the
-OpenHD version at the selected ref. It runs on dev-release pushes, v-prefixed
+**Build Ascent Lite+ ArtLink firmware** runs on dev-release pushes, v-prefixed
 tags, relevant pull requests, manual dispatch and workflow calls. The artifact
-contains an application overlay, checksum and source manifest. It is not a
-flashable image. No updater, flash command, private credentials, SDK libraries
-or stock firmware are published.
+contains the H_Sky USB update image, application overlay, checksums and manifest.
+Use only `Ascent_H_Sky_18_21_10.img` for the Lite+ 472 in the fpvOS Companion.
+Keep its filename. Do not write it to an SD card or select a VRX or a Goggles X.
+The firmware uses the fpvOS 2026.12.beta1 H_Sky 18.21.10 base, including its
+original update flags. Boot and environment may be written in place. Maintain
+power and cooling. Verify the unit and firmware before starting an update.
 
 This is a minimal ARMv7 musl softfp target. The regular Debian armhf packages
 use another loader and calling convention. The C++ host tool reads the actual
 OpenHD release and system IDs. The target uses the repository's MAVLink pin and
 shares heartbeat and TIMESYNC reply code with the regular daemon. It announces
 the release, sends heartbeats every 500 ms while connected and answers ground
-TIMESYNC requests. Video transmission, FC telemetry forwarding, parameter
-services, SysUtils and QOpenHD are outside this target. Kestrel still initializes
-the camera, thermal management and radio. The application keeps the launcher
-filename kestrel-air.
+TIMESYNC requests. A valid OpenHD ground heartbeat or addressed TIMESYNC request
+enables H.265 transmission. The camera status reports the format and dimensions.
+Kestrel provides camera, thermal and radio services under its original launcher
+filename. FC telemetry forwarding, parameter services, SysUtils and QOpenHD are
+outside the air target.
 
 The intended ground peer is OpenHD ArtLink in datagram mode on shared slot 0,
-port 3, with P401 stream ID 1. The socket uses TX/RX flags without the stock
-encryption flag. Only use on an isolated bench. QEMU checks wire handling and
-loading with the fpvOS runtime. It cannot verify RF, thermal behavior, boot or
-pairing. The overlay leaves the base firmware and radio firmware selection
-unchanged.
+port 3, with P401 stream ID 1 for telemetry and 2 for RTP video. The socket uses
+TX/RX flags without the stock encryption flag. Only use on an isolated bench.
+The image selects the CX472 vendor radio firmware and removes the default SSH
+password. It leaves the fpvOS updater in place. The build verifies ASW CRC,
+UBIFS round-trip, recovery files and unchanged non-application sections. QEMU
+checks MAVLink handling and loading with the fpvOS runtime. The FFmpeg test
+checks video packetization and reassembly. Neither verifies the physical radio,
+thermal behavior, boot, latency or pairing.
 
 ## Local build
 
@@ -32,6 +38,7 @@ listed in .github/workflows/build_ascent_air.yml. From the repository root run
 ```sh
 inputs=$(mktemp -d)
 scripts/fetch_ascent_air.sh "$inputs"
+python3 OpenHD/platform/ascent/test_hevc.py
 scripts/build_ascent_air.sh "$inputs" ascent-output
 (cd ascent-output && sha256sum -c *.sha256)
 ```
