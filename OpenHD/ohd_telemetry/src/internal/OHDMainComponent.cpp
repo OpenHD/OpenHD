@@ -23,6 +23,7 @@
  ******************************************************************************/
 
 #include "OHDMainComponent.h"
+#include "ohd_wire.h"
 
 #include "wb_video_latency.h"
 
@@ -610,13 +611,9 @@ std::optional<MavlinkMessage> OHDMainComponent::handle_timesync_message(
   //     tsync.target_system, tsync.target_component, tsync.ts1, tsync.tc1);
   if (tsync.tc1 == 0) {
     // request, pack response
-    mavlink_timesync_t rsync{};
-    rsync.tc1 = get_time_microseconds() * 1000;
-    rsync.ts1 = tsync.ts1;
-    rsync.target_system = msg.sysid;
-    rsync.target_component = msg.compid;
     mavlink_message_t response_message;
-    mavlink_msg_timesync_encode(m_sys_id, m_comp_id, &response_message, &rsync);
+    ohd_timesync_reply(m_sys_id, m_comp_id, &response_message, &msg,
+                       get_time_microseconds() * 1000, tsync.ts1);
     return MavlinkMessage{response_message};
   } else if (tsync.target_system == m_sys_id &&
              tsync.target_component == m_comp_id &&

@@ -6,6 +6,9 @@
 #include <Poco/Timespan.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <type_traits>
 #include <chrono>
 #include <cmath>
 #include <cerrno>
@@ -31,6 +34,49 @@ extern "C" {
 #include "wifi_card.h"
 
 namespace {
+// The board loader sets this only after uploading the CX485 firmware.
+// USB IDs alone cannot distinguish that firmware from the standard L4.
+bool is_cx485() {
+  static const bool enabled = [] {
+    const char* profile = std::getenv("OHD_ARTOSYN_PROFILE");
+    return profile && std::strcmp(profile, "cx485") == 0;
+  }();
+  return enabled;
+}
+
+uint8_t* baseband_reply_buffer() {
+  alignas(std::max_align_t) static thread_local uint8_t bytes[RX_BUF_LEN];
+  return bytes;
+}
+
+// The client copies the firmware reply without taking an output capacity.
+// CX485 returns 1028 bytes for CHAN_INFO and 216 for 1V1_INFO, larger
+// than the corresponding L4 SDK structs. Only consume the common fields.
+// Keep storage separate across the stats, settings and reconnect threads.
+template <typename Reply>
+int read_baseband(bb_dev_handle_t* dev, uint32_t request, const void* input,
+                  Reply* out, int timeout_ms = -1) {
+  static_assert(std::is_trivially_copyable_v<Reply>);
+  static_assert(sizeof(Reply) <= RX_BUF_LEN);
+  auto* wire = baseband_reply_buffer();
+  std::memset(wire, 0, sizeof(Reply));
+  const int rc = bb_ioctl_ex(dev, request, input, wire, timeout_ms);
+  if (rc != 0) return rc;
+  if constexpr (std::is_same_v<Reply, bb_get_user_quality_out_t> ||
+                std::is_same_v<Reply, bb_get_peer_quality_out_t>) {
+    if (is_cx485()) {
+      // The first eight bytes match L4, then CX485 adds eight per user.
+      for (size_t i = 0; i < std::size(out->qualities); ++i) {
+        std::memcpy(&out->qualities[i], wire + i * 16,
+                    std::min<size_t>(8, sizeof(out->qualities[i])));
+      }
+      return 0;
+    }
+  }
+  std::memcpy(out, wire, sizeof(Reply));
+  return rc;
+}
+
 ArtosynLink::Config config_from_settings(
     const openhd::ArtosynLinkSettings& s) {
   ArtosynLink::Config cfg;
@@ -214,6 +260,7 @@ static ArtosynUsbInfo detect_artosyn_usb_info() {
   }
   info.present = true;
   info.hs_mode =
+      OHDUtil::contains(lsusb_upper, kArtosynUsbIdLegacy) ||
       OHDUtil::contains(lsusb_upper, "IN HS MODE") ||
       OHDUtil::contains(lsusb_upper, "HS MODE");
   return info;
@@ -474,7 +521,20 @@ bool ArtosynLink::init_device() {
   }
   m_console->info("Artosyn init step ok: bb_dev_open");
 
-  if (force_artosyn_bb_init_start()) {
+  if (is_cx485()) {
+    m_console->info("Artosyn CX485: initializing VRX baseband");
+    for (const auto req : {BB_INIT_REQ, BB_START_REQ}) {
+      int rc = bb_ioctl_ex(m_dev, req, nullptr, nullptr, 2000);
+      if (rc != 0) rc = bb_ioctl_ex(m_dev, req, nullptr, nullptr, 2000);
+      if (rc != 0) {
+        m_console->warn("CX485 request {} failed: {}", req, rc);
+        shutdown_device();
+        return false;
+      }
+      if (req == BB_INIT_REQ) m_bb_initialized_by_openhd = true;
+      if (req == BB_START_REQ) m_bb_started_by_openhd = true;
+    }
+  } else if (force_artosyn_bb_init_start()) {
     m_console->info("Artosyn init step: bb_init (forced by env)");
     if (bb_init(m_dev) != 0) {
       m_console->warn("bb_init failed");
@@ -669,7 +729,7 @@ void ArtosynLink::try_open_sockets_if_ready() {
   bb_get_status_in_t st_in{};
   bb_get_status_out_t st_out{};
   st_in.user_bmp = (1 << m_cfg.slot);
-  if (bb_ioctl_ex(m_dev, BB_GET_STATUS, &st_in, &st_out, 100) != 0) {
+  if (read_baseband(m_dev, BB_GET_STATUS, &st_in, &st_out, 100) != 0) {
     static int64_t s_last_status_err_log_ms = 0;
     const int fail_streak = ++m_status_ioctl_fail_streak;
     if (now_ms - s_last_status_err_log_ms >= 2000) {
@@ -1366,6 +1426,10 @@ void ArtosynLink::update_link_stats() {
   const bool rx_ok = last_rx_ts > 0 && (now_ms - last_rx_ts) <= 5000;
   const bool link_connected =
       have_metrics && link_state == BB_LINK_STATE_CONNECT;
+  if (link_connected) {
+    std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
+    apply_bandwidth_locked();
+  }
   const auto bitfield = openhd::link_statistics::MonitorModeLinkBitfield{
       false, false, false, rx_ok || link_connected, true,
       artosyn_debug_stats_enabled, 0};
@@ -1606,6 +1670,23 @@ void ArtosynLink::update_link_stats() {
   openhd::LinkActionHandler::instance().update_link_stats(stats);
 }
 
+// CX485 can reject bandwidth with -7 until RF lock. L4 units accepting
+// it immediately keep their existing single write. Retry only bandwidth.
+void ArtosynLink::apply_bandwidth_locked() {
+  if (!m_dev || !m_bandwidth_attempts) return;
+  bb_set_bandwidth_t bw{};
+  bw.slot = static_cast<uint8_t>(m_cfg.slot);
+  bw.bandwidth = m_requested_bandwidth;
+  bw.dir = m_profile.is_air ? BB_DIR_TX : BB_DIR_RX;
+  const int rc = bb_ioctl(m_dev, BB_SET_BANDWIDTH, &bw, nullptr);
+  if (is_cx485() && rc == -7 && --m_bandwidth_attempts > 0) {
+    m_console->info("Artosyn bandwidth deferred until RF lock");
+    return;
+  }
+  m_bandwidth_attempts = 0;
+  if (rc != 0) m_console->warn("Artosyn BB_SET_BANDWIDTH failed: {}", rc);
+}
+
 void ArtosynLink::apply_link_settings() {
   if (!m_dev || !m_settings) return;
   const auto& s = m_settings->get_settings();
@@ -1675,16 +1756,14 @@ void ArtosynLink::apply_link_settings() {
                           "BB_SET_BANDWIDTH_MODE");
   }
 
-  if (s.bw_mode == 0 && s.bw_value >= 0) {
-    bb_set_bandwidth_t bw{};
-    bw.slot = static_cast<uint8_t>(m_cfg.slot);
-    bw.bandwidth = static_cast<uint8_t>(s.bw_value);
-    // Only change the high-rate video direction. The reverse direction may
-    // intentionally use a narrower channel for telemetry and parameters.
-    bw.dir = m_profile.is_air ? BB_DIR_TX : BB_DIR_RX;
-    (void)timed_ioctl_set(BB_SET_BANDWIDTH, &bw,
-                          m_profile.is_air ? "BB_SET_BANDWIDTH_TX"
-                                           : "BB_SET_BANDWIDTH_RX");
+  {
+    std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
+    m_bandwidth_attempts = 0;
+    if (s.bw_mode == 0 && s.bw_value >= 0) {
+      m_requested_bandwidth = static_cast<uint8_t>(s.bw_value);
+      m_bandwidth_attempts = 4;
+      apply_bandwidth_locked();
+    }
   }
 
   if (s.chan_mode >= 0) {
@@ -1766,7 +1845,7 @@ bool ArtosynLink::read_metrics(int* link_state, int* rx_mcs, int* tx_mcs,
   bb_get_status_in_t st_in{};
   bb_get_status_out_t st_out{};
   st_in.user_bmp = (1 << slot);
-  if (bb_ioctl(m_dev, BB_GET_STATUS, &st_in, &st_out) != 0) {
+  if (read_baseband(m_dev, BB_GET_STATUS, &st_in, &st_out) != 0) {
     return false;
   }
   if (link_state) *link_state = st_out.link_status[slot].state;
@@ -1777,12 +1856,15 @@ bool ArtosynLink::read_metrics(int* link_state, int* rx_mcs, int* tx_mcs,
   if (rx_freq_khz) *rx_freq_khz = st_out.user_status[slot].rx_status.freq_khz;
   if (rx_bw) *rx_bw = st_out.user_status[slot].rx_status.bandwidth;
 
-  if (phy_tp_kbps || real_tp_kbps || rx_phy_tp_kbps || rx_real_tp_kbps) {
+  // CX485 returns a 648-byte socket report here, not L4 throughput.
+  // Leave these metrics unavailable and let the existing MCS fallback run.
+  if (!is_cx485() && (phy_tp_kbps || real_tp_kbps || rx_phy_tp_kbps ||
+                      rx_real_tp_kbps)) {
     bb_get_throughput_in_t tp_in{};
     bb_get_throughput_out_t tp_out{};
     tp_in.slot = slot;
     tp_in.dir_bmp = (1 << BB_DIR_TX) | (1 << BB_DIR_RX);
-    if (bb_ioctl(m_dev, BB_GET_THROUGHPUT, &tp_in, &tp_out) == 0) {
+    if (read_baseband(m_dev, BB_GET_THROUGHPUT, &tp_in, &tp_out) == 0) {
       if (phy_tp_kbps) {
         *phy_tp_kbps = static_cast<int>(
             tp_out.throughput[BB_DIR_TX].phy_throughput);
@@ -1812,7 +1894,7 @@ bool ArtosynLink::read_quality_metrics(int* snr, int* ldpc_err, int* ldpc_num,
   bb_get_user_quality_out_t q_out{};
   q_in.user_bmp = (1 << slot);
   q_in.average = 1;
-  if (bb_ioctl(m_dev, BB_GET_USER_QUALITY, &q_in, &q_out) != 0) {
+  if (read_baseband(m_dev, BB_GET_USER_QUALITY, &q_in, &q_out) != 0) {
     return false;
   }
   const auto& q = q_out.qualities[slot];
@@ -1833,7 +1915,7 @@ bool ArtosynLink::read_power_metrics(int* power_auto, int* power_dbm) {
   bool ok = false;
   if (power_auto) {
     bb_get_pwr_auto_out_t pwr_auto{};
-    if (bb_ioctl(m_dev, BB_GET_POWER_AUTO, nullptr, &pwr_auto) == 0) {
+    if (read_baseband(m_dev, BB_GET_POWER_AUTO, nullptr, &pwr_auto) == 0) {
       *power_auto = pwr_auto.pwr_auto;
       ok = true;
     }
@@ -1842,7 +1924,7 @@ bool ArtosynLink::read_power_metrics(int* power_auto, int* power_dbm) {
     bb_get_cur_pwr_in_t pwr_in{};
     bb_get_cur_pwr_out_t pwr_out{};
     pwr_in.usr = static_cast<uint8_t>(m_cfg.slot);
-    if (bb_ioctl(m_dev, BB_GET_CUR_POWER, &pwr_in, &pwr_out) == 0) {
+    if (read_baseband(m_dev, BB_GET_CUR_POWER, &pwr_in, &pwr_out) == 0) {
       *power_dbm = pwr_out.pwr;
       ok = true;
     }
@@ -1854,13 +1936,14 @@ bool ArtosynLink::read_chan_metrics(int* chan_auto, int* work_chan,
                                     int* work_freq_khz) {
   if (!m_dev) return false;
   bb_get_chan_info_out_t chan_out{};
-  if (bb_ioctl(m_dev, BB_GET_CHAN_INFO, nullptr, &chan_out) != 0) {
+  if (read_baseband(m_dev, BB_GET_CHAN_INFO, nullptr, &chan_out) != 0) {
     return false;
   }
   if (chan_auto) *chan_auto = chan_out.auto_mode;
   if (work_chan) *work_chan = chan_out.work_chan;
   if (work_freq_khz) {
-    if (chan_out.work_chan < chan_out.chan_num) {
+    if (chan_out.work_chan < chan_out.chan_num &&
+        chan_out.work_chan < std::size(chan_out.freq)) {
       *work_freq_khz = static_cast<int>(
           chan_out.freq[chan_out.work_chan]);
     } else {
@@ -1873,7 +1956,7 @@ bool ArtosynLink::read_chan_metrics(int* chan_auto, int* work_chan,
 bool ArtosynLink::read_band_metrics(int* band_auto, int* work_band) {
   if (!m_dev) return false;
   bb_get_band_info_out_t out{};
-  if (bb_ioctl(m_dev, BB_GET_BAND_INFO, nullptr, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_BAND_INFO, nullptr, &out) != 0) {
     return false;
   }
   if (band_auto) *band_auto = out.band_mode;
@@ -1884,7 +1967,7 @@ bool ArtosynLink::read_band_metrics(int* band_auto, int* work_band) {
 bool ArtosynLink::read_rf_metrics(int* a_tx, int* a_rx, int* b_tx, int* b_rx) {
   if (!m_dev) return false;
   bb_get_rf_out_t out{};
-  if (bb_ioctl(m_dev, BB_GET_RF, nullptr, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_RF, nullptr, &out) != 0) {
     return false;
   }
   if (a_tx) *a_tx = out.path_a_tx_state;
@@ -1899,7 +1982,7 @@ bool ArtosynLink::read_sys_info(uint64_t* uptime_ms, std::string* soft_ver,
                                 std::string* compile_time) {
   if (!m_dev) return false;
   bb_get_sys_info_out_t out{};
-  if (bb_ioctl(m_dev, BB_GET_SYS_INFO, nullptr, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_SYS_INFO, nullptr, &out) != 0) {
     return false;
   }
   if (uptime_ms) *uptime_ms = out.uptime;
@@ -1913,7 +1996,7 @@ bool ArtosynLink::read_sys_info(uint64_t* uptime_ms, std::string* soft_ver,
 bool ArtosynLink::read_runsys(int* runsys_id) {
   if (!m_dev) return false;
   bb_get_runsys_out_t out{};
-  if (bb_ioctl(m_dev, BB_GET_RUN_SYS, nullptr, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_RUN_SYS, nullptr, &out) != 0) {
     return false;
   }
   if (runsys_id) *runsys_id = static_cast<int>(out.runsys_id);
@@ -1929,7 +2012,7 @@ bool ArtosynLink::read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps) {
     bb_get_mcs_out_t out{};
     in.dir = BB_DIR_TX;
     in.slot = static_cast<uint8_t>(slot);
-    if (bb_ioctl(m_dev, BB_GET_MCS, &in, &out) == 0) {
+    if (read_baseband(m_dev, BB_GET_MCS, &in, &out) == 0) {
       *tx_tp_kbps = static_cast<int>(out.throughput);
       ok = true;
     }
@@ -1939,7 +2022,7 @@ bool ArtosynLink::read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps) {
     bb_get_mcs_out_t out{};
     in.dir = BB_DIR_RX;
     in.slot = static_cast<uint8_t>(slot);
-    if (bb_ioctl(m_dev, BB_GET_MCS, &in, &out) == 0) {
+    if (read_baseband(m_dev, BB_GET_MCS, &in, &out) == 0) {
       *rx_tp_kbps = static_cast<int>(out.throughput);
       ok = true;
     }
@@ -1957,7 +2040,7 @@ bool ArtosynLink::read_peer_quality(int* snr, int* ldpc_err, int* ldpc_num,
   bb_get_peer_quality_out_t out{};
   in.slot_bmp = (1 << slot);
   in.arverage = 0;
-  if (bb_ioctl(m_dev, BB_GET_PEER_QUALITY, &in, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_PEER_QUALITY, &in, &out) != 0) {
     return false;
   }
   const auto& q = out.qualities[slot];
@@ -1976,7 +2059,7 @@ bool ArtosynLink::read_peer_quality(int* snr, int* ldpc_err, int* ldpc_num,
 bool ArtosynLink::read_ap_time(int* ap_time_ms) {
   if (!m_dev) return false;
   bb_get_ap_time_out_t out{};
-  if (bb_ioctl(m_dev, BB_GET_AP_TIME, nullptr, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_AP_TIME, nullptr, &out) != 0) {
     return false;
   }
   if (ap_time_ms) *ap_time_ms = static_cast<int>(out.timestamp);
@@ -1987,8 +2070,8 @@ bool ArtosynLink::read_1v1_info(bb_info_t* self, bb_info_t* peer) {
   if (!m_dev) return false;
   bb_get_1v1_info_in_t in{};
   bb_get_1v1_info_out_t out{};
-  in.frame_num = 0;
-  if (bb_ioctl(m_dev, BB_GET_1V1_INFO, &in, &out) != 0) {
+  in.frame_num = is_cx485() ? 64 : 0;
+  if (read_baseband(m_dev, BB_GET_1V1_INFO, &in, &out) != 0) {
     return false;
   }
   if (self) *self = out.self;
@@ -2004,7 +2087,7 @@ bool ArtosynLink::read_sock_info(int port, bb_sock_info_t* out_info) {
   bb_get_sock_info_out_t out{};
   in.slot = static_cast<uint8_t>(m_cfg.slot);
   in.port = static_cast<int8_t>(port);
-  if (bb_ioctl(m_dev, BB_GET_SOCK_INFO, &in, &out) != 0) {
+  if (read_baseband(m_dev, BB_GET_SOCK_INFO, &in, &out) != 0) {
     return false;
   }
   if ((out.port_bmp & (1 << port)) == 0) {
@@ -2027,7 +2110,7 @@ bool ArtosynLink::read_status_extra(int* role, int* mode, int* sync_mode,
   bb_get_status_in_t st_in{};
   bb_get_status_out_t st_out{};
   st_in.user_bmp = (1 << slot);
-  if (bb_ioctl(m_dev, BB_GET_STATUS, &st_in, &st_out) != 0) {
+  if (read_baseband(m_dev, BB_GET_STATUS, &st_in, &st_out) != 0) {
     return false;
   }
   if (role) *role = st_out.role;

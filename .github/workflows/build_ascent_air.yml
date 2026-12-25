@@ -1,0 +1,46 @@
+name: Build Ascent Lite+ ArtLink telemetry
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [dev-release]
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/build_ascent_air.yml'
+      - 'scripts/*_ascent_air.sh'
+      - 'OpenHD/platform/ascent/**'
+      - 'OpenHD/ohd_common/inc/openhd_global_constants.hpp'
+      - 'OpenHD/ohd_telemetry/lib/mavlink-headers'
+      - 'OpenHD/ohd_telemetry/src/mav_include.h'
+      - 'OpenHD/ohd_telemetry/src/ohd_wire.h'
+      - 'OpenHD/ohd_telemetry/src/routing/**'
+      - 'OpenHD/ohd_telemetry/src/internal/OHDMainComponent.cpp'
+      - 'OpenHD/ohd_interface/src/artosyn_link.cpp'
+permissions:
+  contents: read
+jobs:
+  air:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install ARM EABI cross compiler and firmware test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi libc6-dev-armel-cross g++ make patch qemu-user-static fakeroot python3-venv
+          python3 -m venv "$RUNNER_TEMP/ubi"
+          "$RUNNER_TEMP/ubi/bin/pip" install 'ubi-reader==0.8.16'
+          echo "$RUNNER_TEMP/ubi/bin" >> "$GITHUB_PATH"
+      - name: Fetch pinned Kestrel, ar_libre, fpvOS, musl and MAVLink sources
+        run: scripts/fetch_ascent_air.sh "$RUNNER_TEMP/ascent"
+      - name: Cross-compile and run ARM tests against fpvOS
+        run: scripts/build_ascent_air.sh "$RUNNER_TEMP/ascent" ascent-output
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ascent-lite-plus-telemetry
+          path: ascent-output/
+          if-no-files-found: error
+          retention-days: 30

@@ -145,6 +145,10 @@ class ArtosynLink : public OHDLink {
   std::thread m_rx_telemetry_thread;
   std::thread m_stats_thread;
   std::thread m_connect_thread;
+  void apply_bandwidth_locked();
+  std::mutex m_bandwidth_mutex;
+  int m_bandwidth_attempts = 0;
+  uint8_t m_requested_bandwidth = 0;
   std::mutex m_radio_write_mutex;
   std::mutex m_video_tx_state_mutex;
   bool m_video_tx_wait_for_idr = false;

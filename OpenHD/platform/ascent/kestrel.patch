@@ -1,0 +1,54 @@
+--- a/src/app/app.c
++++ b/src/app/app.c
+@@ -275,9 +275,9 @@
+     if (radio_start(&hooks)) {
+         fprintf(stderr, "app: radio setup failed\n");
+         radio_init_failed = 1;
+-    } else if (camera) {
+-        video_start();
+-        ground_start();
++    } else {
++        extern int openhd_start(void);
++        if (openhd_start()) return 1;
+     }
+     if (platform_fc_device()) fc_start(platform_fc_device());
+     if (!radio_init_failed && camera) ready(1);
+@@ -298,15 +298,13 @@
+         atomic_store(&shared.camera_failed, 0);
+         puts("app: camera up");
+         if (!radio_init_failed) {
+-            video_start();
+-            ground_start();
+             ready(1);
+         }
+     }
+ 
+     ready(0);
+     printf("app: stop streaming\n");
+-    if (camera) video_stop();
++
+     imu_stop();
+     if (camera) {
+         image_pause();
+--- a/src/radio/client.c
++++ b/src/radio/client.c
+@@ -77,7 +77,7 @@
+     s->rx_arg = rx_arg;
+     if (ensure_connected()) return -1;
+     bb_sock_opt_t opt = { tx_buf, rx_buf };
+-    int fd = bb_socket_open(bb_dev, slot, (uint32_t)bb_port, 0x23, &opt);   // stock's flags
++    int fd = bb_socket_open(bb_dev, slot, (uint32_t)bb_port, bb_port == 3 ? 0x03 : 0x23, &opt);
+     if (fd < 0) {
+         fprintf(stderr, "radio: socket %d/%d refused (%d)\n", slot, bb_port, fd);
+         return -1;
+--- a/src/main.c
++++ b/src/main.c
+@@ -87,6 +87,8 @@
+ }
+ 
+ int main(int argc, char *argv[]) {
++  extern int openhd_test(void);
++  if (argc == 2 && !strcmp(argv[1], "--openhd-test")) return openhd_test();
+   for (int i = 1; i < argc; i++) {
+     const char *a = argv[i];
+     const char *v = i + 1 < argc ? argv[i + 1] : NULL;

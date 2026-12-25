@@ -30,6 +30,7 @@
 
 #include "MavlinkSystem.hpp"
 #include "mav_include.h"
+#include "ohd_wire.h"
 
 // A component has a (parent) sys id and its own component id (unique per
 // system). It processes and/or creates mavlink messages.
@@ -101,8 +102,7 @@ class MavlinkComponent {
     MavlinkMessage heartbeat;
     const MAV_TYPE mav_type =
         _mav_type.has_value() ? _mav_type.value() : MAV_TYPE_GENERIC;
-    mavlink_msg_heartbeat_pack(m_sys_id, m_comp_id, &heartbeat.m, mav_type,
-                               MAV_AUTOPILOT_INVALID, 0, 0, MAV_STATE_ACTIVE);
+    ohd_heartbeat(m_sys_id, m_comp_id, &heartbeat.m, mav_type);
     return heartbeat;
   }
 };
