@@ -50,6 +50,7 @@ struct StreamBudget {
   bool active = false, controllable = false;
   unsigned percent = 0;
   int kbits = 0;
+  bool queue_limited = false, encoder_limited = false;
 };
 struct Snapshot {
   bool enabled = false, available = false, waiting = false,
@@ -226,9 +227,12 @@ class Allocator {
       applied = std::clamp(applied, consumer.minimum_kbits, maximum);
       // Apply queue pressure after dividing the pool. Reallocating spare
       // bitrate to a second encoder would undo the requested relief.
+      const int before_queue = applied;
       if (consumer.queue_cap_kbits > 0)
         applied = std::min(applied, std::max(consumer.minimum_kbits,
                                              consumer.queue_cap_kbits));
+      budget.queue_limited = applied < before_queue;
+      budget.encoder_limited = applied == maximum;
       budget.kbits = applied;
       state.last[consumer.id] = applied;
       state.percent[consumer.id] = budget.percent;

@@ -86,12 +86,14 @@ int main() {
     primary.queue_cap_kbits = selected->primary_queue_cap_kbits;
     auto limited = bench.calculate(wifi, 34545, true, {primary, secondary, telemetry}, 2);
     assert(limited.streams[0].kbits == 8008);
+    assert(limited.streams[0].queue_limited && !limited.streams[1].queue_limited);
     assert(limited.streams[1].kbits == base.streams[1].kbits);
     assert(limited.capacity_kbits == base.capacity_kbits);
     auto single = bench.calculate(wifi, 34545, true, {primary, telemetry}, 3);
     assert(single.streams[0].kbits == 8008);
     auto narrow = bench.calculate(wifi, 6000, true, {primary, telemetry}, 4);
     assert(narrow.streams[0].kbits == 5375);
+    assert(!narrow.streams[0].queue_limited);
     primary.queue_cap_kbits = 500;
     assert(bench.calculate(wifi, 6000, true, {primary, telemetry}, 5)
                .streams[0].kbits == primary.minimum_kbits);
@@ -118,6 +120,7 @@ int main() {
     first.maximum_kbits = 20000;
     capped = large_link.calculate(transport, 1000000, true, {first}, 3000);
     assert(capped.streams[0].kbits == 20000);
+    assert(capped.streams[0].encoder_limited);
   }
   // Live traffic changes every 500ms must not move a configured WiFi target.
   {

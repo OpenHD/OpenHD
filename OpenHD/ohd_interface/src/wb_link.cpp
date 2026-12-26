@@ -2554,7 +2554,7 @@ void WBLink::wt_update_statistics() {
       const int rec_bitrate =
           cam_stats.target_bitrate_kbits > 0 ? cam_stats.target_bitrate_kbits
                                              : cam_stats.encoding_bitrate_kbits;
-      air_video.curr_recommended_bitrate = rec_bitrate;
+      air_video.curr_recommended_bitrate = clamp_to_int16(rec_bitrate);
       if (cam_stats.measured_bitrate_bps > 0) {
         air_video.curr_measured_encoder_bitrate = static_cast<int32_t>(
             std::min<uint32_t>(cam_stats.measured_bitrate_bps,
@@ -2596,7 +2596,26 @@ void WBLink::wt_update_statistics() {
       air_fec.curr_tx_delay_avg_us = curr_tx_stats.curr_block_until_tx_avg_us;
       air_video.curr_fec_percentage = effective_video_fec();
       stats.stats_wb_video_air.push_back(air_video);
-      if (i == 0) stats.air_fec_performance = air_fec;
+      if (i == 0) {
+        if (m_auto_mcs.load() >= 0) {
+          // Smart Link v1. Report the actual allocation constraint, even
+          // when a latent TX cap exceeds the camera's share of the pool.
+          const auto allocation = openhd::bandwidth::Store::instance().read(
+              openhd::bandwidth::Transport::WiFiBroadcast);
+          const auto& primary = allocation.streams[0];
+          enum Limit { Unknown, Link, Queue, Encoder, Shared, Fixed };
+          const Limit limit = !allocation.available || !primary.active ? Unknown
+                            : !primary.controllable ? Fixed
+                            : primary.queue_limited ? Queue
+                            : primary.encoder_limited ? Encoder
+                            : allocation.streams[1].active || allocation.fixed_kbits > 0
+                                ? Shared : Link;
+          air_fec.dummy0 = 1;
+          air_fec.dummy1 = (limit << 8) | static_cast<int>(m_auto_rate.status());
+          air_fec.dummy2 = m_max_video_rate_for_current_wifi_fec_config.load();
+        }
+        stats.air_fec_performance = air_fec;
+      }
     }
   } else {
     // video on ground
@@ -2882,30 +2901,37 @@ void WBLink::wt_auto_rate() {
       wifi_card_supports_variable_mcs(m_broadcast_cards.front());
   const auto mode = m_auto_rate.mode(now, q.received, eligible, q.manual);
   const bool active = mode != Mode::Manual;
+  const auto samples = m_queue_meter.take();
+  const int newly_dropped = m_auto_pending_drops.exchange(0);
   int next_mcs = -1;
   int next_width = width;
   if (mode == Mode::Fallback) {
     next_mcs = openhd::wb::AutoRate::fallback.mcs;
-    m_auto_last_drops = m_primary_total_dropped_frames.load();
     next_width = openhd::wb::AutoRate::fallback.width;
   } else if (active) {
-    const int drops = m_primary_total_dropped_frames.load();
-    const int newly_dropped = std::max(0, drops - m_auto_last_drops);
     const auto camera = openhd::LinkActionHandler::instance().get_cam_info(0);
-    m_auto_rate.observe_queue(now, newly_dropped, camera.target_bitrate_kbits);
+    auto& queue = m_auto_rate.queue;
+    const int previous_cap = queue.cap_kbits();
+    queue.observe(now, newly_dropped, camera.target_bitrate_kbits, samples,
+                  now - q.received <= 350ms && q.expected >= 20 &&
+                  q.missing * 100u <= q.expected && now >= q.burst_until);
+    if (queue.cap_kbits() != previous_cap)
+      m_console->debug("SmartLink TX queue cap {} -> {} kbit/s, backlog {}/{} "
+                       "pictures, {} drops, camera target {} kbit/s",
+                       previous_cap, queue.cap_kbits(), samples.depth_sum,
+                       samples.pictures, newly_dropped, camera.target_bitrate_kbits);
     const bool wide = width == 20 && q.wide &&
         wifi_card_supports_40Mhz_channel_width_injection(m_broadcast_cards.front()) &&
         openhd::wb::all_cards_support_frequency_and_channel_width(
             s.wb_frequency, 40, m_broadcast_cards, nullptr);
     const auto target = m_auto_rate.update(
         now, q.received, q.expected, q.missing, get_configured_tx_mcs_index(),
-        width, wide, newly_dropped > 0, now < q.burst_until, q.signal.rssi,
+        width, wide, newly_dropped > 0 || queue.congested(),
+        now < q.burst_until, q.signal.rssi,
         q.signal.snr);
-    m_auto_last_drops = drops;
     next_mcs = target.mcs;
     next_width = target.width;
   } else {
-    m_auto_last_drops = m_primary_total_dropped_frames.load();
     if (!blocked && s.wb_manual_width && now >= m_auto_next_restore) {
       next_width = s.wb_manual_width;
       m_auto_next_restore = now + 2s;
@@ -2979,7 +3005,6 @@ void WBLink::wt_perform_rate_adjustment() {
     // Start fresh drop diagnostics for the new radio profile.
     m_frame_drop_helper.delay_for(std::chrono::seconds(5));
     m_primary_total_dropped_frames = 0;
-    m_auto_last_drops = 0;
     m_secondary_total_dropped_frames = 0;
   }
   // Extra x20 - thermal protection
@@ -3023,7 +3048,7 @@ void WBLink::recommend_bitrate_to_encoder(int recommended_video_bitrate_kbits) {
   lb.recommended_encoder_bitrate_kbits = recommended_video_bitrate_kbits;
   // The queue limit is already in primary encoder units. Keep the actual
   // transport budget intact for telemetry, fixed traffic and other cameras.
-  if (const int limited = m_auto_rate.limit_video(recommended_video_bitrate_kbits);
+  if (const int limited = m_auto_rate.queue.limit(recommended_video_bitrate_kbits);
       limited < recommended_video_bitrate_kbits)
     lb.primary_queue_cap_kbits = limited;
   lb.transport = openhd::bandwidth::Transport::WiFiBroadcast;
@@ -3165,6 +3190,12 @@ void WBLink::transmit_video_data(
   }
   const int max_fec_block_size = get_max_fec_block_size();
   const int fec_perc = effective_video_fec();
+  // The WB API returns occupied entries. Ignore later slices of the
+  // same picture so subframe encoders do not bias the backlog measurement.
+  if (stream_index == 0 && m_auto_mcs.load() >= 0 &&
+      (!fragmented_video_frame.is_subframe_batch ||
+       fragmented_video_frame.first_encoded_output != std::chrono::steady_clock::time_point{}))
+    m_queue_meter.record(tx.get_tx_queue_available_size_approximate());
   int n_dropped_frames = 0;
   if (fragmented_video_frame.dirty_frame != nullptr) {
     // non rtp
@@ -3220,6 +3251,7 @@ void WBLink::transmit_video_data(
     m_frame_drop_helper.notify_dropped_frame(n_dropped_frames);
     if (stream_index == 0) {
       m_primary_total_dropped_frames += n_dropped_frames;
+      m_auto_pending_drops += n_dropped_frames;
     } else {
       m_secondary_total_dropped_frames += n_dropped_frames;
     }

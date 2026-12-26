@@ -176,7 +176,8 @@ class WBLink : public OHDLink {
   std::atomic<int> m_auto_mcs{-1};
   std::atomic<int> m_auto_fec{-1};
   int effective_video_fec() const;
-  int m_auto_last_drops = 0;
+  openhd::wb::QueueMeter m_queue_meter;
+  std::atomic<int> m_auto_pending_drops{0};
   std::chrono::steady_clock::time_point m_auto_next_restore{};
   void wt_gnd_perform_channel_management();
   void wt_gnd_recover_channel_width();

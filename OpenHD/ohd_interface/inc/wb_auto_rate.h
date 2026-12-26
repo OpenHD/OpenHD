@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <chrono>
 #include <cstdint>
+
+#include "wb_video_queue.h"
 
 namespace openhd::wb {
 // Called on the Air worker. Each report counts at most once.
@@ -28,6 +31,9 @@ class AutoRate {
 
   static constexpr Target fallback{0, 20};
   enum class Mode { Manual, Tracking, Fallback };
+  // Wire values for Smart Link v1 in the Air FEC performance message.
+  enum class Status { Tracking = 1, Fallback, MissingRF, Loss, Signal, Recovery };
+  Status status() const { return state; }
 
   // A quiet receiver is not permission to restore a faster manual profile.
   // Never take control before Ground has opted in.
@@ -43,8 +49,10 @@ class AutoRate {
     }
     if (!engaged) return Mode::Manual;
     reset_evidence();
+    queue.pause();
+    state = Status::Fallback;
     fec = 40;
-    widen_after = now + std::chrono::seconds(15);
+    widen_after = std::max(width_retry.until, now + std::chrono::seconds(8));
     return Mode::Fallback;
   }
 
@@ -78,40 +86,7 @@ class AutoRate {
     return actual;
   }
 
-  // Packets discarded by the sender never appear in the receiver's loss
-  // window. Use the actual camera target, which may be below radio capacity.
-  void observe_queue(Clock::time_point now, int dropped, int camera_kbits) {
-    using namespace std::chrono_literals;
-    if (dropped > 0) {
-      recover_after = now + 10s;
-      if (now < queue_settle || camera_kbits <= 0) return;
-      if (now >= count_until) {
-        count_until = now + 3s;
-        queue_drops = 0;
-      }
-      queue_drops += dropped;
-      if (queue_drops < 2) return;
-      const int current = queue_cap ? std::min(camera_kbits, queue_cap)
-                                    : camera_kbits;
-      if (current > 2000) {
-        recovery_target = std::max(recovery_target, current);
-        queue_cap = std::max(2000, current * 9 / 10);
-      }
-      queue_drops = 0;
-      queue_settle = now + 2s;
-    } else if (queue_cap && now >= recover_after) {
-      queue_cap += 1000;
-      if (queue_cap >= recovery_target) queue_cap = recovery_target = 0;
-      recover_after = now + 5s;
-    }
-  }
-
-  int limit_video(int capacity) {
-    // A lower radio budget can mask queue pressure without resolving it.
-    // Keep recovery gradual up to the highest budget seen during backoff.
-    if (queue_cap) recovery_target = std::max(recovery_target, capacity);
-    return queue_cap ? std::min(capacity, queue_cap) : capacity;
-  }
+  VideoQueueController queue;
 
   Target update(Clock::time_point now, Clock::time_point report,
                 uint32_t expected, uint32_t missing, int current, int width,
@@ -125,13 +100,19 @@ class AutoRate {
     // Repair requests can arrive between reports or during sparse video.
     // Raise the parity floor without counting another loss sample.
     if (burst) {
+      state = Status::Loss;
       fec = std::max(fec, 30);
-      wide_clean = clean = 0;
+      clear_votes();
       if (fec == 30) lighter = 0;
     }
     if (report <= last || !fresh(now, report)) return result;
     congested = pending_congestion;
     pending_congestion = false;
+    if (width != last_width) {
+      // Retunes are asynchronous. Require fresh evidence at the new width.
+      clear_votes();
+      last_width = width;
+    }
     const auto gap = report - last;
     if (gap > 850ms) reset_evidence();
     last = report;
@@ -140,17 +121,32 @@ class AutoRate {
       return result;
     }
 
-    // Negative evidence is actionable immediately. Upward probes require
-    // both headroom and an unbroken run of usable, timely observations.
+    // A single bad RF reading can be an antenna null. Only defer it
+    // when the two preceding reports support this profile and the packet
+    // stream is healthy. A second dip, real loss or a joint fade wins.
     const bool have_rf = rssi != unknown || snr != unknown;
     const bool falling = weaker(rssi, history.latest().rssi) ||
                          weaker(snr, history.latest().snr);
     const bool complete = (rssi != unknown || history.latest().rssi == unknown) &&
                           (snr != unknown || history.latest().snr == unknown);
-    history.add({report, rssi, snr});
-    const int limit = ceiling(rssi, snr, width == 40 ? 3 : 0);
+    const int margin = width == 40 ? 3 : 0;
+    const int limit = ceiling(rssi, snr, margin);
     const int promote = recovery_ceiling(rssi, snr, width == 40 ? 6 : 3);
-    const bool weak = result.mcs > limit || (width == 40 && limit < 2);
+    const int required = std::max(result.mcs, width == 40 ? 2 : 0);
+    const bool below = limit < required;
+    const bool isolated = below && !burst && !congested && missing == 0 &&
+        expected >= 20 && gap <= 350ms && now >= settle &&
+        rssi != unknown && snr != unknown &&
+        (ceiling(rssi, unknown, margin) >= required ||
+         ceiling(unknown, snr, margin) >= required) &&
+        history.supported(required, margin);
+    const bool weak = below && !isolated;
+    state = burst ? Status::Loss
+            : rssi == unknown || snr == unknown ? Status::MissingRF
+            : below || (result.mcs < 5 && promote <= result.mcs) ? Status::Signal
+            : result.mcs < 5 ? Status::Recovery : Status::Tracking;
+    history.add({report, rssi, snr, expected, missing});
+    if (result.mcs <= 1) rebuilding = true;
 
     // Pool short windows rather than ignoring loss on sparse video. A
     // solitary lost packet with no traffic must not look like a 100% fade.
@@ -158,7 +154,8 @@ class AutoRate {
     sparse_missing += missing;
     const bool sparse = sparse_total < 20;
     if (sparse && ++sparse_reports < 4) {
-      clean = wide_clean = lighter = 0;
+      clear_votes();
+      lighter = 0;
       if (sparse_missing >= 2) fec = std::max(fec, 30);
       if (!weak) return result;
     }
@@ -172,7 +169,7 @@ class AutoRate {
     const bool usable = complete && have_rf && !sparse && gap >= 100ms &&
                         !history.starved() && !history.fading();
     const int needed = (loss >= 80 || limit == 0) ? 40
-                       : (weak || burst || loss >= 30) ? 30
+                       : (below || burst || loss >= 30) ? 30
                        : (!low_loss || limit <= 1) ? 20 : 10;
     const bool declining = falling || history.drifting();
     protect(needed, usable && !congested, declining);
@@ -187,39 +184,78 @@ class AutoRate {
     const bool marginal = loss >= 20 && have_rf && promote <= result.mcs;
     moderate = marginal ? std::min(moderate + 1, 5) : 0;
     const bool severe = loss >= 120;
-    const bool good = usable && low_loss && !congested && !burst;
+    if (!low_loss && !sparse) state = Status::Loss;
+    // A missing RF sample or one slightly lossy window costs a vote.
+    // Loss bursts, an overloaded sender and sparse feedback invalidate
+    // earlier evidence. Never promote on the bad sample itself.
+    const bool good = usable && low_loss && !congested && !burst && !below;
     const bool can_widen = width == 20 && wide && result.mcs >= 2 &&
                            rssi != unknown && snr != unknown &&
                            ceiling(rssi, snr, 6) >= result.mcs;
-    clean = good && promote > result.mcs ? std::min(clean + 1, votes) : 0;
-    wide_clean = good && can_widen ? std::min(wide_clean + 1, votes) : 0;
+    if (bad || congested || burst || below || sparse || history.starved()) {
+      clear_votes();
+    } else {
+      clean.add(good && promote > result.mcs);
+      const bool measured = good && rssi != unknown && snr != unknown;
+      // Remember only a sustained, healthy rate. A brief probe never
+      // qualifies as a known working profile.
+      stable.add(measured && limit >= result.mcs);
+      if (stable.passes(10) && result.mcs >= 2 && history.low_loss(10)) {
+        proven = result;
+        proven_until = now + 15s;
+      }
+      strong.add(measured && missing == 0 && now - report <= 250ms &&
+                 ceiling(rssi, snr, margin + 6) > result.mcs);
+      if (can_widen) wide_clean.add(good);
+      else wide_clean = {};
+    }
 
     if (!weak && !severe && now < settle) return result;
     if (weak || severe || repeated || moderate >= 5) {
       const int drop = severe ? 2 : (repeated || moderate >= 5) ? 1 : 0;
       result.mcs = std::clamp(result.mcs - drop, 0, limit);
-      if (result.mcs < current && current <= 5)
+      if (result.mcs < current && current <= 5) {
+        // Once at the floor, old high readings describe a different link.
+        // Rebuild the trend from the new floor, keeping failed-rate timers.
+        if (result.mcs == 0) history = {};
+        rebuilding = true;
         retry[width == 40][current].failed(now, 5s, 20s);
+      }
       if (width == 40 && result.mcs <= 2) {
         result.width = 20;
         width_retry.failed(now, 15s, 60s);
         widen_after = width_retry.until;
       }
-    } else if (!declining && history.ready()) {
+    } else if (good && !history.drifting()) {
+      // Three independent, lossless reports can restore a recently
+      // proven rate. Changes of width stay on the longer window.
+      const bool ready = !falling && history.ready() && history.low_loss(votes);
+      const bool fast = rebuilding && strong.passes(quick_votes) &&
+                        history.quick_ready();
       // Only probe the wider channel at the current MCS. The retune can
       // still fail or be refused. Do not penalize the working narrow link.
       const bool retrying = widen_after != Clock::time_point{};
-      if (wide_clean == votes && now >= widen_after &&
+      if (ready && wide_clean.passes(13) && now >= widen_after &&
           (retrying || result.mcs == 5) && now >= retry[1][result.mcs].until) {
         result.width = 40;
-      } else if (clean == votes && result.mcs < 5 &&
+      } else if (result.mcs < 5 && (fast || (ready && clean.passes(12))) &&
                  now >= retry[width == 40][result.mcs + 1].until) {
         ++result.mcs;
+        if (fast && now < proven_until && width <= proven.width) {
+          // Leave one step in reserve and never skip a failed probe.
+          const int top = std::min(proven.mcs - 1, history.quick_limit(margin + 9));
+          while (result.mcs < top &&
+                 now >= retry[width == 40][result.mcs + 1].until)
+            ++result.mcs;
+          proven_until = {};  // At most one jump per proven profile.
+        }
+        if (result.mcs == 5) rebuilding = false;
       }
     }
     if (result.width != width || result.mcs != current) {
-      clean = wide_clean = recent_bad = moderate = 0;
-      settle = now + (result.width != width ? 1s : 400ms);
+      clear_votes();
+      recent_bad = moderate = 0;
+      settle = now + (result.width > width ? 1s : 400ms);
     }
     return result;
   }
@@ -227,6 +263,26 @@ class AutoRate {
  private:
   static constexpr int unknown = -128;
   static constexpr int votes = 15;
+  static constexpr int quick_votes = 3;
+
+  template <int N>
+  struct Window {
+    std::bitset<N> good;
+    int count = 0;
+    void add(bool vote) {
+      good <<= 1;
+      good.set(0, vote);
+      count = std::min(count + 1, N);
+    }
+    bool passes(unsigned needed) const {
+      return count == N && good[0] && good[1] && good.count() >= needed;
+    }
+  };
+  void clear_votes() {
+    clean = wide_clean = {};
+    strong = {};
+    stable = {};
+  }
 
   static bool weaker(int value, int previous) {
     return value != unknown && previous != unknown && value < previous;
@@ -241,6 +297,7 @@ class AutoRate {
   struct Observation {
     Clock::time_point time{};
     int rssi = unknown, snr = unknown;
+    uint32_t expected = 0, missing = 0;
   };
 
   struct History {
@@ -255,6 +312,48 @@ class AutoRate {
       std::move(samples.begin() + 1, samples.end(), samples.begin());
       samples.back() = sample;
       count = std::min(count + 1, capacity);
+    }
+    // Weight losses by traffic. A low-volume report can miss a packet
+    // without invalidating the entire run. Keep the aggregate <= 0.5%.
+    bool low_loss(int n) const {
+      uint64_t expected = 0, missing = 0;
+      for (int i = capacity - n; i < capacity; ++i) {
+        expected += samples[i].expected;
+        missing += samples[i].missing;
+      }
+      return expected > 0 && missing * 200 <= expected;
+    }
+    bool supported(int mcs, int margin) const {
+      using namespace std::chrono_literals;
+      if (count < 2 || latest().time - samples[capacity - 2].time > 350ms)
+        return false;
+      for (int i = capacity - 2; i < capacity; ++i) {
+        const auto& s = samples[i];
+        if (s.rssi == unknown || s.snr == unknown ||
+            ceiling(s.rssi, s.snr, margin) < mcs) return false;
+      }
+      return true;
+    }
+    bool quick_ready() const {
+      using namespace std::chrono_literals;
+      if (count < quick_votes) return false;
+      for (int i = capacity - quick_votes + 1; i < capacity; ++i) {
+        const auto gap = samples[i].time - samples[i - 1].time;
+        if (gap < 140ms || gap > 325ms) return false;
+      }
+      // Tolerate a 1 dB oscillation, including RSSI and SNR jitter in
+      // opposite directions. Reject a real decline or a last-sample dip.
+      for (int i = capacity - quick_votes; i < capacity - 1; ++i) {
+        if (samples[i].rssi > latest().rssi + 1 ||
+            samples[i].snr > latest().snr + 1) return false;
+      }
+      return true;
+    }
+    int quick_limit(int margin) const {
+      int limit = 5;
+      for (int i = capacity - quick_votes; i < capacity; ++i)
+        limit = std::min(limit, ceiling(samples[i].rssi, samples[i].snr, margin));
+      return limit;
     }
     bool starved() const {
       using namespace std::chrono_literals;
@@ -304,7 +403,8 @@ class AutoRate {
 
   void reset_evidence() {
     history = {};
-    clean = wide_clean = recent_bad = moderate = lighter = 0;
+    clear_votes();
+    recent_bad = moderate = lighter = 0;
     sparse_total = sparse_missing = sparse_reports = 0;
   }
 
@@ -320,8 +420,6 @@ class AutoRate {
     }
   }
 
-  Clock::time_point queue_settle{}, count_until{}, recover_after{};
-  int queue_drops = 0, queue_cap = 0, recovery_target = 0;
   struct RetryGate {
     Clock::time_point until{};
     std::chrono::seconds delay{};
@@ -336,11 +434,19 @@ class AutoRate {
   std::array<std::array<RetryGate, 6>, 2> retry{};
   RetryGate width_retry{};
   Clock::time_point last{}, settle{}, widen_after{}, narrow_retry{};
+  Status state = Status::Tracking;
   bool engaged = false;
   uint64_t sparse_total = 0, sparse_missing = 0;
   unsigned sparse_reports = 0;
   bool pending_congestion = false;
-  int clean = 0, wide_clean = 0, recent_bad = 0, moderate = 0;
+  bool rebuilding = false;
+  Window<votes> clean{}, wide_clean{};
+  Window<quick_votes> strong{};
+  Window<10> stable{};
+  Target proven{0, 20};
+  Clock::time_point proven_until{};
+  int last_width = 0;
+  int recent_bad = 0, moderate = 0;
   int fec = 20, lighter = 0;
 };
 }  // namespace openhd::wb

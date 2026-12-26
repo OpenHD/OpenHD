@@ -87,7 +87,7 @@ static MavlinkMessage pack_vid_air_fec_performance(
         Xmavlink_openhd_stats_wb_video_air_fec_performance_t& stats) {
   MavlinkMessage msg;
   auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  tmp.dummy0 = 0; tmp.dummy1 = 0; tmp.dummy2 = 0;
+  // Preserve the optional Smart Link diagnostics. Manual mode sends zeros.
   mavlink_msg_openhd_stats_wb_video_air_fec_performance_encode(
       system_id, component_id, &msg.m, &tmp);
   return msg;

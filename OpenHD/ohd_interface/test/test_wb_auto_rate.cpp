@@ -117,7 +117,7 @@ bool test_feedback_timeout() {
     const auto next = link.now + 200ms;
     if (control.mode(next, next, true, false) != Mode::Tracking) return false;
     link.report(-55, 33);
-    if (link.radio.mcs != (i < 15 ? 0 : 1) || link.radio.width != 20) return false;
+    if (link.radio.mcs != std::min(i / 3, 5) || link.radio.width != 20) return false;
   }
   // An explicit opt-out or a higher priority control source releases the link.
   if (control.mode(link.now, link.now, true, true) != Mode::Manual ||
@@ -180,9 +180,145 @@ bool test_width_retries() {
   }
   return true;
 }
+bool test_return_to_range() {
+  Link link(5, 40);
+  for (int i = 0; i < 12; ++i) link.report(-51, 36);
+  link.report(-91, 4, 28);
+  if (link.radio.mcs != 0 || link.radio.width != 20) return false;
+  for (int i = 1; i <= 3; ++i) {
+    link.report(-51, 36);
+    if (link.radio.mcs != (i == 3 ? 4 : 0) || link.radio.width != 20)
+      return false;
+  }
+  // An unsuccessful jump cannot repeat on the same evidence.
+  link.report(-90, 4, 28);
+  for (int i = 0; i < 3; ++i) link.report(-51, 36);
+  if (link.radio.mcs != 1) return false;
+
+  Link expired(5, 40);
+  for (int i = 0; i < 12; ++i) expired.report(-51, 36);
+  expired.report(-91, 4);
+  expired.now += 16s;
+  for (int i = 0; i < 3; ++i) expired.report(-51, 36);
+  if (expired.radio.mcs != 1) return false;
+
+  // A 1% spike every two seconds used to erase the entire clean run.
+  Link loiter(0);
+  uint32_t seed = 1777;
+  auto jitter = [&] {
+    seed = 1664525u * seed + 1013904223u;
+    return int((seed >> 16) % 5) - 2;
+  };
+  for (int i = 1; i <= 100; ++i) {
+    const int rssi = -53 + jitter();
+    loiter.report(rssi, 34 + jitter(), i % 10 == 0 ? 2 : 0);
+  }
+  if (loiter.radio.mcs < 4) return false;
+  // RSSI and SNR can move in opposite directions on every report.
+  Link alternating(0);
+  for (int i = 0; i < 50; ++i)
+    alternating.report(-51 + i % 2, 36 - i % 2);
+  if (alternating.radio.mcs < 4) return false;
+  // A return with no new RF data cannot use the saved rate.
+  Link missing(5, 40);
+  for (int i = 0; i < 12; ++i) missing.report(-51, 36);
+  missing.report(-91, 4);
+  for (int i = 0; i < 12; ++i) missing.report(-51, unknown);
+  if (missing.radio.mcs != 0) return false;
+  Link rolling(2);
+  for (int i = 1; i <= 15; ++i) rolling.report(-55, 33, i % 6 == 0 ? 2 : 0);
+  if (rolling.radio.mcs != 3) return false;
+  Link over(2);
+  for (int i = 1; i <= 60; ++i) over.report(-55, 33, i % 6 == 0 ? 6 : 1);
+  return over.radio.mcs == 2;
+}
+
+bool test_outliers() {
+  for (bool power : {true, false}) {
+    Link link(5, 40);
+    for (int i = 0; i < 10; ++i) link.report(-51, 36);
+    const int rssi = power ? -91 : -51;
+    const int snr = power ? 36 : 4;
+    link.report(rssi, snr);
+    if (link.radio.mcs != 5 || link.control.fec_percent() != 40) return false;
+    link.report(-51, 36);
+    if (link.radio.mcs != 5) return false;
+    link.report(-51, 36);
+    link.report(rssi, snr);
+    link.report(rssi, snr);
+    if (link.radio.mcs != 0 || link.radio.width != 20) return false;
+    Link loss(5, 40);
+    for (int i = 0; i < 10; ++i) loss.report(-51, 36);
+    loss.report(rssi, snr, 1);
+    if (loss.radio.mcs != 0) return false;
+  }
+  for (const auto gap : {50ms, 400ms, 800ms}) {
+    Link slow(0);
+    for (int i = 0; i < 10; ++i) slow.report(-51, 36, 0, 200, gap);
+    if (slow.radio.mcs != 0) return false;
+  }
+  return true;
+}
+
+bool test_queue() {
+  using namespace openhd::wb;
+  QueueMeter meter;
+  for (int depth : {0, 1, 0, 2}) meter.record(depth);
+  const auto samples = meter.take();
+  if (samples.pictures != 4 || samples.depth_sum != 3 || meter.take().pictures)
+    return false;
+  const auto t = AutoRate::Clock::time_point{} + 60s;
+  VideoQueueController q;
+  q.observe(t, 2, 2000, {}, true);
+  if (q.limit(24000) != 24000) return false;
+  q.observe(t + 3s, 2, 2100, {}, true);
+  if (q.limit(24000) != 2000) return false;
+  q = {};
+  q.observe(t, 1, 25000, {}, true);
+  q.observe(t + 4s, 1, 25000, {}, true);
+  if (q.limit(34545) != 34545) return false;
+  q.observe(t + 5s, 1, 25000, {}, true);
+  q.observe(t + 5200ms, 3, 25000, {}, true);
+  if (q.limit(16000) != 16000 || q.limit(34545) != 22500) return false;
+  // No phantom recovery from stale feedback, idle video or a worker stall.
+  for (int i = 1; i <= 12; ++i)
+    q.observe(t + 5200ms + i * 200ms, 0, 22500, {6, 0}, false);
+  q.observe(t + 10s, 0, 22500, {}, true);
+  if (q.limit(34545) != 22500) return false;
+  q = {};
+  q.observe(t, 2, 8000, {}, true);
+  if (q.limit(24000) != 7200) return false;
+  int previous = 7200;
+  for (int i = 1; i <= 35; ++i) {
+    q.observe(t + i * 200ms, 0, previous, {6, 0}, true);
+    const int rate = q.limit(24000);
+    if (rate < previous || rate > previous * 1.12 + 1) return false;
+    if (i < 3 && rate != 7200) return false;
+    if (i == 3 && rate <= 7200) return false;
+    previous = rate;
+  }
+  if (q.limit(40000) != 40000) return false;
+  // An isolated keyframe does not lower the rate. Two busy windows do.
+  q = {};
+  q.observe(t, 0, 18000, {3, 0}, true);
+  q.observe(t + 200ms, 0, 18000, {6, 6}, true);
+  if (q.limit(24000) != 24000) return false;
+  q.observe(t + 400ms, 0, 18000, {6, 6}, true);
+  if (!q.congested() || q.limit(24000) >= 18000) return false;
+  for (int i = 3; i <= 100; ++i)
+    q.observe(t + i * 200ms, 0, q.limit(24000), {6, 12}, true);
+  if (q.limit(24000) != 2000) return false;
+  for (int i = 101; i <= 200; ++i)
+    q.observe(t + i * 200ms, 0, q.limit(24000), {6, 0}, true);
+  return q.limit(24000) == 24000;
+}
+
 }  // namespace
 
 int main() {
+  if (!test_queue()) return 49;
+  if (!test_outliers()) return 50;
+  if (!test_return_to_range()) return 51;
   if (!test_fade()) return 43;
   if (!test_recovery()) return 44;
   if (!test_feedback_timeout()) return 45;
@@ -304,42 +440,6 @@ int main() {
     bursts.update(now, now, 400, 0, 3, 40, true, false, false, -55, 32);
   }
   if (bursts.fec_percent() != 20) return 31;
-  // At the 2 Mbit/s floor, a queue drop must not leave a stale cap.
-  AutoRate floor_rate;
-  floor_rate.observe_queue(now, 2, 2000);
-  if (floor_rate.limit_video(24000) != 24000) return 40;
-  floor_rate.observe_queue(now + 3s, 2, 2100);
-  if (floor_rate.limit_video(24000) != 2000) return 41;
-
-  AutoRate queue;
-  queue.observe_queue(now, 1, 25000);
-  if (queue.limit_video(34545) != 34545) return 22;
-  queue.observe_queue(now + 4s, 1, 25000);  // isolated drop
-  if (queue.limit_video(34545) != 34545) return 23;
-  queue.observe_queue(now + 5s, 1, 25000);
-  queue.observe_queue(now + 6s, 3, 25000);  // settling
-  if (queue.limit_video(34545) != 22500) return 24;
-  queue.observe_queue(now + 15s, 0, 22500);
-  if (queue.limit_video(34545) != 22500) return 25;
-  queue.observe_queue(now + 16s, 0, 22500);
-  if (queue.limit_video(34545) != 23500) return 26;
-  if (queue.limit_video(16000) != 16000) return 27;
-  queue = {};
-  if (queue.limit_video(34545) != 34545) return 28;
-  // A brief radio downgrade must not erase the sender's queue backoff.
-  AutoRate dip;
-  dip.observe_queue(now, 2, 25000);
-  if (dip.limit_video(16000) != 16000 || dip.limit_video(34545) != 22500)
-    return 32;
-  dip.observe_queue(now + 10s, 0, 22500);
-  if (dip.limit_video(34545) != 23500) return 33;
-  dip.observe_queue(now + 15s, 0, 23500);
-  dip.observe_queue(now + 20s, 0, 24500);
-  if (dip.limit_video(34545) != 25500) return 34;
-  for (int i = 1; i <= 10; ++i)
-    dip.observe_queue(now + 20s + i * 5s, 0, 25500);
-  if (dip.limit_video(40000) != 40000) return 40;
-
   // One loss in 199 is above 0.5%, even though integer permille rounds down.
   AutoRate boundary;
   for (int i = 0; i < 15; ++i) {
