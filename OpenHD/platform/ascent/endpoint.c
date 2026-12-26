@@ -138,8 +138,13 @@ static void ground_seen(void) {
     atomic_store(&shared.stream_pause, 0);
 }
 
+#include "status.inc"
+
 static void handle(const mavlink_message_t *msg) {
-    if (msg->sysid != GROUND_ID || msg->compid != COMPONENT) return;
+    const int ground = msg->sysid == GROUND_ID && msg->compid == COMPONENT;
+    const int client = msg->compid == MAV_COMP_ID_MISSIONPLANNER && msg->sysid != AIR_ID;
+    if (!ground && !client) return;
+    if (msg->msgid != MAVLINK_MSG_ID_TIMESYNC && params(msg)) return;
     if (msg->msgid == MAVLINK_MSG_ID_HEARTBEAT) {
         ground_seen();
         return;
@@ -278,6 +283,7 @@ static void *periodic(void *unused) {
                              radio_tx_dbm(), video_kbps());
                 last = now;
             }
+            if (tick % 2 == 0) send_system(atomic_load(&shared.cpu_temp_x100), radio_batt_mv());
             announce(tick++ % 4 == 0);
         }
         else tick = 0;

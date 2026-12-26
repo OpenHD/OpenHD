@@ -14,11 +14,16 @@ use another loader and calling convention. The C++ host tool reads the actual
 OpenHD release and system IDs. The target uses the repository's MAVLink pin and
 shares heartbeat and TIMESYNC reply code with the regular daemon. It announces
 the release, sends heartbeats every 500 ms while connected and answers ground
-TIMESYNC requests. A valid OpenHD ground heartbeat or addressed TIMESYNC request
-enables H.265 transmission. The camera status reports the format and dimensions.
+and QOpenHD TIMESYNC requests. Radio lock starts H.265 transmission.
+The camera reports the format and dimensions. Read-only PARAM_EXT lists
+cover the radio, primary camera and absent second camera. Writes return
+UNSUPPORTED. Platform ID 70 identifies the Lite+ 472. OpenHD core and power
+reports use Kestrel's CPU temperature and filtered supply ADC. Battery
+percentage is unknown. The onboard report uses OpenHD's existing RAM units
+(KiB total and percent used). System storage describes the /fpv filesystem.
 Kestrel provides camera, thermal and radio services under its original launcher
-filename. FC telemetry forwarding, parameter services, SysUtils and QOpenHD are
-outside the air target.
+filename. FC telemetry forwarding, SysUtils and QOpenHD are outside the air
+target.
 
 The intended ground peer is OpenHD ArtLink in stream mode on shared slot 0,
 port 3, with P401 stream ID 1 for telemetry and 2 for RTP video. The air side retains the SDK envelope for older receivers.

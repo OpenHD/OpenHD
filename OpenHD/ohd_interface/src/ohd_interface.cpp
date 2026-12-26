@@ -126,6 +126,20 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
     openhd::LinkActionHandler::instance().set_primary_link_type(
         openhd::LinkActionHandler::PRIMARY_LINK_ARTOSYN);
     m_console->warn("artosyn found");
+    // ArtLink owns the baseband. The VRX's separate RTL8188FU is for the
+    // local AP only. Skip monitor-mode probing and NetworkManager entirely.
+    if (m_profile.is_ground() &&
+        OHDFilesystemUtil::exists("/run/vrx-hotspot.interface")) {
+      std::ifstream input("/run/vrx-hotspot.interface");
+      WiFiCard local{};
+      if (input >> local.device_name && local.device_name == "vrxwifi0") {
+        local.driver_name = "RTL8189FU";
+        m_opt_hotspot_card = local;
+        apply_wifi_operating_mode();
+        openhd::ArmingStateHelper::instance().register_listener(
+            "ohd_interface_wfi", [this](bool) { update_wifi_hotspot_enable(); });
+      }
+    }
     apply_link_policy();
     return;
   }
@@ -296,6 +310,7 @@ void OHDInterface::apply_link_policy() {
 }
 
 OHDInterface::~OHDInterface() {
+  openhd::ArmingStateHelper::instance().unregister_listener("ohd_interface_wfi");
   m_lan_platform_announcer.reset();
   stop_wifi_client();
   m_wifi_hotspot = nullptr;
