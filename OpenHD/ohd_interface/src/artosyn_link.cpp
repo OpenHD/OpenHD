@@ -1386,8 +1386,9 @@ void ArtosynLink::update_link_stats() {
     stats.monitor_mode_link.curr_tx_mcs_index = clamp_uint8(tx_mcs);
     stats.monitor_mode_link.curr_tx_channel_w_mhz =
         clamp_uint8(bandwidth_enum_to_mhz(ascent && rx_bw >= 2 && rx_bw <= 5 ? rx_bw : bw));
-    const int freq = ascent && rx_freq_khz > 0 ? rx_freq_khz : tx_freq_khz;
-    const int tx_mhz = freq > 0 ? freq / 1000 : 0;
+    // CX485 RX status can read 2100 MHz while the link is at 5839 MHz.
+    // Use the TX channel like Kestrel's ar8030_link_stats.cpp.
+    const int tx_mhz = tx_freq_khz > 0 ? tx_freq_khz / 1000 : 0;
     stats.monitor_mode_link.curr_tx_channel_mhz = clamp_uint16(tx_mhz);
     // The vendor status API reports physical and "real" throughput in bit/s,
     // while tx_tp_th and the MAVLink curr_rate field use kbit/s. Passing the
