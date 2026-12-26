@@ -950,6 +950,7 @@ void ArtosynLink::rx_loop_shared() {
           openhd::util::steady_clock_time_epoch_ms(),
           std::memory_order_relaxed);
       if (stream_id == 2) {
+        m_ascent_loss.receive(record + 7, payload_size, m_last_rx_packet_ts_ms.load());
         on_receive_video_data(0, stream_buf.data() + cursor + 7, payload_size);
       } else if (stream_id == 1) {
         m_rx_tele_bytes.fetch_add(payload_size, std::memory_order_relaxed);
@@ -1385,7 +1386,8 @@ void ArtosynLink::update_link_stats() {
     stats.monitor_mode_link.curr_tx_mcs_index = clamp_uint8(tx_mcs);
     stats.monitor_mode_link.curr_tx_channel_w_mhz =
         clamp_uint8(bandwidth_enum_to_mhz(ascent && rx_bw >= 2 && rx_bw <= 5 ? rx_bw : bw));
-    const int tx_mhz = tx_freq_khz > 0 ? tx_freq_khz / 1000 : 0;
+    const int freq = ascent && rx_freq_khz > 0 ? rx_freq_khz : tx_freq_khz;
+    const int tx_mhz = freq > 0 ? freq / 1000 : 0;
     stats.monitor_mode_link.curr_tx_channel_mhz = clamp_uint16(tx_mhz);
     // The vendor status API reports physical and "real" throughput in bit/s,
     // while tx_tp_th and the MAVLink curr_rate field use kbit/s. Passing the
@@ -1406,9 +1408,10 @@ void ArtosynLink::update_link_stats() {
   if (artosyn_debug_stats_enabled) {
     // Artosyn-specific debug: expose additional RX/TX link metrics via spare
     // fields so ground tools can observe them continuously.
-    stats.monitor_mode_link.dummy0 = clamp_int8(ascent ? video_mcs : rx_mcs);
+    stats.monitor_mode_link.dummy0 = clamp_int8(ascent ? std::max(-1, video_mcs) : rx_mcs);
     const int tx_phy_rate_mbps =
-        tx_phy_tp > 0 ? ((tx_phy_tp + 500) / 1000) : -1;
+        ascent && rx_tp_th > 0 ? (rx_tp_th + 500) / 1000 :
+        tx_phy_tp > 0 ? ((tx_phy_tp + 500000) / 1000000) : -1;
     stats.monitor_mode_link.dummy1 = clamp_int16(tx_phy_rate_mbps);
     const int rx_real_kbits =
         rx_real_tp > 0 ? (rx_real_tp + 500) / 1000 : -1;
@@ -1418,7 +1421,7 @@ void ArtosynLink::update_link_stats() {
             : (rx_tp_th > 0
                    ? rx_tp_th
                    : (rx_phy_tp > 0 ? (rx_phy_tp + 500) / 1000 : -1));
-    stats.monitor_mode_link.dummy2 = clamp_int32(ascent ? rx_bps / 1000 : rx_rate_kbits);
+    stats.monitor_mode_link.dummy2 = clamp_int32(ascent ? std::max<int64_t>(0, rx_bps - rx_tele_bps) / 1000 : rx_rate_kbits);
   } else {
     // Keep legacy semantics (non-Artosyn links use dummy1 for foreign pps).
     // Artosyn does not provide that value, so emit neutral defaults.
@@ -1685,6 +1688,13 @@ void ArtosynLink::update_link_stats() {
                                  quality_ldpc_num),
                 0, 100))
           : -1;
+  if (ascent) {
+    card.curr_rx_packet_loss_perc = m_ascent_loss.sample();
+    stats.monitor_mode_link.curr_rx_packet_loss_perc = card.curr_rx_packet_loss_perc;
+    openhd::link_statistics::Xmavlink_openhd_stats_wb_video_ground_t video{};
+    video.curr_incoming_bitrate = clamp_int32(std::max<int64_t>(0, rx_bps - rx_tele_bps));
+    stats.stats_wb_video_ground.push_back(video);
+  }
   int pwr_dbm = -1;
   if (!first_sample) {
     (void)read_power_metrics(nullptr, &pwr_dbm);

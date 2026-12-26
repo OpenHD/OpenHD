@@ -149,6 +149,7 @@ class ArtosynLink : public OHDLink {
   void apply_bandwidth_locked();
   std::mutex m_bandwidth_mutex;
   openhd::AscentBandwidth m_ascent_bandwidth;
+  openhd::AscentLoss m_ascent_loss;
   std::atomic<int> m_ascent_cap{0};
   int64_t m_last_ascent_cap_ms = 0;
   int m_bandwidth_attempts = 0;

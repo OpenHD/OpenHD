@@ -17,6 +17,21 @@ static int capture(const uint8_t *p, size_t n) {
         assert(m.msgid == MAVLINK_MSG_ID_OPENHD_VERSION_MESSAGE);
         const uint8_t version[] = {OHD_FIELDS};
         assert(!memcmp(_MAV_PAYLOAD(&m), version, sizeof version));
+    } else if (count == 5) {
+        mavlink_openhd_stats_monitor_mode_wifi_link_t l;
+        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_LINK);
+        mavlink_msg_openhd_stats_monitor_mode_wifi_link_decode(&m, &l);
+        assert(l.curr_rate_kbits == 34509 && l.curr_tx_channel_w_mhz == 40 &&
+               l.curr_tx_mcs_index == 10 && l.bitfield == 24);
+    } else if (count == 6) {
+        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_CARD);
+    } else if (count == 7) {
+        mavlink_openhd_stats_wb_video_air_t v;
+        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_WB_VIDEO_AIR);
+        mavlink_msg_openhd_stats_wb_video_air_decode(&m, &v);
+        assert(v.curr_measured_encoder_bitrate == 24000000 && v.curr_injected_pps == 2000);
+    } else if (count == 8) {
+        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_TELEMETRY);
     } else {
         assert(m.msgid == MAVLINK_MSG_ID_TIMESYNC);
         mavlink_timesync_t s;
@@ -28,7 +43,25 @@ static int capture(const uint8_t *p, size_t n) {
     return 0;
 }
 
+#include "refresh.h"
 int openhd_test(void) {
+    ascent_refresh s = ascent_start(UINT32_MAX - 100);
+    for (unsigned i = 1; i <= 900; ++i) {
+        int due = ascent_request_due(&s, UINT32_MAX - 100 + i * 1000 / 60, 15, 0);
+        assert(due == (i % 300 == 0));
+        if (due) s.frames = 0;
+    }
+    assert(!s.bootstrap_left);
+    s = ascent_start(0);
+    for (unsigned i = 1; i <= 400; ++i)
+        assert(!ascent_request_due(&s, i, 400, 0));
+    assert(ascent_request_due(&s, 401, 400, 0));
+    s = ascent_start(0);
+    for (unsigned i = 1; i <= 400; ++i)
+        assert(!ascent_request_due(&s, i, 0, 0));
+    assert(ascent_request_due(&s, 450, 0, 1));
+    assert(ascent_request_due(&s, 5000, 0, 0));
+    puts("PASS refresh cadence, bootstrap, forced IDR and timer wrap");
     atomic_store(&shared.stream_pause, 1);
     output = capture;
     announce(1);
@@ -45,6 +78,7 @@ int openhd_test(void) {
     for (size_t i = 0; i < n; ++i) receive(buf+i, 1, NULL);
     receive(buf, n*2, NULL);
     assert(count == 5 && !atomic_load(&shared.stream_pause));
+    assert(openhd_take_keyframe() && !openhd_take_keyframe());
     uint8_t cap[] = {'P','4','0','1',3,0,6,'O','H','D',1,20,235};
     for (size_t i = 0; i < sizeof cap; ++i) receive(cap+i, 1, NULL);
     assert(max_mbps == 20);
@@ -57,6 +91,11 @@ int openhd_test(void) {
     cap[11] = 0; cap[12] = 255;
     receive(cap, sizeof cap, NULL);
     assert(!max_mbps);
+    encoded = 1500000;
+    video_packets = 1000;
+    report_stats(500, 10, 5, 34509, 14, 24156);
+    assert(count == 9);
+    puts("PASS ArtLink link, card, video and telemetry MAVLink reports");
     puts("PASS split P401 bitrate caps, invalid values and AUTO");
     puts("PASS OpenHD " OHD_RELEASE " heartbeat, version, CRC, split and batched TIMESYNC");
     return 0;

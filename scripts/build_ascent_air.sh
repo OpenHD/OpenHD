@@ -26,7 +26,7 @@ g++ -std=c++17 -Wno-address-of-packed-member -I"$mav" -I"$root/OpenHD/ohd_common
 ./release >ka/src/app/release.h
 version=$(cut -d'"' -f2 < <(grep '^#define OHD_RELEASE ' ka/src/app/release.h))
 test -n "$version"
-cp "$root/OpenHD/ohd_telemetry/src/ohd_wire.h" "$src"/hevc.{c,h} "$src"/endpoint.c "$src"/endpoint_test.inc ka/src/app/
+cp "$root/OpenHD/ohd_telemetry/src/ohd_wire.h" "$src"/hevc.{c,h} "$src"/refresh.h "$src"/endpoint.c "$src"/endpoint_test.inc ka/src/app/
 tar xf "$inputs/musl.tar.gz"
 export REALGCC=arm-linux-gnueabi-gcc
 flags="-mcpu=cortex-a7 -mfloat-abi=softfp -mfpu=neon-vfpv4"

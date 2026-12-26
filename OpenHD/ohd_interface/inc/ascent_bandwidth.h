@@ -1,8 +1,43 @@
 #pragma once
 #include <algorithm>
+#include <mutex>
 #include <cstdint>
 
 namespace openhd {
+// P401 is an ordered byte stream. Measure missing RTP packets separately
+// from radio LDPC errors. Drop the sequence baseline across outages.
+class AscentLoss {
+ public:
+  void receive(const uint8_t* rtp, size_t size, int64_t now) {
+    if (size < 12 || rtp[0] >> 6 != 2) return;
+    const uint16_t seq = (rtp[2] << 8) | rtp[3];
+    const uint32_t source = (uint32_t(rtp[8]) << 24) | (rtp[9] << 16) |
+                            (rtp[10] << 8) | rtp[11];
+    std::lock_guard<std::mutex> guard(lock);
+    if (last >= 0 && now - last < 1000 && source == ssrc) {
+      uint16_t delta = seq - previous;
+      if (!delta || delta > 65500) return;
+      if (delta <= 4096) missing += delta - 1;
+    }
+    last = now;
+    previous = seq;
+    ssrc = source;
+    ++received;
+  }
+  int sample() {
+    std::lock_guard<std::mutex> guard(lock);
+    const auto total = received + missing;
+    const int result = total ? int((100ULL * missing + total / 2) / total) : -1;
+    missing = received = 0;
+    return result;
+  }
+ private:
+  std::mutex lock;
+  uint32_t received = 0, missing = 0, ssrc = 0;
+  uint16_t previous = 0;
+  int64_t last = -1;
+};
+
 // CX485 DEV starts each association at 5 MHz. A successful ioctl alone
 // doesn't mean that pictures survived the retune. Use video, not heartbeats.
 class AscentBandwidth {

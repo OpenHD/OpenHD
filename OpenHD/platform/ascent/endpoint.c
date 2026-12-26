@@ -48,10 +48,17 @@ static size_t frame(uint8_t *p, const mavlink_message_t *msg) {
     return n + 14;
 }
 
+// Sender counters are protected by tx. Only the radio reader writes RX.
+static uint32_t encoded, injected, video_packets, tele_bytes, tele_packets;
+static atomic_uint rx_bytes, rx_packets, write_errors;
+
 static void send_message(mavlink_message_t *msg) {
     uint8_t wire[MAVLINK_MAX_PACKET_LEN + 14];
     size_t n = frame(wire, msg);
-    output(wire, n);
+    if (output(wire, n) == 0) {
+        tele_bytes += n - 14;
+        ++tele_packets;
+    } else ++write_errors;
 }
 
 static uint32_t last_camera;
@@ -68,12 +75,25 @@ static void set_cap(int mbps) {
 static int video_batch(const uint8_t *p, size_t n) {
     pthread_mutex_lock(&tx);
     int rc = output(p, n);
+    if (!rc) {
+        // Count RTP records, not the SDK envelopes which batch them.
+        for (size_t i = 6; i + 7 < n; ) {
+            unsigned len = 256u * p[i+5] + p[i+6];
+            if (i + 7 + len >= n) break;
+            injected += len;
+            ++video_packets;
+            i += 7 + len;
+        }
+    } else ++write_errors;
     pthread_mutex_unlock(&tx);
     return rc;
 }
 
 int openhd_video(const uint8_t *data, size_t size, const uint8_t *h) {
     if (!radio_connected()) return -1;
+    pthread_mutex_lock(&tx);
+    encoded += size;
+    pthread_mutex_unlock(&tx);
     uint64_t pts;
     memcpy(&pts, h + KA_H_PTS, sizeof pts);
     uint32_t now = mono_ms32();
@@ -104,10 +124,24 @@ static void announce(int version) {
     pthread_mutex_unlock(&tx);
 }
 
+// Only the encoder thread touches VENC. Coalesce renewed ground contact.
+static atomic_int keyframe_pending;
+int openhd_take_keyframe(void) {
+    return atomic_exchange(&keyframe_pending, 0);
+}
+
+static void ground_seen(void) {
+    static uint32_t last;
+    uint32_t now = mono_ms32();
+    if (!last || now - last > 3000) atomic_store(&keyframe_pending, 1);
+    last = now;
+    atomic_store(&shared.stream_pause, 0);
+}
+
 static void handle(const mavlink_message_t *msg) {
     if (msg->sysid != GROUND_ID || msg->compid != COMPONENT) return;
     if (msg->msgid == MAVLINK_MSG_ID_HEARTBEAT) {
-        atomic_store(&shared.stream_pause, 0);
+        ground_seen();
         return;
     }
     if (msg->msgid != MAVLINK_MSG_ID_TIMESYNC) return;
@@ -115,7 +149,7 @@ static void handle(const mavlink_message_t *msg) {
     mavlink_msg_timesync_decode(msg, &sync);
     if (sync.tc1 || (sync.target_system && sync.target_system != AIR_ID) ||
         (sync.target_component && sync.target_component != COMPONENT)) return;
-    atomic_store(&shared.stream_pause, 0);
+    ground_seen();
     mavlink_message_t reply;
     pthread_mutex_lock(&tx);
     ohd_timesync_reply(AIR_ID, COMPONENT, &reply, msg, mono_us() * 1000, sync.ts1);
@@ -149,7 +183,11 @@ static void receive(const uint8_t *p, uint32_t n, void *arg) {
                     set_cap(control[4]);
                     last_cap = now;
                 }
-            } else if (mavlink_parse_char(1, b, &msg, &status)) handle(&msg);
+            } else if (mavlink_parse_char(1, b, &msg, &status)) {
+                rx_bytes += mavlink_msg_get_send_buffer_length(&msg);
+                ++rx_packets;
+                handle(&msg);
+            }
             --remaining;
             continue;
         }
@@ -168,11 +206,80 @@ static void receive(const uint8_t *p, uint32_t n, void *arg) {
     }
 }
 
+extern volatile int r_bw_cur; // Kestrel's BB bandwidth event, gears 0..5
+static uint32_t per_second(uint32_t count, uint32_t ms) {
+    return (uint64_t)count * 1000 / ms;
+}
+
+static void report_stats(uint32_t ms, int mcs, int gear, int capacity,
+                         int power, int target) {
+    static uint32_t sent, received;
+    mavlink_message_t msg;
+    pthread_mutex_lock(&tx);
+    unsigned bytes = atomic_exchange(&rx_bytes, 0);
+    unsigned packets = atomic_exchange(&rx_packets, 0);
+    received += packets;
+    sent += video_packets + tele_packets;
+    mavlink_openhd_stats_monitor_mode_wifi_link_t link = {
+        .curr_tx_bps = per_second((injected + tele_bytes) * 8, ms),
+        .curr_rx_bps = per_second(bytes * 8, ms),
+        .curr_tx_pps = per_second(video_packets + tele_packets, ms),
+        .curr_rx_pps = per_second(packets, ms),
+        .count_tx_inj_error_hint = atomic_load(&write_errors),
+        .curr_tx_channel_w_mhz = gear >= 2 && gear <= 5 ? 5 << (gear - 2) : 0,
+        .curr_tx_mcs_index = mcs >= 0 && mcs < 255 ? mcs : 255,
+        .curr_rate_kbits = capacity > 0 && capacity <= 65535 ? capacity : 0,
+        .curr_rx_packet_loss_perc = -1,
+        .bitfield = 0x18, // connected and Artosyn. VRX supplies RX debug data.
+        .rx_snr_antenna1 = -128, .rx_snr_antenna2 = -128
+    };
+    mavlink_openhd_stats_monitor_mode_wifi_card_t card = {
+        .card_type = 16, .tx_active = 1, .tx_power_current = power,
+        .count_p_received = received, .count_p_injected = sent,
+        .rx_rssi = -127, .rx_rssi_1 = -127, .rx_rssi_2 = -127,
+        .rx_noise_adapter = -128, .rx_noise_antenna1 = -128, .rx_noise_antenna2 = -128,
+        .rx_signal_quality_adapter = -1, .rx_signal_quality_antenna1 = -1,
+        .rx_signal_quality_antenna2 = -1, .curr_rx_packet_loss_perc = -1,
+        .rx_snr_antenna1 = -128, .rx_snr_antenna2 = -128
+    };
+    mavlink_openhd_stats_wb_video_air_t video = {
+        .curr_measured_encoder_bitrate = per_second(encoded * 8, ms),
+        .curr_injected_bitrate = per_second(injected * 8, ms),
+        .curr_injected_pps = per_second(video_packets, ms),
+        .curr_recommended_bitrate = target > 32767 ? 32767 : target
+    };
+    video.dummy2 = video.curr_injected_bitrate;
+    mavlink_openhd_stats_telemetry_t tele = {
+        .curr_tx_bps = per_second(tele_bytes * 8, ms), .curr_rx_bps = link.curr_rx_bps,
+        .curr_tx_pps = per_second(tele_packets, ms), .curr_rx_pps = link.curr_rx_pps,
+        .curr_rx_packet_loss_perc = -1
+    };
+    encoded = injected = video_packets = tele_bytes = tele_packets = 0;
+    mavlink_msg_openhd_stats_monitor_mode_wifi_link_encode(AIR_ID, COMPONENT, &msg, &link);
+    send_message(&msg);
+    mavlink_msg_openhd_stats_monitor_mode_wifi_card_encode(AIR_ID, COMPONENT, &msg, &card);
+    send_message(&msg);
+    mavlink_msg_openhd_stats_wb_video_air_encode(AIR_ID, COMPONENT, &msg, &video);
+    send_message(&msg);
+    mavlink_msg_openhd_stats_telemetry_encode(AIR_ID, COMPONENT, &msg, &tele);
+    send_message(&msg);
+    pthread_mutex_unlock(&tx);
+}
+
 static void *periodic(void *unused) {
     (void)unused;
     unsigned tick = 0;
+    uint32_t last = mono_ms32();
     for (;;) {
-        if (radio_connected()) announce(tick++ % 4 == 0);
+        if (radio_connected()) {
+            uint32_t now = mono_ms32();
+            if (now != last) {
+                report_stats(now - last, radio_mcs(), r_bw_cur, radio_throughput(),
+                             radio_tx_dbm(), video_kbps());
+                last = now;
+            }
+            announce(tick++ % 4 == 0);
+        }
         else tick = 0;
         usleep(500000);
     }

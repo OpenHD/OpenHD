@@ -51,23 +51,88 @@
    for (int i = 1; i < argc; i++) {
      const char *a = argv[i];
      const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+--- a/src/video/encoder.c
++++ b/src/video/encoder.c
+@@ -120,6 +120,7 @@
+     int units = ir_mode() ? (width + 31) / 32 : (height + 31) / 32;
+     return (units + ir - 1) / ir;
+ }
++unsigned openhd_sweep(void) { return ir_sweep(); }
+ static int gop_len(void) {
+     int g = tune_or(T_GOP, env_int("KA_GOP", ir_rows() > 0 ? ir_sweep() : 25));
+     // Never shorter than a sweep with intra refresh (the SDK refuses it, and the
+@@ -436,6 +437,10 @@
+ void video_scale_bitrate(int num, int den) {
+     if (fc_bitmap & 4) set_venc_bitrate(0, venc_kbps * num / den, 2);
+ }
++int openhd_request_idr(void) {
++    ss_mpi_venc_enable_idr(CHN, TD_TRUE);
++    return ss_mpi_venc_request_idr(CHN, TD_TRUE);
++}
+ void video_enable_idr(int en) {
+     ss_mpi_venc_enable_idr(CHN, en ? TD_TRUE : TD_FALSE);
+     // Experiment: with intra refresh there are no regular IDRs, so a goggle
 --- a/src/video/video.c
 +++ b/src/video/video.c
-@@ -245,4 +245,13 @@
-+        // The OpenHD RTP receiver may join after the first IDR. Unlike a
-+        // Kestrel ground it cannot send the stock keyframe request. Keep
-+        // intra refresh and ask for a fresh decoder entry point every 2 s.
-+        static uint32_t last_idr;
-+        if (venc_running && raw_ms() - last_idr >= 2000) {
-+            last_idr = raw_ms();
-+            video_enable_idr(1);
-+        }
+@@ -168,7 +168,15 @@
+     }
+ }
+
++#include "app/refresh.h"
++extern unsigned openhd_sweep(void);
++extern int openhd_request_idr(void);
++extern int openhd_take_keyframe(void);
 +
-         // The rate: up by 512 kbps at a time towards the target, down to
-         // 70% of it at once.
-         int cur = venc_kbps, want = radio_tgt_bitrate();
-         if (cur < want) {
-@@ -395,24 +404,7 @@
+ static void *read_thread(void *arg) {
++    ascent_refresh refresh = {0};
++    unsigned sweep = 0;
++    int retry_idr = 0;
+     (void)arg;
+     static uint8_t stash[0x7d000];
+     uint32_t stash_len = 0, p_bytes = 0;
+@@ -201,7 +209,7 @@
+             if (venc_running) {
+                 venc_stop_destroy();
+                 ring_flush(2500);
+-                shared.stream_pause = 1;
++                // ArtLink resumes on radio lock without a separate TRIG command.
+                 roi_cache[0] = -1;
+             }
+             busy &= ~2;
+@@ -209,13 +217,16 @@
+             continue;
+         }
+         if (!venc_running) {
+-            if (shared.stream_pause) { usleep(20000); continue; }
++            shared.stream_pause = 0;
+             ring_flush(1500);
+             int tgt = radio_tgt_bitrate();
+             tune_poll();       // ours: a corrected tune file counts at once
+             venc_recreate = 0;
+             if (venc_create((int)(tgt * 0.8)) == 0) {
+                 venc_start();
++                refresh = ascent_start(raw_ms());
++                sweep = openhd_sweep();
++                retry_idr = 0;
+                 roi_update(1);
+             } else {
+                 usleep(100000);   // refused (a bad tune value?): not a busy loop
+@@ -284,6 +295,14 @@
+                 stash_len = 0;
+             }
+             continue;
++        }
++        // VENC supplies VPS/SPS/PPS with the IDR. The stash below attaches
++        // separately delivered headers to its first slice.
++        if (f.frame_end && ascent_request_due(&refresh, raw_ms(), sweep,
++                                              openhd_take_keyframe() || retry_idr)) {
++            int rc = openhd_request_idr();
++            retry_idr = rc != 0;
++            if (!retry_idr) refresh.frames = 0;
+         }
+         uint32_t len = f.len;
+         if (f.type == 1 && stash_len) {
+@@ -395,24 +414,7 @@
 
  // ---- sending ---------------------------------------------------------------
 
@@ -93,7 +158,7 @@
 
  static void *send_thread(void *arg) {
      (void)arg;
-@@ -482,7 +465,7 @@
+@@ -482,7 +484,7 @@
          uint8_t *tr = p + HDR + EXT + len;
          tr[0] = 0xee; tr[1] = 0x29; tr[2] = 0x55; tr[3] = 0x9f;
          uint64_t t_start = mono_us();

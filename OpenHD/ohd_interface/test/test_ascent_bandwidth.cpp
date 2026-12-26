@@ -1,6 +1,24 @@
 #include "ascent_bandwidth.h"
 #include <cassert>
 int main() {
+  openhd::AscentLoss loss;
+  uint8_t rtp[12] = {128,96,255,255};
+  loss.receive(rtp, 11, 0);
+  assert(loss.sample() == -1);
+  loss.receive(rtp, 12, 1);
+  rtp[2] = rtp[3] = 0;
+  loss.receive(rtp, 12, 2);
+  loss.receive(rtp, 12, 3);
+  assert(loss.sample() == 0);
+  rtp[3] = 2;
+  loss.receive(rtp, 12, 4);
+  assert(loss.sample() == 50);
+  rtp[3] = 90;
+  loss.receive(rtp, 12, 2000);
+  rtp[11] = 1;
+  rtp[3] = 170;
+  loss.receive(rtp, 12, 2001);
+  assert(loss.sample() == 0);
   openhd::AscentBandwidth p;
   auto step = [&](int t, bool up, bool video, int mcs, int width) {
     return p.tick(t, up, video, mcs, width);

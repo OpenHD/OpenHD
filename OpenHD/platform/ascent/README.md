@@ -26,8 +26,12 @@ The Caddx stream reader scans for P401 directly. Stream 3 carries the six
 bytes O, H, D, 1, bitrate in Mbps, and its bitwise complement. Zero removes
 the cap. Values above 40 are ignored. The ground repeats the cap every two
 seconds, including when a peer joins late. An older ground carrying telemetry
-without cap messages releases a stale cap after ten seconds. The encoder asks
-for an IDR every two seconds to let RTP receivers join midstream.
+without cap messages releases a stale cap after ten seconds. Radio lock starts video without a separate ground trigger. As on Rockchip,
+the initial IDR is followed by two bootstrap requests five seconds apart.
+With intra refresh enabled, request a real IDR every max(300, sweep + 1)
+complete pictures, and on renewed ground contact after a three-second gap.
+The encoder supplies VPS/SPS/PPS with the IDR. With refresh disabled,
+normal GOP timing applies after bootstrap.
 
 The VRX board loader selects OHD_ASCENT_RADIO=caddx only for the Caddx
 profile. Fresh settings use AR_DGRAM=0 and AR_BW_MD=1 with AR_BW_VAL=5.
