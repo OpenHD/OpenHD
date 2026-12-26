@@ -45,6 +45,19 @@ int openhd_test(void) {
     for (size_t i = 0; i < n; ++i) receive(buf+i, 1, NULL);
     receive(buf, n*2, NULL);
     assert(count == 5 && !atomic_load(&shared.stream_pause));
+    uint8_t cap[] = {'P','4','0','1',3,0,6,'O','H','D',1,20,235};
+    for (size_t i = 0; i < sizeof cap; ++i) receive(cap+i, 1, NULL);
+    assert(max_mbps == 20);
+    cap[11] = 30; // corrupt complement
+    receive(cap, sizeof cap, NULL);
+    assert(max_mbps == 20);
+    cap[11] = 41; cap[12] = 214;
+    receive(cap, sizeof cap, NULL);
+    assert(max_mbps == 20);
+    cap[11] = 0; cap[12] = 255;
+    receive(cap, sizeof cap, NULL);
+    assert(!max_mbps);
+    puts("PASS split P401 bitrate caps, invalid values and AUTO");
     puts("PASS OpenHD " OHD_RELEASE " heartbeat, version, CRC, split and batched TIMESYNC");
     return 0;
 }

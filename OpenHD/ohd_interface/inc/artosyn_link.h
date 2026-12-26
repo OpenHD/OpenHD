@@ -16,6 +16,7 @@
 #include "openhd_settings_imp.h"
 #include "openhd_spdlog.h"
 #include "artosyn_link_settings.h"
+#include "ascent_bandwidth.h"
 #include "non_wb_video_bitrate_meter.h"
 
 // SDK types used by helper methods.
@@ -99,7 +100,7 @@ class ArtosynLink : public OHDLink {
                      std::string* hw_ver, std::string* fw_ver,
                      std::string* compile_time);
   bool read_runsys(int* runsys_id);
-  bool read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps);
+  bool read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps, int* rx_mcs = nullptr);
   bool read_peer_quality(int* snr, int* ldpc_err, int* ldpc_num,
                          int* gain_a, int* gain_b);
   bool read_ap_time(int* ap_time_ms);
@@ -147,6 +148,9 @@ class ArtosynLink : public OHDLink {
   std::thread m_connect_thread;
   void apply_bandwidth_locked();
   std::mutex m_bandwidth_mutex;
+  openhd::AscentBandwidth m_ascent_bandwidth;
+  std::atomic<int> m_ascent_cap{0};
+  int64_t m_last_ascent_cap_ms = 0;
   int m_bandwidth_attempts = 0;
   uint8_t m_requested_bandwidth = 0;
   std::mutex m_radio_write_mutex;

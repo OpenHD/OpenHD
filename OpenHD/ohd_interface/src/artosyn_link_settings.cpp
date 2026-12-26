@@ -22,6 +22,7 @@ static void to_json(nlohmann::json& j,
       {"mcs_value", s.mcs_value},
       {"mcs_min", s.mcs_min},
       {"mcs_max", s.mcs_max},
+      {"video_max_mbps", s.video_max_mbps},
       {"bw_mode", s.bw_mode},
       {"bw_value", s.bw_value},
       {"chan_mode", s.chan_mode},
@@ -58,6 +59,7 @@ static void from_json(const nlohmann::json& j,
   s.mcs_value = j.value("mcs_value", s.mcs_value);
   s.mcs_min = j.value("mcs_min", s.mcs_min);
   s.mcs_max = j.value("mcs_max", s.mcs_max);
+  s.video_max_mbps = j.value("video_max_mbps", 0);
   s.bw_mode = j.value("bw_mode", s.bw_mode);
   s.bw_value = j.value("bw_value", s.bw_value);
   s.chan_mode = j.value("chan_mode", s.chan_mode);

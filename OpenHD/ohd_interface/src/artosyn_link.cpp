@@ -142,6 +142,8 @@ uint8_t clamp_uint8(int value) {
 
 int bandwidth_enum_to_mhz(int bw) {
   switch (bw) {
+    case BB_BW_5M:
+      return 5;
     case BB_BW_10M:
       return 10;
     case BB_BW_20M:
@@ -926,17 +928,20 @@ void ArtosynLink::rx_loop_shared() {
     std::memcpy(stream_buf.data() + stream_used, read_buf.data(),
                 static_cast<size_t>(n));
     stream_used += static_cast<size_t>(n);
-    while (stream_used >= 7U) {
-      if (std::memcmp(stream_buf.data(), "P401", 4) != 0) {
-        std::memmove(stream_buf.data(), stream_buf.data() + 1,
-                     --stream_used);
+    // A raw read can contain many RTP records, split records and SDK
+    // envelope bytes. Compact only the incomplete tail once per read.
+    size_t cursor = 0;
+    while (stream_used - cursor >= 7U) {
+      const auto* record = stream_buf.data() + cursor;
+      if (std::memcmp(record, "P401", 4) != 0) {
+        ++cursor;
         continue;
       }
-      const uint8_t stream_id = stream_buf[4];
+      const uint8_t stream_id = record[4];
       const uint32_t payload_size =
-          (static_cast<uint32_t>(stream_buf[5]) << 8U) | stream_buf[6];
+          (static_cast<uint32_t>(record[5]) << 8U) | record[6];
       const size_t frame_size = static_cast<size_t>(payload_size) + 7U;
-      if (stream_used < frame_size) {
+      if (stream_used - cursor < frame_size) {
         break;
       }
       m_rx_total_bytes.fetch_add(payload_size, std::memory_order_relaxed);
@@ -945,19 +950,19 @@ void ArtosynLink::rx_loop_shared() {
           openhd::util::steady_clock_time_epoch_ms(),
           std::memory_order_relaxed);
       if (stream_id == 2) {
-        on_receive_video_data(0, stream_buf.data() + 7, payload_size);
+        on_receive_video_data(0, stream_buf.data() + cursor + 7, payload_size);
       } else if (stream_id == 1) {
         m_rx_tele_bytes.fetch_add(payload_size, std::memory_order_relaxed);
         m_rx_tele_packets.fetch_add(1, std::memory_order_relaxed);
         auto shared = std::make_shared<std::vector<uint8_t>>(
-            stream_buf.begin() + 7,
-            stream_buf.begin() + static_cast<ptrdiff_t>(frame_size));
+            record + 7, record + frame_size);
         on_receive_telemetry_data(shared);
       }
-      std::memmove(stream_buf.data(), stream_buf.data() + frame_size,
-                   stream_used - frame_size);
-      stream_used -= frame_size;
+      cursor += frame_size;
     }
+    stream_used -= cursor;
+    if (cursor && stream_used)
+      std::memmove(stream_buf.data(), stream_buf.data() + cursor, stream_used);
   }
 }
 
@@ -1362,10 +1367,11 @@ void ArtosynLink::update_link_stats() {
                    &tx_freq_khz, &rx_freq_khz, &rx_bw, &rx_phy_tp,
                    &rx_real_tp);
   (void)rx_freq_khz;
-  (void)rx_bw;
+  const bool ascent = is_cx485() && openhd::ascent_caddx() && m_profile.is_ground();
   if (!first_sample) {
-    (void)read_mcs_throughput(&tx_tp_th, &rx_tp_th);
+    (void)read_mcs_throughput(&tx_tp_th, &rx_tp_th, ascent ? &rx_mcs : nullptr);
   }
+  const int video_mcs = rx_mcs - static_cast<int>(BB_PHY_MCS_0);
   // Prefer the vendor MCS throughput ceiling. Physical throughput is a safe
   // fallback; current/real traffic is deliberately not used for control.
   const int bitrate_capacity_kbits =
@@ -1378,7 +1384,7 @@ void ArtosynLink::update_link_stats() {
   if (have_metrics) {
     stats.monitor_mode_link.curr_tx_mcs_index = clamp_uint8(tx_mcs);
     stats.monitor_mode_link.curr_tx_channel_w_mhz =
-        clamp_uint8(bandwidth_enum_to_mhz(bw));
+        clamp_uint8(bandwidth_enum_to_mhz(ascent && rx_bw >= 2 && rx_bw <= 5 ? rx_bw : bw));
     const int tx_mhz = tx_freq_khz > 0 ? tx_freq_khz / 1000 : 0;
     stats.monitor_mode_link.curr_tx_channel_mhz = clamp_uint16(tx_mhz);
     // The vendor status API reports physical and "real" throughput in bit/s,
@@ -1393,14 +1399,14 @@ void ArtosynLink::update_link_stats() {
             : (tx_tp_th > 0
                    ? tx_tp_th
                    : (tx_phy_tp > 0 ? (tx_phy_tp + 500) / 1000 : -1));
-    stats.monitor_mode_link.curr_rate_kbits = clamp_uint16(rate_kbits);
+    stats.monitor_mode_link.curr_rate_kbits = clamp_uint16(ascent && rx_tp_th > 0 ? rx_tp_th : rate_kbits);
   }
   const bool artosyn_debug_stats_enabled =
-      is_openhd_debug_mode_enabled_cached(now_ms);
+      ascent || is_openhd_debug_mode_enabled_cached(now_ms);
   if (artosyn_debug_stats_enabled) {
     // Artosyn-specific debug: expose additional RX/TX link metrics via spare
     // fields so ground tools can observe them continuously.
-    stats.monitor_mode_link.dummy0 = clamp_int8(rx_mcs);
+    stats.monitor_mode_link.dummy0 = clamp_int8(ascent ? video_mcs : rx_mcs);
     const int tx_phy_rate_mbps =
         tx_phy_tp > 0 ? ((tx_phy_tp + 500) / 1000) : -1;
     stats.monitor_mode_link.dummy1 = clamp_int16(tx_phy_rate_mbps);
@@ -1412,7 +1418,7 @@ void ArtosynLink::update_link_stats() {
             : (rx_tp_th > 0
                    ? rx_tp_th
                    : (rx_phy_tp > 0 ? (rx_phy_tp + 500) / 1000 : -1));
-    stats.monitor_mode_link.dummy2 = clamp_int32(rx_rate_kbits);
+    stats.monitor_mode_link.dummy2 = clamp_int32(ascent ? rx_bps / 1000 : rx_rate_kbits);
   } else {
     // Keep legacy semantics (non-Artosyn links use dummy1 for foreign pps).
     // Artosyn does not provide that value, so emit neutral defaults.
@@ -1426,7 +1432,33 @@ void ArtosynLink::update_link_stats() {
   const bool rx_ok = last_rx_ts > 0 && (now_ms - last_rx_ts) <= 5000;
   const bool link_connected =
       have_metrics && link_state == BB_LINK_STATE_CONNECT;
-  if (link_connected) {
+  if (ascent && have_metrics) {
+    const bool video = d_rx_packets > d_rx_tele_packets;
+    {
+      std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
+      const int gear = m_ascent_bandwidth.tick(now_ms, link_connected, video,
+                                               video_mcs, rx_bw);
+      if (gear >= 0) {
+        bb_set_bandwidth_t req{};
+        req.slot = static_cast<uint8_t>(m_cfg.slot);
+        req.dir = BB_DIR_RX;
+        req.bandwidth = static_cast<uint8_t>(gear);
+        const int rc = bb_ioctl_ex(m_dev, BB_SET_BANDWIDTH, &req, nullptr, 500);
+        m_ascent_bandwidth.result(now_ms, gear, rc);
+        m_console->info("CX485 width request gear={} rc={} rx_mcs={} video={}",
+                        gear, rc, video_mcs, video);
+      }
+    }
+    if (!link_connected) m_last_ascent_cap_ms = 0;
+    if (link_connected && m_shared_socket && m_telemetry_fd >= 0 &&
+        (!m_last_ascent_cap_ms || now_ms - m_last_ascent_cap_ms >= 2000)) {
+      // P401 stream 3: versioned cap in Mbps, repeated for late joins.
+      const auto cap = static_cast<uint8_t>(m_ascent_cap.load());
+      const uint8_t msg[] = {'O','H','D',1,cap,static_cast<uint8_t>(~cap)};
+      write_stream_packet(m_telemetry_fd, 3, msg, sizeof(msg));
+      m_last_ascent_cap_ms = now_ms;
+    }
+  } else if (link_connected) {
     std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
     apply_bandwidth_locked();
   }
@@ -1748,7 +1780,13 @@ void ArtosynLink::apply_link_settings() {
     }
   }
 
-  if (s.bw_mode >= 0) {
+  const bool ascent = is_cx485() && openhd::ascent_caddx() && m_profile.is_ground();
+  if (ascent) {
+    m_ascent_cap = std::clamp(s.video_max_mbps, 0, 40);
+    std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
+    m_ascent_bandwidth.configure(s.bw_mode, s.bw_value);
+  }
+  if (!ascent && s.bw_mode >= 0) {
     bb_set_bandwidth_mode_t bw_mode{};
     bw_mode.slot = static_cast<uint8_t>(m_cfg.slot);
     bw_mode.mode = (s.bw_mode != 0);
@@ -1759,7 +1797,7 @@ void ArtosynLink::apply_link_settings() {
   {
     std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
     m_bandwidth_attempts = 0;
-    if (s.bw_mode == 0 && s.bw_value >= 0) {
+    if (!ascent && s.bw_mode == 0 && s.bw_value >= 0) {
       m_requested_bandwidth = static_cast<uint8_t>(s.bw_value);
       m_bandwidth_attempts = 4;
       apply_bandwidth_locked();
@@ -2003,7 +2041,7 @@ bool ArtosynLink::read_runsys(int* runsys_id) {
   return true;
 }
 
-bool ArtosynLink::read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps) {
+bool ArtosynLink::read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps, int* rx_mcs) {
   if (!m_dev) return false;
   const int slot = m_cfg.slot;
   bool ok = false;
@@ -2024,6 +2062,7 @@ bool ArtosynLink::read_mcs_throughput(int* tx_tp_kbps, int* rx_tp_kbps) {
     in.slot = static_cast<uint8_t>(slot);
     if (read_baseband(m_dev, BB_GET_MCS, &in, &out) == 0) {
       *rx_tp_kbps = static_cast<int>(out.throughput);
+      if (rx_mcs && out.throughput) *rx_mcs = out.mcs;
       ok = true;
     }
   }
@@ -2289,6 +2328,16 @@ std::vector<openhd::Setting> ArtosynLink::get_all_settings() {
       Setting{AR_MCS_MAX, IntSetting{m_settings->get_settings().mcs_max,
                                      cb_mcs_max}});
 
+  if (is_cx485() && openhd::ascent_caddx() && m_profile.is_ground()) {
+    auto cap = [this](std::string, int value) {
+      if (value < 0 || value > 40) return false;
+      m_settings->unsafe_get_settings().video_max_mbps = value;
+      m_settings->persist(false);
+      m_ascent_cap = value;
+      return true;
+    };
+    ret.push_back(Setting{AR_V_MAX, IntSetting{m_settings->get_settings().video_max_mbps, cap}});
+  }
   auto cb_bw_mode = [this](std::string, int value) {
     m_settings->unsafe_get_settings().bw_mode = value ? 1 : 0;
     m_settings->persist(false);
@@ -2300,6 +2349,7 @@ std::vector<openhd::Setting> ArtosynLink::get_all_settings() {
                                    cb_bw_mode}});
 
   auto cb_bw_val = [this](std::string, int value) {
+    if (value < -1 || value > 5) return false;
     m_settings->unsafe_get_settings().bw_value = value;
     m_settings->persist(false);
     apply_link_settings();

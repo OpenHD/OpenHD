@@ -53,7 +53,21 @@
      const char *v = i + 1 < argc ? argv[i + 1] : NULL;
 --- a/src/video/video.c
 +++ b/src/video/video.c
-@@ -395,24 +395,7 @@
+@@ -245,4 +245,13 @@
++        // The OpenHD RTP receiver may join after the first IDR. Unlike a
++        // Kestrel ground it cannot send the stock keyframe request. Keep
++        // intra refresh and ask for a fresh decoder entry point every 2 s.
++        static uint32_t last_idr;
++        if (venc_running && raw_ms() - last_idr >= 2000) {
++            last_idr = raw_ms();
++            video_enable_idr(1);
++        }
++
+         // The rate: up by 512 kbps at a time towards the target, down to
+         // 70% of it at once.
+         int cur = venc_kbps, want = radio_tgt_bitrate();
+         if (cur < want) {
+@@ -395,24 +404,7 @@
 
  // ---- sending ---------------------------------------------------------------
 

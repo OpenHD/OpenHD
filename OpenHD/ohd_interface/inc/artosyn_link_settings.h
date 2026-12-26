@@ -2,11 +2,17 @@
 #define OPENHD_ARTOSYN_LINK_SETTINGS_H
 
 #include <string>
+#include <cstdlib>
 
 #include "openhd_settings_directories.h"
 #include "openhd_settings_persistent.h"
 
 namespace openhd {
+
+inline bool ascent_caddx() {
+  const char* profile = std::getenv("OHD_ASCENT_RADIO");
+  return profile && std::string(profile) == "caddx";
+}
 
 // MAVLink parameter IDs must be <= 16 chars.
 static constexpr auto AR_ADDR = "AR_ADDR";
@@ -28,6 +34,7 @@ static constexpr auto AR_MCS_MD = "AR_MCS_MD";
 static constexpr auto AR_MCS_VAL = "AR_MCS_VAL";
 static constexpr auto AR_MCS_MIN = "AR_MCS_MIN";
 static constexpr auto AR_MCS_MAX = "AR_MCS_MAX";
+static constexpr auto AR_V_MAX = "AR_V_MAX";
 static constexpr auto AR_BW_MD = "AR_BW_MD";
 static constexpr auto AR_BW_VAL = "AR_BW_VAL";
 static constexpr auto AR_CHN_MD = "AR_CHN_MD";
@@ -177,6 +184,7 @@ struct ArtosynLinkSettings {
   int mcs_max = -1;      // optional limit for auto
   // The video direction uses 20 MHz by default. ArtosynLink applies this to
   // air TX and ground RX only, preserving the module's telemetry-return width.
+  int video_max_mbps = 0;  // 0 lets Kestrel follow available radio capacity
   int bw_mode = 0;       // 1 auto, 0 manual, -1 unchanged
   int bw_value = BANDWIDTH_20_MHZ;
   int chan_mode = -1;    // 1 auto, 0 manual, -1 unchanged
@@ -209,7 +217,13 @@ class ArtosynLinkSettingsHolder
     return "artosyn_link.json";
   }
   ArtosynLinkSettings create_default() const override {
-    return ArtosynLinkSettings{};
+    ArtosynLinkSettings s;
+    if (ascent_caddx()) {
+      s.use_datagram = 0;  // parse P401 directly without SDK datagram reassembly
+      s.bw_mode = 1;
+      s.bw_value = 5;  // maximum width for adaptive mode
+    }
+    return s;
   }
   std::optional<ArtosynLinkSettings> impl_deserialize(
       const std::string& file_as_string) const override;

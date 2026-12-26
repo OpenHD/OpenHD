@@ -55,6 +55,15 @@ static void send_message(mavlink_message_t *msg) {
 }
 
 static uint32_t last_camera;
+static int max_mbps;
+static uint32_t last_cap;
+
+static void set_cap(int mbps) {
+    if (mbps != max_mbps) {
+        max_mbps = mbps;
+        radio_set_max_kbps(mbps * 1000);
+    }
+}
 
 static int video_batch(const uint8_t *p, size_t n) {
     pthread_mutex_lock(&tx);
@@ -120,20 +129,31 @@ static void receive(const uint8_t *p, uint32_t n, void *arg) {
     (void)arg;
     static uint8_t header[7];
     static unsigned used, remaining;
+    static uint8_t control[6];
+    static int is_control;
     static uint32_t last;
     mavlink_message_t msg;
     mavlink_status_t status;
     uint32_t now = mono_ms32();
+    // A replacement ground without cap support must not inherit a stale cap.
+    if (max_mbps && now - last_cap > 10000) set_cap(0);
     if (now - last > 1000) used = remaining = 0;
     last = now;
     while (n--) {
         uint8_t b = *p++;
         if (remaining) {
-            if (mavlink_parse_char(1, b, &msg, &status)) handle(&msg);
+            if (is_control) {
+                control[sizeof control - remaining] = b;
+                if (remaining == 1 && !memcmp(control, "OHD\1", 4) &&
+                    control[4] <= 40 && (control[4] ^ control[5]) == 255) {
+                    set_cap(control[4]);
+                    last_cap = now;
+                }
+            } else if (mavlink_parse_char(1, b, &msg, &status)) handle(&msg);
             --remaining;
             continue;
         }
-        if (used < 5 && b != "P401\1"[used]) {
+        if ((used < 4 && b != "P401"[used]) || (used == 4 && b != 1 && b != 3)) {
             used = b == 'P';
             continue;
         }
@@ -141,7 +161,8 @@ static void receive(const uint8_t *p, uint32_t n, void *arg) {
         if (used == sizeof header) {
             used = 0;
             remaining = (header[5] << 8) | header[6];
-            if (remaining > 16384) remaining = 0;
+            is_control = header[4] == 3;
+            if (remaining > 16384 || (is_control && remaining != sizeof control)) remaining = 0;
             mavlink_reset_channel_status(1);
         }
     }

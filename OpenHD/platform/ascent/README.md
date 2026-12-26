@@ -20,8 +20,24 @@ Kestrel provides camera, thermal and radio services under its original launcher
 filename. FC telemetry forwarding, parameter services, SysUtils and QOpenHD are
 outside the air target.
 
-The intended ground peer is OpenHD ArtLink in datagram mode on shared slot 0,
-port 3, with P401 stream ID 1 for telemetry and 2 for RTP video. The socket uses
+The intended ground peer is OpenHD ArtLink in stream mode on shared slot 0,
+port 3, with P401 stream ID 1 for telemetry and 2 for RTP video. The air side retains the SDK envelope for older receivers.
+The Caddx stream reader scans for P401 directly. Stream 3 carries the six
+bytes O, H, D, 1, bitrate in Mbps, and its bitwise complement. Zero removes
+the cap. Values above 40 are ignored. The ground repeats the cap every two
+seconds, including when a peer joins late. An older ground carrying telemetry
+without cap messages releases a stale cap after ten seconds. The encoder asks
+for an IDR every two seconds to let RTP receivers join midstream.
+
+The VRX board loader selects OHD_ASCENT_RADIO=caddx only for the Caddx
+profile. Fresh settings use AR_DGRAM=0 and AR_BW_MD=1 with AR_BW_VAL=5.
+The VRX starts at 5 MHz and requests 10 MHz after RF lock. With video and
+MCS 8 or better it steps to 20 then 40 MHz, subject to the selected maximum.
+Weak links and stalled video trigger a narrower width and a cooldown.
+Existing saved settings take precedence. AR_V_MAX selects a video ceiling
+in Mbps, not a guaranteed rate. X21 retains its own SDK bandwidth policy.
+
+The socket uses
 TX/RX flags without the stock encryption flag. Only use on an isolated bench.
 The image selects the CX472 vendor radio firmware and removes the default SSH
 password. It leaves the fpvOS updater in place. The build verifies ASW CRC,

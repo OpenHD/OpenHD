@@ -470,3 +470,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
              $<TARGET_FILE:video_crypto_test_plugin>
              $<TARGET_FILE:video_crypto_test_incomplete>)
 endif()
+
+add_executable(test_ascent_bandwidth test/test_ascent_bandwidth.cpp)
+target_include_directories(test_ascent_bandwidth PRIVATE inc)
+target_compile_options(test_ascent_bandwidth PRIVATE -UNDEBUG)
+add_test(NAME test_ascent_bandwidth COMMAND test_ascent_bandwidth)

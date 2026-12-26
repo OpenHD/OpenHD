@@ -1641,6 +1641,72 @@
     {
       "choices": [
         {
+          "label": "Auto",
+          "value": 0
+        },
+        {
+          "label": "6 Mbps",
+          "value": 6
+        },
+        {
+          "label": "8 Mbps",
+          "value": 8
+        },
+        {
+          "label": "10 Mbps",
+          "value": 10
+        },
+        {
+          "label": "12 Mbps",
+          "value": 12
+        },
+        {
+          "label": "15 Mbps",
+          "value": 15
+        },
+        {
+          "label": "18 Mbps",
+          "value": 18
+        },
+        {
+          "label": "20 Mbps",
+          "value": 20
+        },
+        {
+          "label": "22 Mbps",
+          "value": 22
+        },
+        {
+          "label": "25 Mbps",
+          "value": 25
+        },
+        {
+          "label": "30 Mbps",
+          "value": 30
+        },
+        {
+          "label": "35 Mbps",
+          "value": 35
+        },
+        {
+          "label": "40 Mbps",
+          "value": 40
+        }
+      ],
+      "description": "Maximum Ascent video bitrate in Mbps. Auto follows radio capacity. Requires a Lite+ with OpenHD bitrate control.",
+      "group": "General",
+      "hidden": false,
+      "id": "AR_V_MAX",
+      "label": "Max video bitrate",
+      "maximum": 40,
+      "minimum": 0,
+      "readOnly": false,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
+      "choices": [
+        {
           "label": "Ignore (-1)",
           "value": -1
         },
@@ -1669,7 +1735,7 @@
           "value": 5
         }
       ],
-      "description": "Manual bandwidth selection (bb_bandwidth_e).",
+      "description": "Channel width. On Ascent Caddx in Auto this is the maximum width. A width change can briefly interrupt video.",
       "group": "General",
       "hidden": false,
       "id": "AR_BW_VAL",
