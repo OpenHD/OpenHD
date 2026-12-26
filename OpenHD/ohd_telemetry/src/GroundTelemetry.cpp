@@ -179,6 +179,16 @@ void GroundTelemetry::on_messages_air_unit(
   // only interested in message(s) coming from the FC
   // 17.April: One exception - timesync
   for (const auto& msg : messages) {
+    if (msg.m.sysid == OHD_SYS_ID_AIR &&
+        msg.m.compid == MAV_COMP_ID_ONBOARD_COMPUTER &&
+        msg.m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_LINK) {
+      mavlink_openhd_stats_monitor_mode_wifi_link_t link{};
+      mavlink_msg_openhd_stats_monitor_mode_wifi_link_decode(&msg.m, &link);
+      if ((link.bitfield & 0x18) == 0x18) {
+        openhd::LinkActionHandler::instance().report_ascent_width(
+            openhd::util::steady_clock_time_epoch_ms(), link.curr_tx_channel_w_mhz);
+      }
+    }
     if (msg.m.msgid == MAVLINK_MSG_ID_TIMESYNC) {
       m_ohd_main_component->handle_timesync_message(msg);
     }

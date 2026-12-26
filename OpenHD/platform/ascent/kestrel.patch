@@ -167,3 +167,74 @@
          last_write_us = mono_us() - t_start;
          if (sent != (int)total) shared.vsend_fail++;
          if (dump_fd >= 0 && sent == (int)total && dump_left >= len) {
+--- a/src/radio/internal.h
++++ b/src/radio/internal.h
+@@ -26,4 +26,6 @@
+ // The video link's bandwidth (bandwidth.c).
+-extern volatile int r_bw_cur, r_bw_prev;     // gear now; before our last change (-1: none pending)
++#include <stdatomic.h>
++extern atomic_int r_bw_cur;
++extern volatile int r_bw_prev;     // gear now; before our last change (-1: none pending)
+ extern volatile uint64_t r_bw_at;            // when we changed it
+ extern volatile int r_max_kbps;              // the ground's bitrate cap, 0 = none
+--- a/src/radio/radio.c
++++ b/src/radio/radio.c
+@@ -69,5 +69,6 @@
+ // own bandwidth events) and a change of ours waiting to prove itself; the
+ // goggle's cap on the video bitrate, kbps, 0 = none (see radio_tgt_bitrate).
+-volatile int r_bw_cur = 2, r_bw_prev = -1;
++atomic_int r_bw_cur = 2;
++volatile int r_bw_prev = -1;
+ volatile uint64_t r_bw_at;
+ volatile int r_max_kbps;
+@@ -305,3 +306,4 @@
+             r_connected = 0;
++            r_bw_cur = 2;  // A new CX472 association starts at 5 MHz.
+             r_mcs = 0;
+             relay_thr = 0;
+@@ -315,4 +317,6 @@
+         if (busy_latched == 1 && t - t_ratio >= 40) busy_latched = 0;
+         r_bw_tick(t);
++        extern void openhd_width_tick(int connected);
++        openhd_width_tick(r_connected && !disconnect_at && !r_pairing);
+     }
+     return NULL;
+--- a/src/radio/bandwidth.c
++++ b/src/radio/bandwidth.c
+@@ -32,3 +32,4 @@
+ static int bw_max = 5;   // the goggle's cap (radio_set_max_bw); every request keeps to it
++static int requested;
+ static uint64_t bw_up_backoff_until;   // a switch up that lost the link: not again before this
+ static uint64_t bw_up_backoff_ms = 60000;
+@@ -40,5 +41,7 @@
+     if (r_set_bandwidth(gear) != 0) return;
+     r_bw_prev = prev;
+-    r_bw_cur = gear;
++    // A SET acknowledgement is not proof of a retune. Only the TX
++    // bandwidth event in radio.c updates the gear reported to OpenHD.
++    requested = gear;
+     r_bw_at = mono_ms();
+ }
+@@ -76,5 +79,5 @@
+ int radio_bw40_enabled(void) {
+-    static int on = -1;
+-    if (on < 0) on = env_int("KA_BW40", 0) == 1;
+-    return on;
++    // The VRX owns bandwidth adaptation. A second controller would
++    // undo the ground's width limit or trigger a second retune.
++    return 0;
+ }
+@@ -110,5 +113,5 @@
+ void r_bw_tick(uint64_t t) {
+     if (r_bw_prev >= 0 && t - r_bw_at >= 3000) {
+-        const int tried = r_bw_cur;
++        const int tried = requested;
+         if (!r_connected) {
+             // Back - but never above the goggle's cap (a cap-driven drop
+@@ -116,5 +119,5 @@
+             int back = r_bw_prev > bw_max ? bw_max : r_bw_prev;
+             printf("radio: no link 3 s after the bandwidth change - back to gear %d\n", back);
+-            if (back != r_bw_cur && r_set_bandwidth(back) == 0) r_bw_cur = back;
++            if (back != tried) (void)r_set_bandwidth(back);
+             // A switch up that lost the link: not again for a while, longer
+             // each time (60 s, 120 s, ... 16 min), or it cycles outages.

@@ -109,6 +109,21 @@ class FCRcChannelsHelper {
 class LinkActionHandler {
  public:
   LinkActionHandler() = default;
+
+  // One snapshot, shared by the MAVLink receiver and the radio stats thread.
+  // The Lite+ reports its video TX width twice per second. Expire it on loss.
+  void report_ascent_width(uint32_t now_ms, int mhz) {
+    const int gear = mhz == 40 ? 5 : mhz == 20 ? 4 : mhz == 10 ? 3 : mhz == 5 ? 2 : 0;
+    m_ascent_width.store((uint64_t(now_ms) << 8) | gear);
+  }
+  int ascent_width(uint32_t now_ms) const {
+    const auto sample = m_ascent_width.load();
+    const int gear = sample & 255;
+    return gear && now_ms - uint32_t(sample >> 8) < 1600 ? gear : -1;
+  }
+ private:
+  std::atomic<uint64_t> m_ascent_width{0};
+ public:
   LinkActionHandler(const LinkActionHandler&) = delete;
   LinkActionHandler(const LinkActionHandler&&) = delete;
   static LinkActionHandler& instance();

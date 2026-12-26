@@ -38,51 +38,72 @@ class AscentLoss {
   int64_t last = -1;
 };
 
-// CX485 DEV starts each association at 5 MHz. A successful ioctl alone
-// doesn't mean that pictures survived the retune. Use video, not heartbeats.
+// CX485 associations start narrow. A successful SET is not confirmation:
+// require the live air TX gear (or the local RX gear with older transmitters).
 class AscentBandwidth {
  public:
   static constexpr int none = -1;
   void configure(int mode, int width) {
     *this = AscentBandwidth{};
     automatic = mode == 1;
-    ceiling = mode < 0 ? none : (automatic && width == -1 ? 5 : width);
-    if (ceiling < 0 || ceiling > 5) ceiling = none;
-    desired = automatic ? std::min(3, ceiling) : ceiling;
+    ceiling = automatic && width == -1 ? 5 : width;
+    if (mode < 0 || ceiling < 2 || ceiling > 5) ceiling = none;
+    desired = automatic ? std::min(4, ceiling) : ceiling;
   }
-  int tick(int64_t now, bool connected, bool video, int mcs, int actual) {
+
+  int tick(int64_t now, bool connected, bool video, int mcs, int actual,
+           bool telemetry = false) {
     if (ceiling == none) return none;
+    if (telemetry) last_telemetry = now;
     if (!connected) {
-      // A width change itself briefly disconnects. Preserve its trial timer.
+      last_telemetry = -1;
       online = false;
       strong = weak = 0;
-      if (trial && now >= trial) backoff(now);
+      // Changing to/from 40 MHz briefly re-forms the association.
+      if (trial && now >= trial) rollback(now);
       return none;
     }
     if (!online) {
       online = true;
       if (!trial) {
+        if (now >= cooldown) desired = automatic ? std::min(4, ceiling) : ceiling;
         next = now + 500;
         reapply = true;
-        last_video = now;
+        failures = 0;
       }
     }
-    if (video) {
-      last_video = now;
-      if (trial && now >= settle) trial = 0;
+    if (trial) {
+      if (now >= settle && actual == desired && video) {
+        trial = 0;
+        failures = 0;
+      } else if (now < trial) {
+        return none;
+      } else if (actual == desired && last_telemetry >= 0 &&
+                 now - last_telemetry < 1600) {
+        // A camera may be paused (including thermal shutdown) while RF
+        // and telemetry remain healthy. Do not chase this down to 5 MHz.
+        trial = 0;
+        failures = 0;
+      } else if (actual >= 2 && actual <= 5 && video && ++failures < 3) {
+        trial = 0;
+        reapply = true;
+        next = now;
+      } else {
+        rollback(now);
+      }
     }
-    if ((trial && now >= trial) || (!trial && !reapply && now - last_video >= 3500)) {
-      backoff(now);
-    }
-    if (now < next || trial) return none;
+    if (now < next) return none;
+    const bool known = actual >= 2 && actual <= 5;
+    if (known) previous = actual;
     if (reapply) return desired;
-    if (desired < 2) return none;
-    // The chip may silently restore the boot width on a fast reconnect.
-    if (actual >= 2 && actual <= 5 && actual != desired && now >= verify) {
-      verify = now + 15000;
-      return desired;
+    if (!video) {
+      strong = weak = 0;
+      return none;
     }
-    if (!video || mcs < -2 || mcs > 15) {
+    // A rapid re-association may not show up between two stats samples.
+    if (known && actual != desired) return desired;
+    if (!automatic) return now >= cooldown && desired != ceiling ? ceiling : none;
+    if (mcs < -2 || mcs > 15) {
       strong = weak = 0;
       return none;
     }
@@ -90,7 +111,7 @@ class AscentBandwidth {
       if (!strong) strong = now;
       if (now - strong >= 5000) return desired + 1;
     } else strong = 0;
-    if (automatic && mcs <= 3 && desired > 2) {
+    if (mcs <= 3 && desired > 2) {
       if (!weak) weak = now;
       if (now - weak >= 1500) {
         cooldown = now + 30000;
@@ -99,33 +120,35 @@ class AscentBandwidth {
     } else weak = 0;
     return none;
   }
+
   void result(int64_t now, int width, int rc) {
     if (rc) {
       next = now + 2000;
-      if (++failures >= 3) backoff(now);
+      desired = width;
+      reapply = true;
+      if (++failures >= 3) rollback(now);
       return;
     }
     desired = width;
     reapply = false;
-    strong = weak = failures = 0;
+    strong = weak = 0;
     settle = now + 1500;
     trial = now + 4500;
-    next = now + 5000;
-    verify = now + 10000;
+    next = now + (width == 5 ? 8000 : 5000);
   }
  private:
-  void backoff(int64_t now) {
-    const bool floor = desired <= 2;
-    if (!floor) --desired;
+  void rollback(int64_t now) {
+    // Limit repeated retunes if a particular air unit cannot go wider.
+    const bool unchanged = desired == previous;
+    desired = std::min(previous, ceiling);
     trial = strong = weak = failures = 0;
     cooldown = now + 60000;
     reapply = true;
-    next = floor ? now + 10000 : now;
-    last_video = now;
+    next = unchanged ? now + 10000 : now;
   }
-  int ceiling = none, desired = none, failures = 0;
+  int ceiling = none, desired = none, previous = 2, failures = 0;
   bool automatic = false, online = false, reapply = false;
-  int64_t next = 0, trial = 0, settle = 0, last_video = 0;
-  int64_t strong = 0, weak = 0, cooldown = 0, verify = 0;
+  int64_t next = 0, trial = 0, settle = 0, last_telemetry = -1;
+  int64_t strong = 0, weak = 0, cooldown = 0;
 };
 }  // namespace openhd

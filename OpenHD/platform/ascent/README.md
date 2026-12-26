@@ -40,11 +40,35 @@ normal GOP timing applies after bootstrap.
 
 The VRX board loader selects OHD_ASCENT_RADIO=caddx only for the Caddx
 profile. Fresh settings use AR_DGRAM=0 and AR_BW_MD=1 with AR_BW_VAL=5.
-The VRX starts at 5 MHz and requests 10 MHz after RF lock. With video and
-MCS 8 or better it steps to 20 then 40 MHz, subject to the selected maximum.
-Weak links and stalled video trigger a narrower width and a cooldown.
-Existing saved settings take precedence. AR_V_MAX selects a video ceiling
-in Mbps, not a guaranteed rate. X21 retains its own SDK bandwidth policy.
+The CX485 starts at 5 MHz. After association the VRX requests 20 MHz in
+Auto, limited by AR_BW_VAL (gears 2 to 5 select 5, 10, 20 and 40 MHz).
+Five seconds at MCS 8 or above with video allow another step up. Sustained
+MCS 3 or below steps down with a 30-second cooldown. Manual (AR_BW_MD=0)
+requests the saved width directly. Existing settings take precedence.
+AR_V_MAX limits encoded video in Mbit/s. A 40 MHz channel does not guarantee
+40 Mbit/s of video. X21 retains its own SDK bandwidth policy.
+
+The VRX controls both ends. After RF lock it requests manual SDK bandwidth
+control, then sends P401 stream 3 with O, H, D, 2, the requested gear and
+its bitwise complement. The AP consumes it on the radio timer (100 ms).
+The receiver gives it 150 ms before setting its own RX width. Older Lite+
+builds ignore type 2 and can still respond to the receiver's SDK request.
+Type 1 remains independent. Kestrel's separate automatic 40 MHz controller
+stays disabled so it cannot change the width behind the VRX.
+
+The air unit reports the TX gear from radio events in MAVLink link statistics.
+After 1.6 seconds without a valid report the receiver uses local RX status.
+An accepted request with traffic still at the wrong width is retried up to
+twice. The AP rolls back on lost RF after three seconds. The VRX allows
+4.5 seconds for reassociation, restores the previous width after a failed
+trial and waits one minute before trying to widen again. Continued telemetry
+at the requested width keeps a paused encoder from repeatedly narrowing the
+link. The Lite+ reports thermal camera shutdown and recovery via STATUSTEXT.
+
+For bench validation, compare the air TX width, VRX log field rx_mhz,
+measured video bitrate and RTP loss after startup and each power cycle.
+The uplink tx_gear is independent. Check the ArtLink association first,
+use active cooling and test with antennas fitted.
 
 The socket uses
 TX/RX flags without the stock encryption flag. Only use on an isolated bench.

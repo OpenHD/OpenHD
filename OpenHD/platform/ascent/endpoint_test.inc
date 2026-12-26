@@ -61,6 +61,12 @@ static int capture(const uint8_t *p, size_t n) {
         assert(m.msgid == MAVLINK_MSG_ID_TIMESYNC);
         mavlink_msg_timesync_decode(&m,&t);
         assert(t.ts1 == 24680 && t.target_system == 255 && t.target_component == 190);
+    } else if (count >= 21) {
+        assert(m.msgid == MAVLINK_MSG_ID_STATUSTEXT);
+        mavlink_statustext_t info;
+        mavlink_msg_statustext_decode(&m, &info);
+        assert(info.severity == (count == 23 ? MAV_SEVERITY_INFO : MAV_SEVERITY_WARNING));
+        assert(strstr(info.text, count == 23 ? "cleared" : "overheat"));
     } else {
         assert(m.msgid == MAVLINK_MSG_ID_TIMESYNC);
         mavlink_timesync_t s;
@@ -120,6 +126,25 @@ int openhd_test(void) {
     cap[11] = 0; cap[12] = 255;
     receive(cap, sizeof cap, NULL);
     assert(!max_mbps);
+    uint8_t width[] = {'P','4','0','1',3,0,6,'O','H','D',2,5,250};
+    for (size_t i = 0; i < sizeof width; ++i) receive(width+i, 1, NULL);
+    assert(take_width(1) == 5 && !take_width(1) && !max_mbps);
+    receive(width, sizeof width, NULL);
+    assert(!take_width(0) && !take_width(1));
+    receive(width, sizeof width, NULL);
+    width[11] = 4; width[12] = 251;
+    receive(width, sizeof width, NULL);
+    assert(take_width(1) == 4);
+    width[11] = 5; // bad complement
+    receive(width, sizeof width, NULL);
+    assert(!take_width(1));
+    for (int gear = 0; gear < 256; ++gear) {
+        width[11] = gear;
+        width[12] = 255 - gear;
+        receive(width, sizeof width, NULL);
+        assert(take_width(1) == (gear >= 2 && gear <= 5 ? gear : 0));
+    }
+    puts("PASS ArtLink split width commands, coalescing, disconnect and gear validation");
     encoded = 1500000;
     video_packets = 1000;
     report_stats(500, 10, 5, 34509, 14, 24156);
@@ -137,6 +162,15 @@ int openhd_test(void) {
     n = frame(buf,&request);
     receive(buf,n,NULL);
     assert(count == 21);
+    report_camera_heat(0, 0);
+    report_camera_heat(1, 200);
+    report_camera_heat(1, 400);
+    assert(count == 22);
+    report_camera_heat(1, 15200);
+    report_camera_heat(0, 15400);
+    report_camera_heat(0, 15600);
+    assert(count == 24);
+    puts("PASS camera thermal pause, reminder and recovery telemetry");
     puts("PASS Lite+ health, power, resources, client ping and three parameter lists");
     puts("PASS ArtLink link, card, video and telemetry MAVLink reports");
     puts("PASS split P401 bitrate caps, invalid values and AUTO");

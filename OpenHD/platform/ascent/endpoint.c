@@ -65,6 +65,20 @@ static uint32_t last_camera;
 static int max_mbps;
 static uint32_t last_cap;
 
+// P401 type 2 asks for the AP video TX gear, not a bitrate. The radio
+// timer drains this mailbox so the SDK receive callback never waits for
+// an ioctl on the same connection. Coalesce successive menu updates.
+static atomic_int pending_width;
+static int take_width(int connected) {
+    int gear = atomic_exchange(&pending_width, 0);
+    return connected ? gear : 0;
+}
+
+void openhd_width_tick(int connected) {
+    int gear = take_width(connected);
+    if (gear) radio_bandwidth_request(gear);
+}
+
 static void set_cap(int mbps) {
     if (mbps != max_mbps) {
         max_mbps = mbps;
@@ -110,6 +124,27 @@ int openhd_video(const uint8_t *data, size_t size, const uint8_t *h) {
         last_camera = now;
     }
     return hevc_slice(data, size, pts, h[KA_H_SLICE] & KA_SLICE_LAST, video_batch);
+}
+
+// The radio stays up when Kestrel stops an overheated camera. Report the
+// actual protection state, including to a ground that joined during a pause.
+static void report_camera_heat(int hot, uint32_t now) {
+    static int paused;
+    static uint32_t last;
+    if (paused == hot && (!hot || now - last < 15000)) return;
+    paused = hot;
+    last = now;
+    mavlink_statustext_t status = {
+        .severity = hot ? MAV_SEVERITY_WARNING : MAV_SEVERITY_INFO
+    };
+    snprintf(status.text, sizeof status.text, "%s",
+             hot ? "Lite+ camera paused: overheat. Check cooling."
+                 : "Lite+ camera thermal pause cleared.");
+    mavlink_message_t m;
+    pthread_mutex_lock(&tx);
+    mavlink_msg_statustext_encode(AIR_ID, COMPONENT, &m, &status);
+    send_message(&m);
+    pthread_mutex_unlock(&tx);
 }
 
 static void announce(int version) {
@@ -183,10 +218,14 @@ static void receive(const uint8_t *p, uint32_t n, void *arg) {
         if (remaining) {
             if (is_control) {
                 control[sizeof control - remaining] = b;
-                if (remaining == 1 && !memcmp(control, "OHD\1", 4) &&
-                    control[4] <= 40 && (control[4] ^ control[5]) == 255) {
-                    set_cap(control[4]);
-                    last_cap = now;
+                if (remaining == 1 && !memcmp(control, "OHD", 3) &&
+                    (control[4] ^ control[5]) == 255) {
+                    if (control[3] == 1 && control[4] <= 40) {
+                        set_cap(control[4]);
+                        last_cap = now;
+                    } else if (control[3] == 2 && control[4] >= 2 && control[4] <= 5) {
+                        atomic_store(&pending_width, control[4]);
+                    }
                 }
             } else if (mavlink_parse_char(1, b, &msg, &status)) {
                 rx_bytes += mavlink_msg_get_send_buffer_length(&msg);
@@ -211,7 +250,7 @@ static void receive(const uint8_t *p, uint32_t n, void *arg) {
     }
 }
 
-extern volatile int r_bw_cur; // Kestrel's BB bandwidth event, gears 0..5
+extern atomic_int r_bw_cur; // Kestrel's BB bandwidth event, gears 0..5
 static uint32_t per_second(uint32_t count, uint32_t ms) {
     return (uint64_t)count * 1000 / ms;
 }
@@ -284,6 +323,7 @@ static void *periodic(void *unused) {
                 last = now;
             }
             if (tick % 2 == 0) send_system(atomic_load(&shared.cpu_temp_x100), radio_batt_mv());
+            report_camera_heat(atomic_load(&shared.camera_hot), now);
             announce(tick++ % 4 == 0);
         }
         else tick = 0;

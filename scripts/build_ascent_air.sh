@@ -20,6 +20,9 @@ mkdir ar ka
 tar xf "$inputs/ar.tar" -C ar
 tar xf "$inputs/ka.tar" -C ka
 patch -d ka -p1 --fuzz=0 < "$src/kestrel.patch"
+gcc -std=gnu11 -Wall -Wextra -Werror -Ika/src "$src/test_air_bandwidth.c" \
+  ka/src/radio/bandwidth.c -o test_air_bandwidth
+./test_air_bandwidth
 mav=$root/OpenHD/ohd_telemetry/lib/mavlink-headers/mavlink/v2.0
 g++ -std=c++17 -Wno-address-of-packed-member -I"$mav" -I"$root/OpenHD/ohd_common/inc" \
     -I"$root/OpenHD/ohd_telemetry/src" "$src/release.cpp" -o release

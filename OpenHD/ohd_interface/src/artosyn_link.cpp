@@ -1372,6 +1372,11 @@ void ArtosynLink::update_link_stats() {
   if (!first_sample) {
     (void)read_mcs_throughput(&tx_tp_th, &rx_tp_th, ascent ? &rx_mcs : nullptr);
   }
+  if (ascent && have_metrics && link_state == BB_LINK_STATE_CONNECT) {
+    const int air_gear = openhd::LinkActionHandler::instance().ascent_width(
+        openhd::util::steady_clock_time_epoch_ms());
+    if (air_gear >= 2) rx_bw = air_gear;
+  }
   const int video_mcs = rx_mcs - static_cast<int>(BB_PHY_MCS_0);
   // Prefer the vendor MCS throughput ceiling. Physical throughput is a safe
   // fallback; current/real traffic is deliberately not used for control.
@@ -1384,8 +1389,9 @@ void ArtosynLink::update_link_stats() {
   }
   if (have_metrics) {
     stats.monitor_mode_link.curr_tx_mcs_index = clamp_uint8(tx_mcs);
+    const int video_gear = ascent ? rx_bw : bw;
     stats.monitor_mode_link.curr_tx_channel_w_mhz =
-        clamp_uint8(bandwidth_enum_to_mhz(ascent && rx_bw >= 2 && rx_bw <= 5 ? rx_bw : bw));
+        clamp_uint8(bandwidth_enum_to_mhz(video_gear));
     // CX485 RX status can read 2100 MHz while the link is at 5839 MHz.
     // Use the TX channel like Kestrel's ar8030_link_stats.cpp.
     const int tx_mhz = tx_freq_khz > 0 ? tx_freq_khz / 1000 : 0;
@@ -1440,17 +1446,36 @@ void ArtosynLink::update_link_stats() {
     const bool video = d_rx_packets > d_rx_tele_packets;
     {
       std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
-      const int gear = m_ascent_bandwidth.tick(now_ms, link_connected, video,
-                                               video_mcs, rx_bw);
+      const int gear = m_ascent_bandwidth.tick(
+          now_ms, link_connected, video, video_mcs, rx_bw, d_rx_tele_packets > 0);
       if (gear >= 0) {
+        // OpenHD owns adaptation on this profile. Ask the SDK for manual
+        // control after RF lock, even when OpenHD's policy is automatic.
+        bb_set_bandwidth_mode_t mode{};
+        mode.slot = static_cast<uint8_t>(m_cfg.slot);
+        mode.mode = 0;
+        const int mode_rc =
+            bb_ioctl_ex(m_dev, BB_SET_BANDWIDTH_MODE, &mode, nullptr, 500);
+        // P401 control 2 asks the AP to change its video TX first. Older
+        // Lite+ builds ignore it and still support the local RX request.
+        if (m_shared_socket && m_telemetry_fd >= 0) {
+          const uint8_t cmd[] = {'O','H','D',2,static_cast<uint8_t>(gear),
+                                 static_cast<uint8_t>(~gear)};
+          if (write_stream_packet(m_telemetry_fd, 3, cmd, sizeof(cmd)) > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+          }
+        }
         bb_set_bandwidth_t req{};
         req.slot = static_cast<uint8_t>(m_cfg.slot);
         req.dir = BB_DIR_RX;
         req.bandwidth = static_cast<uint8_t>(gear);
         const int rc = bb_ioctl_ex(m_dev, BB_SET_BANDWIDTH, &req, nullptr, 500);
-        m_ascent_bandwidth.result(now_ms, gear, rc);
-        m_console->info("CX485 width request gear={} rc={} rx_mcs={} video={}",
-                        gear, rc, video_mcs, video);
+        m_ascent_bandwidth.result(openhd::util::steady_clock_time_epoch_ms(),
+                                  gear, rc);
+        m_console->info(
+            "CX485 width request={}MHz before={}MHz mode_rc={} rc={} rx_mcs={} video={}",
+            bandwidth_enum_to_mhz(gear), bandwidth_enum_to_mhz(rx_bw),
+            mode_rc, rc, video_mcs, video);
       }
     }
     if (!link_connected) m_last_ascent_cap_ms = 0;
@@ -1588,14 +1613,15 @@ void ArtosynLink::update_link_stats() {
     m_console->info(
         "Artosyn diag: rx_ok={} metrics={} role={} mode={} sync={} "
         "sync_master={} cfg_sbmp=0x{:x} rt_sbmp=0x{:x} pair={} peer={} "
-        "tx_mcs={} rx_mcs={} bw={} tx_real_kbit={} rx_real_kbit={} "
+        "tx_mcs={} rx_mcs={} tx_gear={} rx_mhz={} tx_real_kbit={} rx_real_kbit={} "
         "tx_phy_kbit={} rx_phy_kbit={} tx_tp_th={} rx_tp_th={} snr_raw={} "
         "snr_db={} quality_raw={} quality_bar={} gain_a={} gain_b={} tx_bps={} "
         "rx_bps={} tx_pps={} rx_pps={} tx_tele_bps={} rx_tele_bps={} "
         "video_fd={} tele_fd={}",
         rx_ok ? "yes" : "no", have_metrics ? "yes" : "no", role, mode,
         sync_mode, sync_master, cfg_sbmp, rt_sbmp, pair_state, peer_mac,
-        tx_mcs, rx_mcs, bw, tx_real_tp, rx_real_tp, tx_phy_tp, rx_phy_tp,
+        tx_mcs, rx_mcs, bw, bandwidth_enum_to_mhz(rx_bw),
+        tx_real_tp, rx_real_tp, tx_phy_tp, rx_phy_tp,
         tx_tp_th, rx_tp_th, quality_snr_linear,
         quality_snr_db.value_or(-128), instantaneous_quality_percent,
         reported_quality_percent, quality_gain_a, quality_gain_b, tx_bps,
