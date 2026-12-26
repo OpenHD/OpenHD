@@ -16,6 +16,8 @@ constexpr uint8_t SBUS_END_BYTE = 0x00;
 constexpr int SBUS_FRAME_SIZE = 25;
 constexpr int SBUS_BAUDRATE = 100000;
 constexpr int SBUS_DEFAULT_VALUE = 1500;
+// Channels 17/18 are single bits on the wire: on above the PWM midpoint.
+constexpr uint16_t SBUS_DIGITAL_THRESHOLD_PWM = 1500;
 constexpr int SBUS_STALE_TIMEOUT_MS = 500;
 
 static std::string last_errno() { return std::string(strerror(errno)); }
@@ -75,7 +77,9 @@ void SbusOutput::update_channels(const std::array<uint16_t, 18>& channels) {
   std::lock_guard<std::mutex> guard(m_mutex);
   for (size_t i = 0; i < m_channels.size(); ++i) {
     const uint16_t val = channels[i];
-    if (val == 0 || val == UINT16_MAX) {
+    // RC_CHANNELS_OVERRIDE uses 0, UINT16_MAX and (channels 9-18 only)
+    // UINT16_MAX - 1 for "ignore" / "release". None of them is a PWM value.
+    if (val == 0 || val >= UINT16_MAX - 1) {
       continue;
     }
     m_channels[i] = val;
@@ -186,8 +190,8 @@ std::array<uint8_t, SBUS_FRAME_SIZE> SbusOutput::build_frame(
   frame[22] = static_cast<uint8_t>(ch[15] >> 3);
 
   uint8_t flags = 0;
-  if (channels[16] > 1024) flags |= 1 << 0;
-  if (channels[17] > 1024) flags |= 1 << 1;
+  if (channels[16] > SBUS_DIGITAL_THRESHOLD_PWM) flags |= 1 << 0;
+  if (channels[17] > SBUS_DIGITAL_THRESHOLD_PWM) flags |= 1 << 1;
   if (stale) {
     flags |= 1 << 2;
     flags |= 1 << 3;
