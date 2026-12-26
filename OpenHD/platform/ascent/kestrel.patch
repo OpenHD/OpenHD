@@ -26,10 +26,15 @@
      }
 --- a/src/radio/client.c
 +++ b/src/radio/client.c
-@@ -77,7 +77,7 @@
+@@ -77,7 +77,12 @@
      s->rx_arg = rx_arg;
      if (ensure_connected()) return -1;
      bb_sock_opt_t opt = { tx_buf, rx_buf };
++    // The shared data port carries complete OpenHD batches up to 16 KiB.
++    if (bb_port == 3) {
++        opt.tx_buf_size = 40000;
++        opt.rx_buf_size = 60000;
++    }
 -    int fd = bb_socket_open(bb_dev, slot, (uint32_t)bb_port, 0x23, &opt);   // stock's flags
 +    int fd = bb_socket_open(bb_dev, slot, (uint32_t)bb_port, bb_port == 3 ? 0x03 : 0x23, &opt);
      if (fd < 0) {

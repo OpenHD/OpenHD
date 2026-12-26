@@ -9,6 +9,7 @@
 #include "radio/radio.h"
 #include <openhd/mavlink.h>
 #include "ohd_wire.h"
+#include <arlink.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,6 +18,15 @@
 #define COMPONENT MAV_COMP_ID_ONBOARD_COMPUTER
 static pthread_mutex_t tx = PTHREAD_MUTEX_INITIALIZER;
 static int (*output)(const uint8_t *, size_t);
+
+static void write_result(int fd, uint32_t len, int32_t taken, uint64_t ns, void *user) {
+    (void)fd;
+    (void)user;
+    static unsigned errors;
+    if (taken <= 0 && errors++ % 32 == 0)
+        fprintf(stderr, "OpenHD: port 3 write size=%u status=%d elapsed_us=%u\n",
+                len, taken, (unsigned)(ns / 1000));
+}
 
 static int write_radio(const uint8_t *p, size_t n) {
     return bbc_write_async(&radio_video, p, n, 1, 100);
@@ -41,7 +51,7 @@ static size_t frame(uint8_t *p, const mavlink_message_t *msg) {
 static void send_message(mavlink_message_t *msg) {
     uint8_t wire[MAVLINK_MAX_PACKET_LEN + 14];
     size_t n = frame(wire, msg);
-    if (output(wire, n)) fprintf(stderr, "OpenHD: radio write failed\n");
+    output(wire, n);
 }
 
 static uint32_t last_camera;
@@ -151,6 +161,7 @@ static void *periodic(void *unused) {
 int openhd_start(void) {
     pthread_t thread;
     output = write_radio;
+    arlink_socket_on_write(radio_video.fd, write_result, NULL);
     bbc_set_rx(&radio_video, receive, NULL);
     if (pthread_create(&thread, NULL, periodic, NULL)) return -1;
     pthread_detach(thread);
