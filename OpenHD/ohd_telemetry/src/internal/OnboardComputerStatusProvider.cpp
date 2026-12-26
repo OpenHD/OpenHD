@@ -25,6 +25,8 @@
 
 #include <set>
 
+#include "ascent_supply.hpp"
+
 #include "onboard_computer_status.hpp"
 #include "onboard_computer_status_rpi.hpp"
 #include "openhd_action_handler.h"
@@ -172,6 +174,10 @@ void OnboardComputerStatusProvider::calculate_cpu_usage_until_terminate() {
 }
 
 void OnboardComputerStatusProvider::calculate_other_until_terminate() {
+  // Older VRX images already ship the board-specific service and keypad.
+  const bool ascent = OHDFilesystemUtil::exists("/etc/openhd/ascent-vrx-pro") ||
+      (OHDFilesystemUtil::exists("/usr/local/sbin/vrx-keys") &&
+       OHDFilesystemUtil::exists("/etc/systemd/system/vrx-board.service"));
   auto details_updated = std::chrono::steady_clock::time_point{};
   while (!terminate) {
     std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -212,6 +218,9 @@ void OnboardComputerStatusProvider::calculate_other_until_terminate() {
       float current = roundf(m_ina_219.current() * 1000) / 1000;
       curr_ina219_voltage = static_cast<int>(voltage);
       curr_ina219_current = static_cast<int>(current);
+    } else if (ascent) {
+      curr_ina219_voltage = openhd::read_ascent_supply_mv();
+      curr_ina219_current = -1;
     } else if (OHDFilesystemUtil::exists(
                    "/sys/class/power_supply/BAT1/capacity") ||
                OHDFilesystemUtil::exists(
@@ -360,6 +369,10 @@ void OnboardComputerStatusProvider::calculate_other_until_terminate() {
             0;  // Measured current, no charge status
         m_power_status.battery_percent =
             0;  // Not available via INA219 directly usually
+      } else if (ascent) {
+        m_power_status = {};
+        if (curr_ina219_voltage > 0) m_power_status.voltage_mv = curr_ina219_voltage;
+        m_power_status.current_ma = -1;  // Voltage-only sensor.
       } else {
         // Battery percent from sysfs
         m_power_status.battery_percent =
