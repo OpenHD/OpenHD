@@ -25,16 +25,18 @@ class SbusOutput {
   void configure(const Options& options);
   void update_channels(const std::array<uint16_t, 18>& channels);
 
+  // Public for unit tests, neither needs an open port.
+  std::array<uint16_t, 18> get_channels_copy();
+  static std::array<uint8_t, 25> build_frame(
+      const std::array<uint16_t, 18>& channels, bool stale);
+
  private:
   void start();
   void stop();
   void loop();
   bool open_port();
   void close_port();
-  static std::array<uint8_t, 25> build_frame(
-      const std::array<uint16_t, 18>& channels, bool stale);
   static uint16_t map_pwm_to_sbus(uint16_t pwm);
-  std::array<uint16_t, 18> get_channels_copy();
 
  private:
   std::shared_ptr<spdlog::logger> m_console;

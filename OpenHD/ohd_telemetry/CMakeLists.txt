@@ -172,6 +172,12 @@ target_link_libraries(test_onboard_computer_status_read_stuff OHDTelemetryLib)
 add_executable(test_joystick_reader test/test_joystick_reader.cpp)
 target_link_libraries(test_joystick_reader OHDTelemetryLib)
 
+add_executable(test_sbus_output test/test_sbus_output.cpp
+        ../ohd_common/src/config_paths.cpp)
+target_link_libraries(test_sbus_output OHDTelemetryLib)
+target_compile_options(test_sbus_output PRIVATE -UNDEBUG)
+add_test(NAME sbus_output COMMAND test_sbus_output)
+
 add_executable(test_parameter_reapply test/test_parameter_reapply.cpp)
 add_executable(test_legacy_radio_settings test/test_legacy_radio_settings.cpp)
 target_link_libraries(test_legacy_radio_settings OHDTelemetryLib)
