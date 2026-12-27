@@ -165,7 +165,7 @@ jobs:
           if ($env:SIGNING_POLICY -eq 'test-signing' -and [string]::IsNullOrWhiteSpace($env:TEST_CERTIFICATE_BASE64)) {
             throw 'Missing required variable for test signing: SIGNPATH_TEST_CERTIFICATE_BASE64'
           }
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: openhd-gui-windows
           path: out/gui-windows-package
