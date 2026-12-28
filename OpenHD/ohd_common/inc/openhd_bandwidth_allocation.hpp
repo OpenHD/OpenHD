@@ -18,7 +18,8 @@ enum class Transport : uint8_t {
   Uart = 3,
   Microhard = 4,
   Artosyn = 5,
-  Lte = 6
+  Lte = 6,
+  Wave = 7
 };
 // A link instance identifies one physical/logical transport. Separate WiFi
 // radios can share a transport type without sharing a capacity or history.

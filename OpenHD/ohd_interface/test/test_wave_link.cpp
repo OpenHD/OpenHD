@@ -9,7 +9,9 @@ int main(int argc, char** argv) {
   std::condition_variable changed;
   unsigned mask = 0;
   bool invalid = false;
+  std::atomic<uint32_t> rate{0};
   WaveLink link(argv[1], air);
+  if (air) link.start_smartlink(1000, 9000, [&](uint32_t n) { rate = n; });
   auto check = [&](unsigned s, const uint8_t* d, size_t n) {
     std::lock_guard<std::mutex> guard(m);
     if (n != 80 + s || !std::all_of(d, d + n, [s](auto x) { return x == s; }))
@@ -51,5 +53,26 @@ int main(int argc, char** argv) {
                              [&] { return mask == (air ? 37u : 62u); });
   std::cout << "RX mask=" << mask << " rejected=" << link.drops()
             << " bad payload=" << invalid << std::endl;
+  guard.unlock();
+  if (air) {
+    for (int i = 0; i < 30; ++i) {
+      auto r = link.measurements();
+      if (r[0].profile == 1 && r[1].profile == 1 && r[0].expected &&
+          r[1].expected) {
+        std::cout << "feedback " << r[0].expected << " " << r[1].expected
+                  << std::endl;
+        break;
+      }
+      if (i == 29) return 4;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  } else
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  if (air) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(140));
+    std::cout << "recommended " << rate.load() << std::endl;
+    if (rate < 1000 || rate > 9000) return 5;
+  }
+  guard.lock();
   return ok && !invalid && link.video_crypto_generation() != 0 ? 0 : 3;
 }

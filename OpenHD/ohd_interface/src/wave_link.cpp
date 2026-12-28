@@ -112,6 +112,7 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
 void WaveLink::cleanup() {
   active = false;
   if (control >= 0) shutdown(control, SHUT_RDWR);
+  if (controller.joinable()) controller.join();
   if (worker.joinable()) worker.join();
   if (map) munmap(map, stride * 12);
   for (auto f : fd)
@@ -206,13 +207,110 @@ void WaveLink::drain(unsigned s) {
     __atomic_store_n(counter(r, true), ++t, __ATOMIC_RELEASE);
   }
 }
+std::array<wave::Measurement, 2> WaveLink::measurements() const {
+  std::lock_guard<std::mutex> guard(report_lock);
+  return active ? reports : std::array<wave::Measurement, 2>{};
+}
+void WaveLink::read_reports() {
+  uint8_t bytes[72];
+  require(recv(control, bytes, sizeof bytes, MSG_TRUNC | MSG_DONTWAIT) ==
+              sizeof bytes &&
+          !memcmp(bytes, "WLINK/1", 8) &&
+          get<uint64_t>(bytes + 8) == generation);
+  auto at = get<uint64_t>(bytes + 16);
+  require(at <= clock_ns() / 1000);
+  std::lock_guard<std::mutex> guard(report_lock);
+  for (unsigned i = 0; i < reports.size(); ++i) {
+    auto b = bytes + 24 + i * 24;
+    auto age = get<uint32_t>(b + 20);
+    require(age <= at && get<uint32_t>(b + 16) <= get<uint32_t>(b + 12));
+    reports[i] = {get<uint32_t>(b),      get<uint32_t>(b + 4),
+                  get<uint32_t>(b + 8),  get<uint32_t>(b + 12),
+                  get<uint32_t>(b + 16), at - age};
+  }
+}
+// Single call by the owner after route registration. Encoder callbacks
+// may block and must never run on the media/RC worker.
+void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
+                               std::function<void(uint32_t)> recommend) {
+  require(air && !controller.joinable() && recommend);
+  wave::SmartLink initial(1, minimum, minimum + (maximum - minimum) / 2,
+                          maximum);
+  controller = std::thread(
+      [this, initial, minimum, maximum, recommend = std::move(recommend)]() {
+        std::array<wave::SmartLink, 2> loops{initial, initial};
+        std::array<uint64_t, 2> sequence{};
+        std::array<uint64_t, 2> last_sample{};
+        auto start = clock_ns() / 1000;
+        uint32_t previous = minimum + (maximum - minimum) / 2;
+        while (active) {
+          auto r = measurements();
+          auto now = clock_ns() / 1000;
+          bool sample = false;
+          uint32_t rate = maximum;
+          for (unsigned i = 0; i < 2; ++i) {
+            unsigned stream = 1 + 2 * i;
+            uint64_t submitted;
+            {
+              std::lock_guard<std::mutex> guard(locks[stream]);
+              submitted = sequences[stream];
+            }
+            bool sending = submitted != sequence[i];
+            sequence[i] = submitted;
+            bool valid = r[i].fresh(now) && r[i].expected;
+            if (valid) last_sample[i] = r[i].received_us;
+            if (!last_sample[i] && now - start < 600000 && !valid) continue;
+            // A live return path can report empty windows even while
+            // all forward video is lost. Count those only when sending.
+            bool outage =
+                sending && now - std::max(start, last_sample[i]) >= 600000;
+            if (!valid && !outage && !r[i].fresh(now)) continue;
+            auto current =
+                loops[i].update(outage ? wave::Measurement{} : r[i], now);
+            if (valid || outage) {
+              rate = std::min(rate, current);
+              sample = true;
+            }
+          }
+          if (sample) previous = rate;
+          try {
+            recommend(previous);
+          } catch (...) {
+            ++rejected;
+            return;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+      });
+}
 void WaveLink::run() {
   try {
+    bool pending = false;
+    uint64_t next = 0;
     while (active) {
+      int timeout = -1;
+      if (air && !pending) {
+        auto now = clock_ns();
+        if (now >= next) {
+          auto n = send(control, "LINK/1", 6, MSG_NOSIGNAL | MSG_DONTWAIT);
+          if (n == 6)
+            pending = true;
+          else
+            require(n < 0 && errno == EAGAIN);
+          next = now + 100000000;
+        }
+        if (!pending) timeout = int((next - now + 999999) / 1000000);
+      }
       pollfd f[2]{{control, POLLIN, 0}, {fd[2], POLLIN, 0}};
-      int rc = poll(f, 2, -1);
+      int rc = poll(f, 2, timeout);
       if (rc < 0 && errno == EINTR) continue;
-      if (rc <= 0 || f[0].revents || f[1].revents != POLLIN) break;
+      if (rc < 0 || (f[0].revents & ~POLLIN) || (f[1].revents & ~POLLIN)) break;
+      if (f[0].revents & POLLIN) {
+        require(pending);
+        read_reports();
+        pending = false;
+      }
+      if (!(f[1].revents & POLLIN)) continue;
       eventfd_t n;
       require(eventfd_read(fd[2], &n) == 0);
       for (unsigned s : {0, 2, 1, 4, 3, 5}) drain(s);

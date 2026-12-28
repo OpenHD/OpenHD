@@ -23,6 +23,8 @@
 
 #include "ohd_interface.h"
 #include "wave_link.h"
+#include <charconv>
+#include <stdexcept>
 #include <cstdlib>
 #include "wifi_card_recovery.h"
 
@@ -111,6 +113,24 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
   if (const char* name = std::getenv("OPENHD_WAVE_SOCKET"); name && *name) {
     auto link = std::make_shared<WaveLink>(name, m_profile.is_air);
     m_multi_link->add_link("WAVE", link);
+    // Only the owner can supply a tested ceiling for the fixed RF profile.
+    if (const char* cap = std::getenv("OPENHD_WAVE_MAX_KBITS");
+        m_profile.is_air && cap && *cap) {
+      const auto end = cap + std::char_traits<char>::length(cap);
+      unsigned limit = 0;
+      auto parsed = std::from_chars(cap, end, limit);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || limit < 1000 ||
+          limit > openhd::bandwidth::kMaximumEncoderPoolKbits)
+        throw std::invalid_argument("invalid OPENHD_WAVE_MAX_KBITS");
+      link->start_smartlink(1000, limit, [](uint32_t rate) {
+        auto& actions = openhd::LinkActionHandler::instance();
+        openhd::LinkActionHandler::LinkBitrateInformation info{};
+        info.transport = openhd::bandwidth::Transport::Wave;
+        info.recommended_encoder_bitrate_kbits = int(rate);
+        info.dynamic_enabled = actions.video_auto_bitrate_enabled();
+        actions.action_request_bitrate_change_handle(info);
+      });
+    }
     openhd::LinkActionHandler::instance().set_primary_link_type(
         openhd::LinkActionHandler::PRIMARY_LINK_WAVE);
     return;

@@ -5,11 +5,14 @@
 #include <thread>
 
 #include "openhd_link.hpp"
+#include "wave_smartlink.h"
 
 class WaveLink final : public OHDLink {
  public:
   WaveLink(const std::string& name, bool air);
   ~WaveLink() override;
+  void start_smartlink(uint32_t minimum, uint32_t maximum,
+                       std::function<void(uint32_t)> recommend);
   void transmit_telemetry_data(TelemetryTxPacket packet) override;
   void transmit_video_data(int camera,
                            const openhd::FragmentedVideoFrame& frame) override;
@@ -22,7 +25,12 @@ class WaveLink final : public OHDLink {
   void on_update(std::function<void(const uint8_t*, size_t)> cb);
   uint64_t drops() const { return rejected.load(); }
 
+  std::array<wave::Measurement, 2> measurements() const;
+
  private:
+  mutable std::mutex report_lock;
+  std::array<wave::Measurement, 2> reports{};
+  void read_reports();
   bool submit(unsigned stream, const std::vector<uint8_t>& data);
   void drain(unsigned stream);
   void run();
@@ -41,5 +49,5 @@ class WaveLink final : public OHDLink {
   std::array<uint64_t, 6> sequences{};
   std::mutex update_lock;
   std::function<void(const uint8_t*, size_t)> update;
-  std::thread worker;
+  std::thread worker, controller;
 };

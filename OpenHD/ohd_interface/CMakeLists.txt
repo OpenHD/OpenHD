@@ -476,3 +476,8 @@ add_executable(test_ascent_bandwidth test/test_ascent_bandwidth.cpp)
 target_include_directories(test_ascent_bandwidth PRIVATE inc)
 target_compile_options(test_ascent_bandwidth PRIVATE -UNDEBUG)
 add_test(NAME test_ascent_bandwidth COMMAND test_ascent_bandwidth)
+
+add_executable(test_wave_smartlink test/test_wave_smartlink.cpp)
+target_include_directories(test_wave_smartlink PRIVATE inc ../ohd_common/inc)
+target_compile_options(test_wave_smartlink PRIVATE -UNDEBUG)
+add_test(NAME test_wave_smartlink COMMAND test_wave_smartlink)
