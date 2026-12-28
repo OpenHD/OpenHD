@@ -183,6 +183,12 @@ struct XCamera {
   std::string cam_type_as_verbose_string() const {
     return x_cam_type_to_string(camera_type);
   }
+  // Only Wave's automatic allocation can request the tested native
+  // Zero 3W MPP ceiling. Manual and other transport limits stay intact.
+  [[nodiscard]] int allocation_limit_kbits(int platform, bool wave_auto) const {
+    if (wave_auto && uses_zero3w_native_mpp(platform)) return 40000;
+    return get_max_video_bitrate_kbits(platform);
+  }
   bool is_camera_type_usb_infiray() const {
     return camera_type == X_CAM_TYPE_USB_INFIRAY ||
            camera_type == X_CAM_TYPE_USB_INFIRAY_T2 ||

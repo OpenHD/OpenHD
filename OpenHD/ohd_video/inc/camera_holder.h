@@ -421,6 +421,10 @@ class CameraHolder :
     return m_camera.get_max_video_bitrate_kbits(
         OHDPlatform::instance().platform_type);
   }
+  [[nodiscard]] int allocation_limit_kbits(bool wave_auto) const {
+    return m_camera.allocation_limit_kbits(OHDPlatform::instance().platform_type,
+                                           wave_auto);
+  }
   [[nodiscard]] int clamp_video_bitrate_kbits(int bitrate_kbits) const {
     return std::clamp(bitrate_kbits, 1000,
                       get_max_video_bitrate_kbits());

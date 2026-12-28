@@ -2621,11 +2621,14 @@ int RockchipMppStream::recording_setting() const {
 
 void RockchipMppStream::handle_change_bitrate_request(
     openhd::LinkActionHandler::LinkBitrateInformation lb) {
-  m_impl->requested_bitrate_kbits = m_camera_holder->clamp_video_bitrate_kbits(
+  const bool wave_auto = lb.automatic_allocation &&
+      lb.transport == openhd::bandwidth::Transport::Wave;
+  m_impl->requested_bitrate_kbits = std::clamp(
       lb.is_link_capacity_limit && !lb.automatic_allocation
           ? std::min(lb.recommended_encoder_bitrate_kbits,
                      m_camera_holder->get_settings().h26x_bitrate_kbits)
-          : lb.recommended_encoder_bitrate_kbits);
+          : lb.recommended_encoder_bitrate_kbits,
+      1000, m_camera_holder->allocation_limit_kbits(wave_auto));
   openhd::LinkActionHandler::instance().set_cam_info_bitrate(
       m_camera_holder->get_camera().index,
       static_cast<uint16_t>(m_impl->requested_bitrate_kbits.load()));

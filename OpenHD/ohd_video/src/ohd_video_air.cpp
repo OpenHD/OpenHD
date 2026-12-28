@@ -650,7 +650,8 @@ void OHDVideoAir::apply_bandwidth_allocation(openhd::LinkActionHandler::LinkBitr
     const bool controllable = info.supports_variable_bitrate != 0;
     // The saved manual bitrate does not cap automatic link allocation.
     // It is used only when dynamic bitrate is disabled.
-    const auto maximum = stream->m_camera_holder->get_max_video_bitrate_kbits();
+    const auto maximum = stream->m_camera_holder->allocation_limit_kbits(
+        transport == Transport::Wave);
     consumers.push_back({i, transport, Priority::Media, controllable ? Control::Dynamic : Control::Fixed,
         active, bool(usage) && measured(i + 1) > 0, measured(i + 1),
         stream->minimum_link_bitrate_kbits(), maximum, i == 0 ? primary_percent : 100 - primary_percent,

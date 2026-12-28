@@ -234,15 +234,14 @@ void WaveLink::read_reports() {
 void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
                                std::function<void(uint32_t)> recommend) {
   require(air && !controller.joinable() && recommend);
-  wave::SmartLink initial(1, minimum, minimum + (maximum - minimum) / 2,
-                          maximum);
+  wave::SmartLink initial(1, minimum,
+                          wave::SmartLink::startup(minimum, maximum), maximum);
   controller = std::thread(
       [this, initial, minimum, maximum, recommend = std::move(recommend)]() {
         std::array<wave::SmartLink, 2> loops{initial, initial};
         std::array<uint64_t, 2> sequence{};
-        std::array<uint64_t, 2> last_sample{};
-        auto start = clock_ns() / 1000;
-        uint32_t previous = minimum + (maximum - minimum) / 2;
+        std::array<wave::Activity, 2> activity{};
+        uint32_t previous = wave::SmartLink::startup(minimum, maximum);
         while (active) {
           auto r = measurements();
           auto now = clock_ns() / 1000;
@@ -258,12 +257,7 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
             bool sending = submitted != sequence[i];
             sequence[i] = submitted;
             bool valid = r[i].fresh(now) && r[i].expected;
-            if (valid) last_sample[i] = r[i].received_us;
-            if (!last_sample[i] && now - start < 600000 && !valid) continue;
-            // A live return path can report empty windows even while
-            // all forward video is lost. Count those only when sending.
-            bool outage =
-                sending && now - std::max(start, last_sample[i]) >= 600000;
+            bool outage = activity[i].outage(now, sending, r[i]);
             if (!valid && !outage && !r[i].fresh(now)) continue;
             auto current =
                 loops[i].update(outage ? wave::Measurement{} : r[i], now);

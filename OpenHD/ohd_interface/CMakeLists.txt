@@ -481,3 +481,7 @@ add_executable(test_wave_smartlink test/test_wave_smartlink.cpp)
 target_include_directories(test_wave_smartlink PRIVATE inc ../ohd_common/inc)
 target_compile_options(test_wave_smartlink PRIVATE -UNDEBUG)
 add_test(NAME test_wave_smartlink COMMAND test_wave_smartlink)
+
+# Shielded two-board fixture. Requires a prepared Wave service and a lab issuer.
+add_executable(wave_bench EXCLUDE_FROM_ALL test/wave_bench.cpp)
+target_link_libraries(wave_bench PRIVATE OHDInterfaceLib)

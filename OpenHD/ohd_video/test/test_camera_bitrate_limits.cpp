@@ -6,6 +6,7 @@ int main() {
   camera.index = 0;
   camera.camera_type = X_CAM_TYPE_RPI_LIBCAMERA_RPIF_V3_IMX708;
   assert(camera.get_max_video_bitrate_kbits(X_PLATFORM_TYPE_RPI_4) == 25000);
+  assert(camera.allocation_limit_kbits(X_PLATFORM_TYPE_RPI_4, true) == 25000);
   assert(camera.get_max_video_bitrate_kbits(X_PLATFORM_TYPE_RPI_CM4) == 25000);
   assert(camera.get_max_video_bitrate_kbits(X_PLATFORM_TYPE_RPI_5) == 30000);
   camera.index = 1;
@@ -20,6 +21,8 @@ int main() {
     camera.camera_type = type;
     assert(camera.uses_zero3w_native_mpp(zero3w));
     assert(camera.get_max_video_bitrate_kbits(zero3w) == 25000);
+    assert(camera.allocation_limit_kbits(zero3w, false) == 25000);
+    assert(camera.allocation_limit_kbits(zero3w, true) == 40000);
     assert(!camera.uses_zero3w_native_mpp(X_PLATFORM_TYPE_ROCKCHIP_RK3566_RADXA_CM3));
   }
   const auto imx415_mode = camera.get_default_resolution_fps();
