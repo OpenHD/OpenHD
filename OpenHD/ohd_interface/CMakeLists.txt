@@ -14,25 +14,11 @@ set(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/modules" ${CMAKE_MODULE_PATH})
 # Only needed when we build this submodule manually
 add_subdirectory(../ohd_common commonlib EXCLUDE_FROM_ALL)
 
-option(OPENHD_ENABLE_DEVOURER
-       "Use OpenIPC Devourer as the default backend for supported Realtek USB radios"
-       ON)
-if(NOT OPENHD_ENABLE_DEVOURER)
-    message(FATAL_ERROR "OpenHD requires Devourer for broadcast USB radios")
-endif()
-if(OPENHD_ENABLE_DEVOURER)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/lib/devourer/CMakeLists.txt")
-        set(DEVOURER_PCIE OFF CACHE BOOL "" FORCE)
-        set(DEVOURER_LOG_MAX_LEVEL INFO CACHE STRING "" FORCE)
-        add_subdirectory(lib/devourer devourer EXCLUDE_FROM_ALL)
-        option(OPENHD_DEVOURER_QUEUE_TRIAL "Allow per-backend Devourer TX experiments via environment" OFF)
-        if(OPENHD_DEVOURER_QUEUE_TRIAL)
-            target_compile_definitions(devourer PRIVATE OPENHD_DEVOURER_QUEUE_TRIAL=1)
-        endif()
-    else()
-        message(FATAL_ERROR
-            "OPENHD_ENABLE_DEVOURER=ON but lib/devourer is missing; run git submodule update --init --recursive")
-    endif()
+# Linux Wave uses an independently deployed userspace radio service.
+# WBLib silently enables direct linkage whenever it sees a devourer target.
+option(OPENHD_ENABLE_DEVOURER "Legacy in-process USB driver (unsupported on Linux Wave)" OFF)
+if(OPENHD_ENABLE_DEVOURER OR TARGET devourer OR WB_DEVOURER_ONLY)
+    message(FATAL_ERROR "Use external devourerd and OPENHD_WAVE_SOCKET. Configure with -DOPENHD_ENABLE_DEVOURER=OFF and -DWB_DEVOURER_ONLY=OFF.")
 endif()
 
 # Build and include wifibroadcast
@@ -74,11 +60,6 @@ set(sources
     src/multi_link.cpp
 )
 
-if(OPENHD_ENABLE_DEVOURER)
-    list(APPEND sources src/devourer_usb_device_probe.cpp)
-    # Link devourer to OHDInterfaceLib to get its include directories
-    target_link_libraries(OHDInterfaceLib PUBLIC devourer)
-endif()
 
 if (NOT ARTOSYN_SDK_ROOT AND DEFINED ENV{ARTOSYN_SDK_ROOT})
     set(ARTOSYN_SDK_ROOT "$ENV{ARTOSYN_SDK_ROOT}" CACHE PATH "Path to Artosyn host_drv SDK root" FORCE)
@@ -354,9 +335,6 @@ target_link_libraries(OHDInterfaceLib PUBLIC ${CMAKE_DL_LIBS})
 
 target_include_directories(OHDInterfaceLib PUBLIC inc/)
 target_link_libraries(OHDInterfaceLib PUBLIC ${WB_TARGET_LINK_LIBRARIES})
-if(OPENHD_ENABLE_DEVOURER)
-    target_compile_definitions(OHDInterfaceLib PUBLIC OHD_ENABLE_DEVOURER=1)
-endif()
 # target_include_directories(OHDInterfaceLib PUBLIC ${WB_INCLUDE_DIRECTORIES})
 
 # For some reason, otherwise pi complains about threads
@@ -367,22 +345,6 @@ target_link_libraries(OHDInterfaceLib PUBLIC Threads::Threads)
 add_executable(test_interface test/test_interface.cpp)
 target_link_libraries(test_interface OHDInterfaceLib)
 
-if(OPENHD_ENABLE_DEVOURER)
-    add_executable(test_devourer_usb_device_probe test/test_devourer_usb_device_probe.cpp)
-    target_link_libraries(test_devourer_usb_device_probe OHDInterfaceLib)
-    target_compile_options(test_devourer_usb_device_probe PRIVATE -UNDEBUG)
-    target_sources(test_devourer_usb_device_probe PRIVATE ../ohd_common/src/config_paths.cpp)
-    add_executable(test_nexmon_scout test/test_nexmon_scout.cpp)
-    target_link_libraries(test_nexmon_scout OHDInterfaceLib)
-    target_compile_options(test_nexmon_scout PRIVATE -UNDEBUG)
-    target_sources(test_nexmon_scout PRIVATE ../ohd_common/src/config_paths.cpp)
-    add_executable(test_nexmon_live test/test_nexmon_live.cpp)
-    target_link_libraries(test_nexmon_live OHDInterfaceLib)
-    target_sources(test_nexmon_live PRIVATE ../ohd_common/src/config_paths.cpp)
-    add_executable(test_nexmon_devourer test/test_nexmon_devourer.cpp)
-    target_link_libraries(test_nexmon_devourer OHDInterfaceLib)
-    target_sources(test_nexmon_devourer PRIVATE ../ohd_common/src/config_paths.cpp)
-endif()
 
 add_executable(test_usb_tether_listener test/test_usb_tether_listener.cpp)
 target_link_libraries(test_usb_tether_listener OHDInterfaceLib)

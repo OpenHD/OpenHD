@@ -9,7 +9,6 @@ output_dir="$(realpath -m "${2:?${usage}}")"
 test -x "${sdk_dir}/relocate-sdk.sh"
 test -f "${sdk_dir}/environment-setup"
 test -f "${sdk_dir}/share/buildroot/toolchainfile.cmake"
-test -f "${repo_root}/OpenHD/ohd_interface/lib/devourer/CMakeLists.txt"
 test -f "${repo_root}/OpenHD/ohd_interface/lib/wifibroadcast/wifibroadcast/WBLib.cmake"
 
 "${sdk_dir}/relocate-sdk.sh"
@@ -57,18 +56,22 @@ cmake -S "${repo_root}/OpenHD" -B "${build_dir}" \
   -DROCKCHIP_MPP_LIBRARY="${mpp_prefix}/lib/librockchip_mpp.so" \
   -DOPENHD_MPP_ONLY=OFF \
   -DENABLE_GSTREAMER=ON \
-  -DOPENHD_ENABLE_DEVOURER=ON \
-  -DDEVOURER_JAGUAR3_8822E=ON \
+  -DOPENHD_ENABLE_DEVOURER=OFF \
   -DBUILD_SHARED_LIBS=OFF
-grep -qx 'OPENHD_ENABLE_DEVOURER:BOOL=ON' "${build_dir}/CMakeCache.txt"
-grep -qx 'DEVOURER_JAGUAR3_8822E:BOOL=ON' "${build_dir}/CMakeCache.txt"
+grep -qx 'OPENHD_ENABLE_DEVOURER:BOOL=OFF' "${build_dir}/CMakeCache.txt"
 cmake --build "${build_dir}" --parallel "$(nproc)" --target openhd
 
-# Guard against silently shipping an X21 binary whose userspace Realtek
-# discovery was compiled out (for example when the optional submodule was not
-# checked out). Enum names alone are always present, so assert a discovery-only
-# diagnostic string instead.
-strings "${build_dir}/openhd" | grep -F 'Devourer could not identify' >/dev/null
+# The radio daemon and Wave are deployed separately. Reject a static
+# driver archive or a dynamic driver dependency in the application link.
+strings "${build_dir}/openhd" | grep -F 'OPENHD_WAVE_SOCKET' >/dev/null
+"${CROSS_COMPILE}nm" -C "${build_dir}/openhd" >"${build_dir}/openhd.symbols"
+"${CROSS_COMPILE}readelf" -d "${build_dir}/openhd" >"${build_dir}/openhd.dynamic"
+test -s "${build_dir}/openhd.symbols"
+if grep -E 'WiFiDriver::|devourer::' "${build_dir}/openhd.symbols" ||
+   grep -Ei 'NEEDED.*libdevourer' "${build_dir}/openhd.dynamic"; then
+  echo "Unexpected Devourer dependency in OpenHD" >&2
+  exit 1
+fi
 
 mkdir -p "${stage_dir}/usr/bin" "${stage_dir}/usr/lib"
 install -m 0755 "${build_dir}/openhd" "${stage_dir}/usr/bin/openhd"
