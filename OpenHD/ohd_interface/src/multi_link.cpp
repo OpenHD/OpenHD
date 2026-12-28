@@ -175,6 +175,13 @@ void MultiLink::transmit_telemetry_data(TelemetryTxPacket packet) {
   }
 }
 
+bool MultiLink::take_keyframe_request(int camera) {
+  bool pending = false;
+  for (const auto& endpoint : endpoints_snapshot())
+    pending |= endpoint->link->take_keyframe_request(camera);
+  return pending;
+}
+
 uint64_t MultiLink::video_crypto_generation() const {
   uint64_t generation = 0;
   for (const auto& endpoint : endpoints_snapshot()) {

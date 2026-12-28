@@ -112,6 +112,7 @@ class OHDLink {
                              int data_len)>
       ON_VIDEO_DATA_CB;
   // -------- video, air sends, ground receives ---------
+  virtual bool take_keyframe_request(int) { return false; }
   virtual uint64_t video_crypto_generation() const { return 0; }
 
   /**

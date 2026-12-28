@@ -210,6 +210,8 @@ void OHDVideoAir::configure(
       [this, camera_holder, last_crypto_generation = uint64_t{0}](
           int stream_index,
           const openhd::FragmentedVideoFrame& fragmented_video_frame) mutable {
+        if (m_link_handle && m_link_handle->take_keyframe_request(stream_index))
+          camera_holder->force_mpp_keyframe(1);
         if (m_link_handle &&
             fragmented_video_frame.enable_ultra_secure_encryption) {
           const auto generation = m_link_handle->video_crypto_generation();

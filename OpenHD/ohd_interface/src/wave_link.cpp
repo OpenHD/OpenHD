@@ -9,7 +9,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <charconv>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 namespace {
@@ -33,9 +35,22 @@ uint64_t clock_ns() {
   require(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
   return t.tv_sec * 1000000000ULL + t.tv_nsec;
 }
+unsigned option(const char* name, unsigned fallback) {
+  const char* text = std::getenv(name);
+  if (!text) return fallback;
+  unsigned value = 0;
+  auto end = text + strlen(text);
+  auto parsed = std::from_chars(text, end, value);
+  if (parsed.ec != std::errc{} || parsed.ptr != end)
+    throw std::invalid_argument(name);
+  return value;
+}
 }  // namespace
 WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
   try {
+    manual = {option("OPENHD_WAVE_MCS", 5), option("OPENHD_WAVE_BW", 40),
+              option("OPENHD_WAVE_FEC", 0)};
+    requested = manual.request();
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     require(!name.empty() && name.size() < sizeof addr.sun_path);
@@ -102,6 +117,12 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
       require(caps[16] == 2 && clock_ns() < deadline);
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
+    if (air) {
+      uint8_t query[8] = {'L', 'I', 'N',           'K',
+                          '/', '2', manual.code(), uint8_t(manual.parity)};
+      require(send(control, query, 8, MSG_NOSIGNAL) == 8);
+      read_reports();
+    }
     active = true;
     worker = std::thread(&WaveLink::run, this);
   } catch (...) {
@@ -126,7 +147,8 @@ uint32_t* WaveLink::counter(unsigned r, bool tail) {
 uint8_t* WaveLink::slot(unsigned r, uint32_t idx) {
   return map + r * stride + 128 + (idx % 64) * 1536;
 }
-bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data) {
+bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
+                      uint8_t priority) {
   std::lock_guard<std::mutex> guard(locks[s]);
   unsigned r = 2 * s;
   uint32_t h = __atomic_load_n(counter(r, false), __ATOMIC_RELAXED);
@@ -143,6 +165,8 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data) {
   put(b + 8, now);
   put(b + 16, now + (s == 0 ? 10000000ULL
                             : (s == 1 || s == 3 ? 16667000ULL : 100000000ULL)));
+  // Bit 2 closes parity at the picture boundary even in manual mode.
+  b[24] = priority & ((requested.load() & 0x8000) ? 7 : 4);
   memcpy(b + 40, data.data(), data.size());
   __atomic_store_n(counter(r, false), h + 1, __ATOMIC_RELEASE);
   if (eventfd_write(fd[1], 1) != 0) {
@@ -159,12 +183,20 @@ void WaveLink::transmit_video_data(int camera,
                                    const openhd::FragmentedVideoFrame& f) {
   if (!air || (camera != 0 && camera != 1)) return;
   auto id = camera ? 3u : 1u;
+  const uint8_t priority = f.is_idr_frame ? 2 : (f.is_intra_stream ? 1 : 0);
   if (f.dirty_frame) {
-    submit(id, *f.dirty_frame);
+    submit(id, *f.dirty_frame, priority | 4);
     return;
   }
-  for (auto& d : f.rtp_fragments)
-    if (d) submit(id, *d);
+  for (size_t i = 0; i < f.rtp_fragments.size(); ++i) {
+    const auto& d = f.rtp_fragments[i];
+    if (!d) continue;
+    const bool end =
+        f.is_subframe_batch
+            ? d->size() >= 12 && ((*d)[0] >> 6) == 2 && ((*d)[1] & 0x80)
+            : i + 1 == f.rtp_fragments.size();
+    submit(id, *d, priority | (end ? 4 : 0));
+  }
 }
 void WaveLink::transmit_audio_data(const openhd::AudioPacket& p) {
   if (air && p.data) submit(4, *p.data);
@@ -212,70 +244,112 @@ std::array<wave::Measurement, 2> WaveLink::measurements() const {
   return active ? reports : std::array<wave::Measurement, 2>{};
 }
 void WaveLink::read_reports() {
-  uint8_t bytes[72];
-  require(recv(control, bytes, sizeof bytes, MSG_TRUNC | MSG_DONTWAIT) ==
-              sizeof bytes &&
-          !memcmp(bytes, "WLINK/1", 8) &&
+  uint8_t bytes[80];
+  require(recv(control, bytes, sizeof bytes, MSG_TRUNC) == sizeof bytes &&
+          !memcmp(bytes, "WLINK/2", 8) &&
           get<uint64_t>(bytes + 8) == generation);
+  has_radio = bytes[78] == 1;
   auto at = get<uint64_t>(bytes + 16);
   require(at <= clock_ns() / 1000);
   std::lock_guard<std::mutex> guard(report_lock);
   for (unsigned i = 0; i < reports.size(); ++i) {
+    if (has_radio && (requested.load() & 0x8000) && (bytes[79] & (1u << i)))
+      refresh[i] = at * 1000 + 500000000;
     auto b = bytes + 24 + i * 24;
     auto age = get<uint32_t>(b + 20);
     require(age <= at && get<uint32_t>(b + 16) <= get<uint32_t>(b + 12));
-    reports[i] = {get<uint32_t>(b),      get<uint32_t>(b + 4),
-                  get<uint32_t>(b + 8),  get<uint32_t>(b + 12),
-                  get<uint32_t>(b + 16), at - age};
+    reports[i] = {get<uint32_t>(b),
+                  get<uint32_t>(b + 4),
+                  get<uint32_t>(b + 8),
+                  get<uint32_t>(b + 12),
+                  get<uint32_t>(b + 16),
+                  at - age,
+                  get<int8_t>(bytes + 72 + 2 * i),
+                  get<int8_t>(bytes + 73 + 2 * i)};
   }
 }
 // Single call by the owner after route registration. Encoder callbacks
 // may block and must never run on the media/RC worker.
 void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
-                               std::function<void(uint32_t)> recommend) {
-  require(air && !controller.joinable() && recommend);
+                               std::function<void(uint32_t)> recommend,
+                               std::function<bool()> enabled) {
+  require(air && !controller.joinable() && recommend && enabled);
+  const auto tolerance = option("OPENHD_WAVE_LOSS_BP", 100);
   wave::SmartLink initial(1, minimum,
-                          wave::SmartLink::startup(minimum, maximum), maximum);
-  controller = std::thread(
-      [this, initial, minimum, maximum, recommend = std::move(recommend)]() {
-        std::array<wave::SmartLink, 2> loops{initial, initial};
-        std::array<uint64_t, 2> sequence{};
-        std::array<wave::Activity, 2> activity{};
-        uint32_t previous = wave::SmartLink::startup(minimum, maximum);
-        while (active) {
-          auto r = measurements();
-          auto now = clock_ns() / 1000;
-          bool sample = false;
-          uint32_t rate = maximum;
-          for (unsigned i = 0; i < 2; ++i) {
-            unsigned stream = 1 + 2 * i;
-            uint64_t submitted;
-            {
-              std::lock_guard<std::mutex> guard(locks[stream]);
-              submitted = sequences[stream];
-            }
-            bool sending = submitted != sequence[i];
-            sequence[i] = submitted;
-            bool valid = r[i].fresh(now) && r[i].expected;
-            bool outage = activity[i].outage(now, sending, r[i]);
-            if (!valid && !outage && !r[i].fresh(now)) continue;
-            auto current =
-                loops[i].update(outage ? wave::Measurement{} : r[i], now);
-            if (valid || outage) {
-              rate = std::min(rate, current);
-              sample = true;
-            }
-          }
-          if (sample) previous = rate;
+                          wave::SmartLink::startup(minimum, maximum), maximum,
+                          tolerance);
+  controller = std::thread([this, initial, tolerance, minimum, maximum,
+                            enabled = std::move(enabled),
+                            recommend = std::move(recommend)]() {
+    std::array<wave::SmartLink, 2> loops{initial, initial};
+    std::array<uint64_t, 2> sequence{};
+    std::array<wave::Activity, 2> activity{};
+    wave::Adaptation adaptive(manual, tolerance);
+    uint32_t previous = wave::SmartLink::startup(minimum, maximum);
+    bool previously_active = false;
+    while (active) {
+      if (!enabled()) {
+        // The OpenHD allocation callback restores saved encoder rates once
+        // when automatic allocation is turned off.
+        if (previously_active) {
+          requested = manual.request();
           try {
             recommend(previous);
           } catch (...) {
             ++rejected;
             return;
           }
-          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          previously_active = false;
         }
-      });
+        requested = manual.request();
+        for (auto& pending : refresh) pending = 0;
+        adaptive = wave::Adaptation(manual, tolerance);
+        loops = {initial, initial};
+        activity = {};
+        previous = wave::SmartLink::startup(minimum, maximum);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        continue;
+      }
+      previously_active = true;
+      auto r = measurements();
+      auto now = clock_ns() / 1000;
+      bool sample = false;
+      uint32_t rate = maximum;
+      for (unsigned i = 0; i < 2; ++i) {
+        unsigned stream = 1 + 2 * i;
+        uint64_t submitted;
+        {
+          std::lock_guard<std::mutex> guard(locks[stream]);
+          submitted = sequences[stream];
+        }
+        bool sending = submitted != sequence[i];
+        sequence[i] = submitted;
+        bool valid = r[i].fresh(now) && r[i].expected;
+        bool outage = activity[i].outage(now, sending, r[i]);
+        if (has_radio) {
+          if (i == 0)
+            requested = adaptive.update(r[i], now, outage).request() | 0x8000;
+          if (valid) loops[i].confirm(r[i].profile);
+        }
+        if (!valid && !outage && !r[i].fresh(now)) continue;
+        auto current =
+            loops[i].update(outage ? wave::Measurement{} : r[i], now);
+        if (valid || outage) {
+          rate = std::min(rate, current);
+          sample = true;
+        }
+      }
+      if (sample) previous = rate;
+      try {
+        auto parity = has_radio ? adaptive.current().parity : 0;
+        recommend(std::max(minimum, previous * 8 / (8 + parity)));
+      } catch (...) {
+        ++rejected;
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
 }
 void WaveLink::run() {
   try {
@@ -286,8 +360,11 @@ void WaveLink::run() {
       if (air && !pending) {
         auto now = clock_ns();
         if (now >= next) {
-          auto n = send(control, "LINK/1", 6, MSG_NOSIGNAL | MSG_DONTWAIT);
-          if (n == 6)
+          auto cfg = requested.load();
+          uint8_t query[8] = {'L', 'I', 'N',          'K',
+                              '/', '2', uint8_t(cfg), uint8_t(cfg >> 8)};
+          auto n = send(control, query, 8, MSG_NOSIGNAL | MSG_DONTWAIT);
+          if (n == 8)
             pending = true;
           else
             require(n < 0 && errno == EAGAIN);

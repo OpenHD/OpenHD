@@ -129,7 +129,7 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
         info.recommended_encoder_bitrate_kbits = int(rate);
         info.dynamic_enabled = actions.video_auto_bitrate_enabled();
         actions.action_request_bitrate_change_handle(info);
-      });
+      }, [] { return openhd::LinkActionHandler::instance().video_auto_bitrate_enabled(); });
     }
     openhd::LinkActionHandler::instance().set_primary_link_type(
         openhd::LinkActionHandler::PRIMARY_LINK_WAVE);

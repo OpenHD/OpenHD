@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 
@@ -11,8 +12,10 @@ class WaveLink final : public OHDLink {
  public:
   WaveLink(const std::string& name, bool air);
   ~WaveLink() override;
-  void start_smartlink(uint32_t minimum, uint32_t maximum,
-                       std::function<void(uint32_t)> recommend);
+  void start_smartlink(
+      uint32_t minimum, uint32_t maximum,
+      std::function<void(uint32_t)> recommend,
+      std::function<bool()> enabled = [] { return true; });
   void transmit_telemetry_data(TelemetryTxPacket packet) override;
   void transmit_video_data(int camera,
                            const openhd::FragmentedVideoFrame& frame) override;
@@ -23,15 +26,26 @@ class WaveLink final : public OHDLink {
   }
   bool transmit_update(const std::vector<uint8_t>& data);
   void on_update(std::function<void(const uint8_t*, size_t)> cb);
+  bool take_keyframe_request(int camera) override {
+    if (camera < 0 || camera > 1 || !(requested.load() & 0x8000)) return false;
+    auto expiry = refresh[camera].exchange(0);
+    return expiry && std::chrono::steady_clock::now().time_since_epoch() <
+                         std::chrono::nanoseconds(expiry);
+  }
   uint64_t drops() const { return rejected.load(); }
 
   std::array<wave::Measurement, 2> measurements() const;
 
  private:
+  std::atomic<uint64_t> refresh[2]{{0}, {0}};
+  wave::Radio manual;
+  std::atomic<uint16_t> requested{0};
+  std::atomic<bool> has_radio{false};
   mutable std::mutex report_lock;
   std::array<wave::Measurement, 2> reports{};
   void read_reports();
-  bool submit(unsigned stream, const std::vector<uint8_t>& data);
+  bool submit(unsigned stream, const std::vector<uint8_t>& data,
+              uint8_t priority = 0);
   void drain(unsigned stream);
   void run();
   void cleanup();

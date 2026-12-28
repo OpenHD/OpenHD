@@ -32,6 +32,7 @@ class MultiLink final : public OHDLink {
   [[nodiscard]] std::vector<std::string> link_names() const;
 
   void transmit_telemetry_data(TelemetryTxPacket packet) override;
+  bool take_keyframe_request(int camera) override;
   uint64_t video_crypto_generation() const override;
   void transmit_video_data(
       int stream_index,

@@ -13,6 +13,12 @@
 
 class FakeLink final : public OHDLink {
  public:
+  bool pending_idr = false;
+  bool take_keyframe_request(int camera) override {
+    if (camera != 1 || !pending_idr) return false;
+    pending_idr = false;
+    return true;
+  }
   void transmit_telemetry_data(TelemetryTxPacket packet) override {
     last_telemetry = std::move(packet.data);
     last_n_injections = packet.n_injections;
@@ -98,6 +104,10 @@ int main() {
   multi.add_link("first", first);
   multi.add_link("second", second);
   assert(multi.link_count() == 2);
+  first->pending_idr = second->pending_idr = true;
+  assert(!multi.take_keyframe_request(0));
+  assert(multi.take_keyframe_request(1));
+  assert(!multi.take_keyframe_request(1));
 
   auto rtp =
       std::make_shared<std::vector<uint8_t>>(std::initializer_list<uint8_t>{

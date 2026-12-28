@@ -11,6 +11,64 @@ int main() {
   assert(video.outage(2200000, true, {1, 1, 200000, 0, 0, 2200000}));
   assert(!video.outage(2300000, true, {2, 1, 200000, 200, 0, 2250000}));
   assert(!video.outage(4000000, true, {}));
+  const wave::Radio manual{5, 40, 0};
+  assert(manual.request() == 12);
+  for (auto invalid :
+       {wave::Radio{6, 40, 0}, wave::Radio{5, 80, 0}, wave::Radio{5, 40, 3}}) {
+    bool rejected = false;
+    try {
+      invalid.request();
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
+  wave::Adaptation normal(manual);
+  wave::SmartLink nominal(3, 1000, 13000, 40000);
+  wave::Measurement measured{0, 3, 200000, 200, 2, 1000, -40, 32};
+  for (unsigned i = 1; i <= 4; ++i) {
+    measured.serial = i;
+    normal.update(measured, 1000, false);
+    assert(nominal.update(measured, 1000) == (i < 3 ? 13000 : 15600));
+  }
+  assert(normal.current().width == 40 && normal.current().parity == 1);
+  wave::LossWindow average(100);
+  measured.missing = 1;
+  assert(average.add(measured) == wave::LossWindow::tolerated);
+  measured.missing = 3;
+  assert(average.add(measured) == wave::LossWindow::tolerated);
+  measured.missing = 6;
+  assert(average.add(measured) == wave::LossWindow::severe);
+  assert(wave::LossWindow(0).add(measured) == wave::LossWindow::severe);
+  assert(wave::LossWindow(300).add(measured) == wave::LossWindow::tolerated);
+  measured.missing = 3;
+  assert(wave::LossWindow(100).add(measured) == wave::LossWindow::reduce);
+  bool invalid_loss = false;
+  try {
+    wave::LossWindow invalid(1001);
+  } catch (const std::invalid_argument&) {
+    invalid_loss = true;
+  }
+  assert(invalid_loss);
+  wave::Adaptation adaptive(manual);
+  assert(adaptive.current().code() == 3);
+  wave::Measurement sample{0, 3, 200000, 200, 0, 1000000, -40, 32};
+  for (unsigned i = 1; i <= 24; ++i) {
+    sample.serial = i;
+    sample.profile = adaptive.current().code();
+    auto next = adaptive.update(sample, 1000000, false);
+    assert(next.mcs <= 5 && next.width <= 40);
+    assert(adaptive.update(sample, 1000000, false).request() == next.request());
+  }
+  assert(adaptive.current().request() == 12);
+  sample.snr = 6;
+  for (unsigned i = 25; i <= 26; ++i) {
+    sample.serial = i;
+    adaptive.update(sample, 1000000, false);
+  }
+  assert(adaptive.current().code() == 11 && adaptive.current().parity == 2);
+  assert(adaptive.update(sample, 1700000, true).code() == 1);
+  assert(manual.request() == 12);
   BudgetRouter router;
   assert(transport_for("WAVE") == Transport::Wave);
   router.routed(Transport::Wave, true);
@@ -66,6 +124,11 @@ int main() {
   assert(budget == 42000 && encoder == 40000);
   m.serial++;
   m.missing = 8;
+  assert(fast.update(m, m.received_us) == 42000);
+  m.serial++;
+  m.missing = 12;
+  fast.confirm(2);
+  m.profile = 2;
   assert(fast.update(m, m.received_us) == 39900);
   m.serial++;
   m.missing = 21;

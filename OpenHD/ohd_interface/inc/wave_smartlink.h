@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 
@@ -7,6 +8,7 @@ namespace wave {
 struct Measurement {
   uint32_t serial{}, profile{}, window_us{}, expected{}, missing{};
   uint64_t received_us{};
+  int rssi = -128, snr = -128;
   bool fresh(uint64_t now) const {
     return profile && now >= received_us && now - received_us < 600000;
   }
@@ -27,13 +29,136 @@ struct Activity {
   }
 };
 
+struct Radio {
+  unsigned mcs = 5, width = 40, parity = 0;
+  uint8_t code() const {
+    if (mcs > 5 || (width != 20 && width != 40) || parity > 2)
+      throw std::invalid_argument(
+          "Wave requires MCS0..5, HT20/40, 0..2 parity");
+    return uint8_t(1 + mcs + (width == 40 ? 6 : 0));
+  }
+  uint16_t request() const { return uint16_t(code() | (parity << 8)); }
+};
+
+// Basis points of pre-FEC loss. Weight by packets, not report count.
+// A severe burst must still act immediately, even after a clean second.
+class LossWindow {
+  unsigned tolerance_;
+  struct Count {
+    uint32_t expected{}, missing{};
+  };
+  std::array<Count, 4> history_{};
+  unsigned next_ = 0;
+
+ public:
+  enum Level { clean, tolerated, hold, reduce, severe };
+  explicit LossWindow(unsigned tolerance) : tolerance_(tolerance) {
+    if (tolerance > 1000) throw std::invalid_argument("OPENHD_WAVE_LOSS_BP");
+  }
+  void reset() {
+    history_ = {};
+    next_ = 0;
+  }
+  Level add(const Measurement& m) {
+    if (uint64_t(m.missing) * 10000 >=
+        uint64_t(m.expected) * (tolerance_ + 200)) {
+      reset();
+      return severe;
+    }
+    history_[next_++ % history_.size()] = {m.expected, m.missing};
+    uint64_t n = 0, gaps = 0;
+    for (auto v : history_) {
+      n += v.expected;
+      gaps += v.missing;
+    }
+    if (!gaps) return clean;
+    // Round the allowed packet count to the nearest whole packet.
+    if (gaps * 10000 <= n * tolerance_ + 5000) return tolerated;
+    return gaps * 10000 >= n * (tolerance_ + 50) ? reduce : hold;
+  }
+};
+
+// Width here is the per-frame HT bandwidth on a prepared 20/40 channel.
+// The owner remains responsible for the physical channel and sideband.
+class Adaptation {
+  Radio limit_, current_;
+  LossWindow loss_;
+  uint32_t last_ = 0;
+  unsigned good_ = 0, weak_ = 0;
+
+ public:
+  explicit Adaptation(Radio ceiling, unsigned tolerance = 100)
+      : limit_(ceiling), current_(ceiling), loss_(tolerance) {
+    ceiling.code();
+    current_.mcs = std::min(2u, ceiling.mcs);
+    current_.width = 20;
+    current_.parity = 1;
+  }
+  Radio current() const { return current_; }
+  Radio update(const Measurement& m, uint64_t now, bool outage) {
+    if (outage) {
+      current_ = {0, 20, 2};
+      loss_.reset();
+      good_ = weak_ = 0;
+      return current_;
+    }
+    if (!m.fresh(now) || m.serial <= last_ || !m.expected) return current_;
+    if (m.serial != last_ + 1) {
+      good_ = weak_ = 0;
+      loss_.reset();
+    }
+    last_ = m.serial;
+    if (m.profile != current_.code()) return current_;
+    bool signal = m.rssi != -128 && m.snr != -128;
+    const bool poor =
+        signal && (m.snr < 8 + int(current_.mcs) * 2 || m.rssi < -82);
+    const auto loss = loss_.add(m);
+    const auto before = current_.code();
+    if (loss == LossWindow::severe || poor) {
+      good_ = 0;
+      current_.parity = 2;
+      if (++weak_ >= 2) {
+        if (current_.mcs > 0)
+          --current_.mcs;
+        else
+          current_.width = 20;
+        weak_ = 0;
+      }
+    } else {
+      weak_ = 0;
+      if (loss == LossWindow::tolerated) current_.parity = 1;
+      if (loss >= LossWindow::hold) {
+        current_.parity = 1;
+        good_ = 0;
+      } else if (signal && m.expected >= 10 &&
+                 m.snr >= 15 + int(current_.mcs) * 2 && m.rssi >= -75) {
+        if (++good_ >= 4) {
+          current_.parity = loss == LossWindow::clean ? 0 : 1;
+          if (current_.width < limit_.width)
+            current_.width = 40;
+          else if (current_.mcs < limit_.mcs)
+            ++current_.mcs;
+          good_ = 0;
+        }
+      } else
+        good_ = 0;
+    }
+    if (before != current_.code()) loss_.reset();
+    return current_;
+  }
+};
+
 // One instance per camera in OpenHD. Limits belong to the confirmed
 // transport profile. A recommendation never changes the radio profile.
 class SmartLink {
  public:
   SmartLink(uint32_t profile, uint32_t minimum, uint32_t initial,
-            uint32_t maximum)
-      : profile_(profile), floor_(minimum), rate_(initial), cap_(maximum) {
+            uint32_t maximum, unsigned tolerance = 100)
+      : loss_(tolerance),
+        profile_(profile),
+        floor_(minimum),
+        rate_(initial),
+        cap_(maximum) {
     if (!profile || !minimum || initial < minimum || initial > maximum)
       throw std::invalid_argument("invalid Wave budget");
   }
@@ -43,25 +168,38 @@ class SmartLink {
       throw std::invalid_argument("invalid start");
     return std::clamp(13000u, minimum, minimum + (maximum - minimum) / 2);
   }
+  void confirm(uint32_t profile) {
+    if (profile != profile_) {
+      profile_ = profile;
+      loss_.reset();
+      clean_ = 0;
+    }
+  }
   uint32_t update(const Measurement& m, uint64_t now) {
     if (!m.fresh(now) || m.profile != profile_ || !m.serial ||
         m.missing > m.expected || !m.window_us || m.window_us > 600000) {
       clean_ = 0;
+      loss_.reset();
       return rate_ = floor_;
     }
     if (m.serial <= last_) return rate_;
-    if (m.serial != last_ + 1) clean_ = 0;
+    if (m.serial != last_ + 1) {
+      clean_ = 0;
+      loss_.reset();
+    }
     last_ = m.serial;
     const bool fast = cap_ >= 26000 && (m.expected >= 100 || rate_ < 10000);
+    const auto loss = m.expected >= 10 ? loss_.add(m) : LossWindow::hold;
     if (m.expected < 10) {
+      loss_.reset();
       clean_ = 0;
-    } else if (uint64_t(m.missing) * 100 >= uint64_t(m.expected) * 3) {
+    } else if (loss == LossWindow::severe) {
       clean_ = 0;
       rate_ = std::max(floor_, rate_ - std::max(1u, rate_ / 5));
-    } else if (uint64_t(m.missing) * 100 >= m.expected) {
+    } else if (loss == LossWindow::reduce) {
       clean_ = 0;
       rate_ = std::max(floor_, rate_ - std::max(1u, rate_ / 20));
-    } else if (m.missing && uint64_t(m.missing) * 500 > m.expected) {
+    } else if (loss == LossWindow::hold) {
       clean_ = 0;
     } else if (++clean_ >= (fast ? 3u : 5u)) {
       clean_ = 0;
@@ -73,6 +211,7 @@ class SmartLink {
   }
 
  private:
+  LossWindow loss_;
   uint32_t profile_, floor_, rate_, cap_, last_{}, clean_{};
 };
 }  // namespace wave

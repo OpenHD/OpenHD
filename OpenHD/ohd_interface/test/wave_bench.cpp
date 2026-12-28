@@ -22,8 +22,13 @@ int main(int argc, char** argv) {
   std::atomic<unsigned> received{0}, bad{0}, rate{13000};
   std::atomic<uint64_t> echo{0};
   uint64_t previous = 0;
-  std::vector<uint64_t> rtt;
-  unsigned sent = 0;
+  std::vector<uint64_t> rtt, original, recovered;
+  const bool classify = std::getenv("WAVE_CLASSIFY_OMIT") != nullptr;
+  const bool bursts = std::getenv("WAVE_PAIR_BURST") != nullptr;
+  unsigned sent = 0, requests = 0;
+  const bool keyframes = std::getenv("WAVE_TEST_IDR") != nullptr;
+  std::atomic<bool> automatic{true};
+  const bool switch_mode = std::getenv("WAVE_MANUAL_HALFWAY") != nullptr;
   {
     WaveLink link(argv[1], air);
     if (air) {
@@ -38,7 +43,9 @@ int main(int argc, char** argv) {
         ++received;
       });
       if (!fixed)
-        link.start_smartlink(1000, 40000, [&](unsigned r) { rate = r; });
+        link.start_smartlink(
+            1000, 40000, [&](unsigned r) { rate = r; },
+            [&] { return automatic.load(); });
     } else {
       link.register_on_receive_video_data_cb([&](int i, auto data, int n) {
         if (i || n != bytes) {
@@ -46,7 +53,12 @@ int main(int argc, char** argv) {
           return;
         }
         uint64_t ts;
-        memcpy(&ts, data, 8);
+        memcpy(&ts, data + 12, 8);
+        if (ts && classify) {
+          unsigned seq;
+          memcpy(&seq, data + 20, 4);
+          (seq % 8 ? original : recovered).push_back(micros() - ts);
+        }
         if (ts > previous) {
           previous = ts;
           rtt.push_back(micros() - ts);
@@ -57,6 +69,8 @@ int main(int argc, char** argv) {
     auto v = std::make_shared<std::vector<uint8_t>>(air ? bytes : 24, 0xa5);
     openhd::FragmentedVideoFrame frame;
     frame.rtp_fragments.push_back(v);
+    if (air && bursts)
+      frame.rtp_fragments.push_back(std::make_shared<std::vector<uint8_t>>(*v));
     uint64_t start = micros() + 400000, end = start + seconds * 1000000ULL;
     uint64_t next = start, mark = start + 1000000;
     unsigned last_rx = 0, last_tx = 0;
@@ -65,32 +79,68 @@ int main(int argc, char** argv) {
           Clock::time_point(std::chrono::duration_cast<Clock::duration>(
               std::chrono::microseconds(next))));
       uint64_t ts = air ? echo.load() : micros();
-      memcpy(v->data(), &ts, 8);
-      memcpy(v->data() + 8, &sent, 4);
-      auto kb = fixed ? fixed : rate.load();
-      if (air)
+      auto fill = [&](std::vector<uint8_t>& packet, unsigned seq, bool marker) {
+        packet[0] = 0x80;
+        packet[1] = 96 | (marker ? 0x80 : 0);
+        packet[2] = uint8_t(seq >> 8);
+        packet[3] = uint8_t(seq);
+        auto picture = seq / (bursts ? 2 : 24);
+        for (unsigned j = 0; j < 4; ++j)
+          packet[4 + j] = uint8_t(picture >> (24 - j * 8));
+        memcpy(packet.data() + 12, &ts, 8);
+        memcpy(packet.data() + 20, &seq, 4);
+      };
+      if (switch_mode && next - start >= seconds * 500000ULL) automatic = false;
+      auto kb = fixed ? fixed : (automatic ? rate.load() : 13000u);
+      if (air) {
+        // Continuous runs model RTP slices with an end marker every 24 packets.
+        frame.is_subframe_batch = !bursts;
+        fill(*v, sent, !bursts && sent % 24 == 23);
+        if (bursts) {
+          auto& second = *frame.rtp_fragments[1];
+          const auto seq = sent + 1;
+          fill(second, seq, true);
+          ++sent;
+        }
+        frame.is_idr_frame = keyframes && sent % 100 < 32;
+        requests += link.take_keyframe_request(0);
         link.transmit_video_data(0, frame);
-      else
+      } else {
+        memcpy(v->data(), &ts, 8);
+        memcpy(v->data() + 8, &sent, 4);
         link.transmit_telemetry_data({v, 1, OHDLink::TelemetryPacketType::RC});
+      }
       ++sent;
       if (next >= mark) {
         auto rx = received.load();
         auto m = link.measurements()[0];
         std::cout << "SEC " << (mark - start) / 1000000 << " rate=" << kb
                   << " tx=" << sent - last_tx << " rx=" << rx - last_rx
-                  << " gaps=" << m.missing << "/" << m.expected
-                  << " rejected=" << link.drops() << std::endl;
+                  << " profile=" << m.profile << " rssi=" << m.rssi
+                  << " snr=" << m.snr << " gaps=" << m.missing << "/"
+                  << m.expected << " rejected=" << link.drops() << std::endl;
         last_rx = rx;
         last_tx = sent;
         mark += 1000000;
       }
-      next += air ? (bytes * 8000ULL + kb / 2) / kb : 10000;
+      next +=
+          air ? (bytes * (bursts ? 16000ULL : 8000ULL) + kb / 2) / kb : 10000;
       if (micros() > next + 2000) next = micros();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(550));
     std::cout << "END sent=" << sent << " received=" << received
-              << " bad=" << bad << " rejected=" << link.drops() << std::endl;
+              << " key_requests=" << requests << " bad=" << bad
+              << " rejected=" << link.drops() << std::endl;
   }
+  for (auto* bucket : {&original, &recovered})
+    if (!bucket->empty()) {
+      auto& samples = *bucket;
+      std::sort(samples.begin(), samples.end());
+      std::cout << "RTT_us " << (bucket == &original ? "original" : "omitted")
+                << " n=" << samples.size()
+                << " median=" << samples[samples.size() / 2]
+                << " p99=" << samples[samples.size() * 99 / 100] << std::endl;
+    }
   if (!rtt.empty()) {
     std::sort(rtt.begin(), rtt.end());
     std::cout << "RTT_us n=" << rtt.size() << " median=" << rtt[rtt.size() / 2]
