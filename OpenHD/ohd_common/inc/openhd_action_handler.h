@@ -146,6 +146,7 @@ class LinkActionHandler {
     PRIMARY_LINK_MICROHARD = 3,
     PRIMARY_LINK_ARTOSYN = 4,
     PRIMARY_LINK_LTE = 5,
+    PRIMARY_LINK_WAVE = 6,
   };
   void set_primary_link_type(PrimaryLinkType type) {
     m_primary_link_type = static_cast<int>(type);

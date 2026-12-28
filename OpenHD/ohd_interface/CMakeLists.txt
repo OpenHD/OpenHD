@@ -67,6 +67,7 @@ set(sources
     src/wifi_client.cpp
     src/microhard_link.cpp
     src/ethernet_link.cpp
+    src/wave_link.cpp
     src/lte_link.cpp
     src/ethernet_manager.cpp
     src/lan_platform_announcer.cpp

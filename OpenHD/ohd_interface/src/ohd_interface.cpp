@@ -22,6 +22,8 @@
  ******************************************************************************/
 
 #include "ohd_interface.h"
+#include "wave_link.h"
+#include <cstdlib>
 #include "wifi_card_recovery.h"
 
 #include <wifi_card_discovery.h>
@@ -103,6 +105,16 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
   openhd::LinkActionHandler::instance().set_primary_link_type(
       openhd::LinkActionHandler::PRIMARY_LINK_NONE);
   m_multi_link = std::make_shared<MultiLink>();
+
+  // Explicit selection owns the route. Never fall back to another transport
+  // if the protected service is unavailable.
+  if (const char* name = std::getenv("OPENHD_WAVE_SOCKET"); name && *name) {
+    auto link = std::make_shared<WaveLink>(name, m_profile.is_air);
+    m_multi_link->add_link("WAVE", link);
+    openhd::LinkActionHandler::instance().set_primary_link_type(
+        openhd::LinkActionHandler::PRIMARY_LINK_WAVE);
+    return;
+  }
 
   // SysUtils activates WireGuard before OpenHD starts and only exposes the
   // non-secret routing metadata. LTE is an independent MultiLink transport.

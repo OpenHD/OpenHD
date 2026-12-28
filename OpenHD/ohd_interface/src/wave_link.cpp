@@ -1,0 +1,224 @@
+#include "wave_link.h"
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstring>
+#include <stdexcept>
+namespace {
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ &&
+              __atomic_always_lock_free(4, nullptr));
+void require(bool ok) {
+  if (!ok) throw std::runtime_error("Wave IPC unavailable or incompatible");
+}
+template <class T>
+T get(const uint8_t* p) {
+  T v;
+  memcpy(&v, p, sizeof v);
+  return v;
+}
+template <class T>
+void put(uint8_t* p, T v) {
+  memcpy(p, &v, sizeof v);
+}
+uint64_t clock_ns() {
+  timespec t{};
+  require(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+  return t.tv_sec * 1000000000ULL + t.tv_nsec;
+}
+}  // namespace
+WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
+  try {
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    require(!name.empty() && name.size() < sizeof addr.sun_path);
+    memcpy(addr.sun_path + 1, name.data(), name.size());
+    control = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    require(control >= 0 &&
+            connect(control, reinterpret_cast<sockaddr*>(&addr),
+                    offsetof(sockaddr_un, sun_path) + 1 + name.size()) == 0);
+    timeval tv{2, 0};
+    require(setsockopt(control, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) == 0);
+    ucred cred{};
+    socklen_t n = sizeof cred;
+    require(getsockopt(control, SOL_SOCKET, SO_PEERCRED, &cred, &n) == 0 &&
+            cred.uid == geteuid());
+    require(send(control, "WAVE/2", 6, MSG_NOSIGNAL) == 6);
+    uint8_t meta[30]{};
+    alignas(cmsghdr) uint8_t rights[CMSG_SPACE(sizeof fd)]{};
+    iovec iov{meta, sizeof meta};
+    msghdr msg{};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = rights;
+    msg.msg_controllen = sizeof rights;
+    auto received = recvmsg(control, &msg, MSG_CMSG_CLOEXEC);
+    auto c = CMSG_FIRSTHDR(&msg);
+    require(c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS &&
+            c->cmsg_len == CMSG_LEN(sizeof fd));
+    memcpy(fd, CMSG_DATA(c), sizeof fd);
+    require(received == 30 && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
+            !memcmp(meta, "WAVE/2", 6) &&
+            get<uint32_t>(meta + 14) == stride * 12 &&
+            get<uint32_t>(meta + 18) == 64 &&
+            get<uint32_t>(meta + 22) == 1536 && get<uint32_t>(meta + 26) == 40);
+    generation = get<uint64_t>(meta + 6);
+    struct stat st {};
+    constexpr int seals = F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
+    int mask = fcntl(fd[0], F_GET_SEALS);
+    require(mask >= 0 && (mask & seals) == seals && fstat(fd[0], &st) == 0 &&
+            st.st_size == static_cast<off_t>(stride * 12));
+    for (int i : {1, 2}) {
+      int flags = fcntl(fd[i], F_GETFL);
+      require(flags >= 0 && (flags & O_NONBLOCK));
+    }
+    auto ptr = mmap(nullptr, stride * 12, PROT_READ | PROT_WRITE, MAP_SHARED,
+                    fd[0], 0);
+    require(ptr != MAP_FAILED);
+    map = static_cast<uint8_t*>(ptr);
+    uint8_t start[13]{'S', 'T', 'A', 'R', 'T'};
+    put(start + 5, generation);
+    require(send(control, start, 13, MSG_NOSIGNAL) == 13);
+    auto deadline = clock_ns() + 16000000000ULL;
+    for (;;) {
+      require(send(control, "CAPS/2", 6, MSG_NOSIGNAL) == 6);
+      uint8_t caps[28]{};
+      require(recv(control, caps, 28, MSG_TRUNC) == 28 &&
+              !memcmp(caps, "WCAPS/2", 8) &&
+              get<uint64_t>(caps + 8) == generation && caps[17] == 6);
+      for (int i = 0; i < 6; i++) require(caps[18 + i] == i + 1);
+      if (caps[16] == 3) {
+        capacity = get<uint32_t>(caps + 24);
+        require(capacity > 0 && capacity <= 1496);
+        break;
+      }
+      require(caps[16] == 2 && clock_ns() < deadline);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    active = true;
+    worker = std::thread(&WaveLink::run, this);
+  } catch (...) {
+    cleanup();
+    throw;
+  }
+}
+void WaveLink::cleanup() {
+  active = false;
+  if (control >= 0) shutdown(control, SHUT_RDWR);
+  if (worker.joinable()) worker.join();
+  if (map) munmap(map, stride * 12);
+  for (auto f : fd)
+    if (f >= 0) close(f);
+  if (control >= 0) close(control);
+}
+WaveLink::~WaveLink() { cleanup(); }
+uint32_t* WaveLink::counter(unsigned r, bool tail) {
+  return reinterpret_cast<uint32_t*>(map + r * stride + (tail ? 64 : 0));
+}
+uint8_t* WaveLink::slot(unsigned r, uint32_t idx) {
+  return map + r * stride + 128 + (idx % 64) * 1536;
+}
+bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data) {
+  std::lock_guard<std::mutex> guard(locks[s]);
+  unsigned r = 2 * s;
+  uint32_t h = __atomic_load_n(counter(r, false), __ATOMIC_RELAXED);
+  if (!active || data.empty() || data.size() > capacity ||
+      sequences[s] > UINT32_MAX ||
+      h - __atomic_load_n(counter(r, true), __ATOMIC_ACQUIRE) >= 64) {
+    ++rejected;
+    return false;
+  }
+  auto b = slot(r, h);
+  auto now = clock_ns();
+  put(b, static_cast<uint32_t>(data.size()));
+  put(b + 4, static_cast<uint32_t>(sequences[s]++));
+  put(b + 8, now);
+  put(b + 16, now + (s == 0 ? 10000000ULL
+                            : (s == 1 || s == 3 ? 16667000ULL : 100000000ULL)));
+  memcpy(b + 40, data.data(), data.size());
+  __atomic_store_n(counter(r, false), h + 1, __ATOMIC_RELEASE);
+  if (eventfd_write(fd[1], 1) != 0) {
+    active = false;
+    return false;
+  }
+  return true;
+}
+void WaveLink::transmit_telemetry_data(TelemetryTxPacket p) {
+  bool rc = p.packet_type == TelemetryPacketType::RC;
+  if (p.data && (!rc || !air)) submit(rc ? 0 : 2, *p.data);
+}
+void WaveLink::transmit_video_data(int camera,
+                                   const openhd::FragmentedVideoFrame& f) {
+  if (!air || (camera != 0 && camera != 1)) return;
+  auto id = camera ? 3u : 1u;
+  if (f.dirty_frame) {
+    submit(id, *f.dirty_frame);
+    return;
+  }
+  for (auto& d : f.rtp_fragments)
+    if (d) submit(id, *d);
+}
+void WaveLink::transmit_audio_data(const openhd::AudioPacket& p) {
+  if (air && p.data) submit(4, *p.data);
+}
+bool WaveLink::transmit_update(const std::vector<uint8_t>& data) {
+  return submit(5, data);
+}
+void WaveLink::on_update(std::function<void(const uint8_t*, size_t)> cb) {
+  std::lock_guard<std::mutex> lock(update_lock);
+  update = std::move(cb);
+}
+void WaveLink::drain(unsigned s) {
+  unsigned r = 2 * s + 1;
+  auto t = __atomic_load_n(counter(r, true), __ATOMIC_RELAXED);
+  auto h = __atomic_load_n(counter(r, false), __ATOMIC_ACQUIRE);
+  require(h - t <= 64);
+  if (s == 0 && h != t) t = h - 1;
+  while (t != h && active) {
+    auto b = slot(r, t);
+    auto len = get<uint32_t>(b);
+    require(len > 0 && len <= capacity);
+    auto data = b + 40;
+    if (clock_ns() >= get<uint64_t>(b + 16)) {
+      ++rejected;
+    } else if (s == 0 || s == 2)
+      on_receive_telemetry_data(
+          std::make_shared<std::vector<uint8_t>>(data, data + len));
+    else if (s == 1 || s == 3)
+      on_receive_video_data(s == 1 ? 0 : 1, data, len);
+    else if (s == 4)
+      on_receive_audio_data(data, len);
+    else {
+      std::function<void(const uint8_t*, size_t)> cb;
+      {
+        std::lock_guard<std::mutex> lock(update_lock);
+        cb = update;
+      }
+      if (cb) cb(data, len);
+    }
+    __atomic_store_n(counter(r, true), ++t, __ATOMIC_RELEASE);
+  }
+}
+void WaveLink::run() {
+  try {
+    while (active) {
+      pollfd f[2]{{control, POLLIN, 0}, {fd[2], POLLIN, 0}};
+      int rc = poll(f, 2, -1);
+      if (rc < 0 && errno == EINTR) continue;
+      if (rc <= 0 || f[0].revents || f[1].revents != POLLIN) break;
+      eventfd_t n;
+      require(eventfd_read(fd[2], &n) == 0);
+      for (unsigned s : {0, 2, 1, 4, 3, 5}) drain(s);
+    }
+  } catch (...) {
+    ++rejected;
+  }
+  active = false;
+}
