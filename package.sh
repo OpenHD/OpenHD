@@ -310,6 +310,10 @@ create_package_directory() {
     install -m 0755 scripts/openhd-zerocd-switch.py "${PKGDIR}usr/local/bin/openhd-zerocd-switch"
   fi
   install -m 0644 systemd/openhd-fleet-setup.service "${PKGDIR}etc/systemd/system/openhd-fleet-setup.service"
+  # Diagnostic reports: one command for QOpenHD and the user, a crash hook and an upload timer
+  install -m 0755 scripts/openhd-report "${PKGDIR}usr/local/bin/openhd-report"
+  install -m 0644 systemd/openhd-report-upload.{service,timer} "${PKGDIR}etc/systemd/system/"
+  install -D -m 0644 systemd/openhd.service.d/report.conf "${PKGDIR}etc/systemd/system/openhd.service.d/report.conf"
   if [[ "${PACKAGE_ARCH}" == "arm64" || "${PACKAGE_ARCH}" == "aarch64" ]]; then
     install -d "${PKGDIR}usr/local/share/openhd/npu"
     install -m 0644 scripts/openhd-npu-detection.py \
