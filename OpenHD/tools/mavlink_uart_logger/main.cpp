@@ -632,21 +632,14 @@ GeneratedMessage generate_random_openhd_message(std::mt19937 &rng, uint8_t sysid
             return GeneratedMessage{msg, oss.str()};
         },
         [](std::mt19937 &rng, uint8_t sysid, uint8_t compid) {
-            std::uniform_int_distribution<int> mode_dist(0, 2);
-            std::bernoulli_distribution passive_dist(0.3);
-            std::uniform_int_distribution<int> dummy0_dist(0, 1000);
             mavlink_message_t msg{};
-            const uint8_t mode = static_cast<uint8_t>(mode_dist(rng));
-            const int8_t passive = static_cast<int8_t>(passive_dist(rng) ? 1 : 0);
-            const uint16_t dummy0 = static_cast<uint16_t>(dummy0_dist(rng));
-            const int32_t dummy1 = 0;
-            const int32_t dummy2 = 0;
-            mavlink_msg_openhd_wifbroadcast_gnd_operating_mode_pack(sysid, compid, &msg, mode, passive, dummy0, dummy1, dummy2);
-            std::ostringstream oss;
-            oss << "openhd_wifbroadcast_gnd_operating_mode mode=" << static_cast<int>(mode)
-                << " passive=" << static_cast<int>(passive)
-                << " dummy0=" << dummy0;
-            return GeneratedMessage{msg, oss.str()};
+            mavlink_data96_t status{};
+            status.type = 0x57;
+            status.len = 12;
+            std::memcpy(status.data, "WVT1", 4);
+            status.data[4] = std::uniform_int_distribution<int>(1, 12)(rng);
+            mavlink_msg_data96_encode(sysid, compid, &msg, &status);
+            return GeneratedMessage{msg, "Wave TX profile=" + std::to_string(status.data[4])};
         }
     };
 

@@ -37,7 +37,7 @@
 #include "TelemetryDiagnostics.h"
 
 // Mavlink Endpoint
-// A Mavlink endpoint hides away the underlying connection - e.g. UART, TCP, WB.
+// A Mavlink endpoint hides away the underlying connection - e.g. UART, TCP, Wave.
 // It has a (implementation-specific) method to send messages (sendMessage) and
 // (implementation-specific) continuously forwards new incoming messages via a
 // callback. It MUST also hide away any problems that could exist with this

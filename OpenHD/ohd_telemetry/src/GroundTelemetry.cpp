@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 
 #include "mav_helper.h"
@@ -183,12 +184,14 @@ void GroundTelemetry::on_messages_air_unit(
   for (const auto& msg : messages) {
     if (msg.m.sysid == OHD_SYS_ID_AIR &&
         msg.m.compid == MAV_COMP_ID_ONBOARD_COMPUTER &&
-        msg.m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_LINK) {
-      mavlink_openhd_stats_monitor_mode_wifi_link_t link{};
-      mavlink_msg_openhd_stats_monitor_mode_wifi_link_decode(&msg.m, &link);
-      if ((link.bitfield & 0x18) == 0x18) {
+        msg.m.msgid == MAVLINK_MSG_ID_DATA96) {
+      mavlink_data96_t link{};
+      mavlink_msg_data96_decode(&msg.m, &link);
+      if (link.type == 0x41 && link.len == 96 &&
+          !std::memcmp(link.data, "OHL1", 4) && link.data[4] == 16 &&
+          (link.data[5] & 0x18) == 0x18) {
         openhd::LinkActionHandler::instance().report_ascent_width(
-            openhd::util::steady_clock_time_epoch_ms(), link.curr_tx_channel_w_mhz);
+            openhd::util::steady_clock_time_epoch_ms(), link.data[6]);
       }
     }
     if (msg.m.msgid == MAVLINK_MSG_ID_TIMESYNC) {
@@ -283,7 +286,7 @@ void GroundTelemetry::send_messages_ground_station_clients(
 
 void GroundTelemetry::send_messages_air_unit(
     const std::vector<MavlinkMessage>& messages) {
-  // transmit via wb / the abstract link we use for sending message(s) to the
+  // transmit via the active link we use for sending message(s) to the
   // air unit
   record_mavlink_messages(messages, "sent", "openhd_ground", "air_unit");
   if (m_link_endpoint) {

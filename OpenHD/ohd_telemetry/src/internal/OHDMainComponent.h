@@ -100,11 +100,11 @@ class OHDMainComponent : public MavlinkComponent {
       std::chrono::seconds(1);
   std::chrono::steady_clock::time_point m_last_version_message_tp =
       std::chrono::steady_clock::now();
-  const std::chrono::milliseconds m_wb_stats_interval;
-  std::chrono::steady_clock::time_point m_last_wb_stats =
+  const std::chrono::milliseconds m_wave_stats_interval;
+  std::chrono::steady_clock::time_point m_last_wave_stats =
       std::chrono::steady_clock::now();
   std::vector<MavlinkMessage> create_broadcast_stats_if_needed();
-  [[nodiscard]] std::vector<MavlinkMessage> generate_mav_wb_stats();
+  [[nodiscard]] std::vector<MavlinkMessage> generate_channel_progress();
   [[nodiscard]] std::vector<MavlinkMessage> generate_mav_link_usage_stats();
   [[nodiscard]] MavlinkMessage generate_ohd_version() const;
   // pack all the buffered log messages
@@ -123,7 +123,6 @@ class OHDMainComponent : public MavlinkComponent {
   std::vector<MavlinkMessage> generate_storage_information();
   std::vector<MavlinkMessage> take_async_messages();
   std::shared_ptr<spdlog::logger> m_console;
-  std::chrono::steady_clock::time_point m_last_stats_diagnostic{};
   std::unique_ptr<LastKnowPosition> m_last_known_position = nullptr;
   // Only set / used on air, where we have a uart connection to the FC and
   // therefore can be 100% sure about the FC sys id

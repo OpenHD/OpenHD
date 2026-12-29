@@ -24,19 +24,48 @@
 #ifndef OPENHD_OPENHD_OHD_COMMON_OPENHD_LINK_STATISTICS_HPP_
 #define OPENHD_OPENHD_OHD_COMMON_OPENHD_LINK_STATISTICS_HPP_
 
+#include <cstdint>
 #include <cstring>
-#include "mavlink_statistics.hpp"
 #include <optional>
 #include <sstream>
 #include <string>
 
-// Wire fields are generated from the OpenHD MAVLink XML without a transport
-// dependency. Only application-only state and helpers are declared here.
-
+// In-process counters for independent transports. No MAVLink dependency.
 namespace openhd::link_statistics {
 
-using Xmavlink_openhd_stats_monitor_mode_wifi_link_t = mavlink_types::openhd_stats_monitor_mode_wifi_link;
-struct Xmavlink_openhd_stats_telemetry_t : mavlink_types::openhd_stats_telemetry {
+struct LinkCounters {
+    int32_t curr_tx_bps{};
+    int32_t curr_rx_bps{};
+    uint32_t count_tx_inj_error_hint{};
+    uint32_t count_tx_dropped_packets{};
+    int32_t dummy2{};
+    int16_t curr_tx_pps{};
+    int16_t curr_rx_pps{};
+    int16_t curr_rx_big_gaps_counter{};
+    uint16_t curr_tx_channel_mhz{};
+    uint16_t curr_rate_kbits{};
+    int16_t dummy1{};
+    int8_t curr_rx_packet_loss_perc{};
+    uint8_t curr_tx_channel_w_mhz{};
+    uint8_t curr_tx_mcs_index{};
+    uint8_t curr_n_rate_adjustments{};
+    uint8_t bitfield{};
+    uint8_t pollution_perc{};
+    int8_t rx_snr_antenna1{};
+    int8_t rx_snr_antenna2{};
+    int8_t card_temperature{};
+    int8_t dummy0{};
+};
+struct TelemetryCounters {
+    int32_t curr_tx_bps{};
+    int32_t curr_rx_bps{};
+    int32_t dummy2{};
+    int16_t curr_tx_pps{};
+    int16_t curr_rx_pps{};
+    int16_t curr_rx_packet_loss_perc{};
+    int16_t dummy1{};
+    int8_t dummy0{};
+
   [[nodiscard]] std::string to_string() const {
     std::stringstream ss;
     ss << "StatsTelemetry{";
@@ -47,64 +76,99 @@ struct Xmavlink_openhd_stats_telemetry_t : mavlink_types::openhd_stats_telemetry
     return ss.str();
   }
 };
-using Xmavlink_openhd_stats_wb_video_air_t = mavlink_types::openhd_stats_wb_video_air;
-using Xmavlink_openhd_stats_wb_video_air_fec_performance_t = mavlink_types::openhd_stats_wb_video_air_fec_performance;
-using Xmavlink_openhd_stats_wb_video_ground_t = mavlink_types::openhd_stats_wb_video_ground;
-using Xmavlink_openhd_stats_wb_video_ground_fec_performance_t = mavlink_types::openhd_stats_wb_video_ground_fec_performance;
-struct Xmavlink_openhd_stats_monitor_mode_wifi_card_t : mavlink_types::openhd_stats_monitor_mode_wifi_card {
-  bool NON_MAVLINK_CARD_ACTIVE = false;
+struct AirVideoCounters {
+    int32_t curr_measured_encoder_bitrate{};
+    int32_t curr_injected_bitrate{};
+    int32_t curr_injected_pps{};
+    int32_t curr_dropped_frames{};
+    int32_t dummy2{};
+    int16_t curr_recommended_bitrate{};
+    int16_t curr_fec_percentage{};
+    int16_t dummy1{};
+    uint8_t link_index{};
+    int8_t dummy0{};
+};
+struct GroundVideoCounters {
+    int32_t curr_incoming_bitrate{};
+    uint32_t count_blocks_total{};
+    uint32_t count_blocks_lost{};
+    uint32_t count_blocks_recovered{};
+    uint32_t count_fragments_recovered{};
+    int32_t dummy2{};
+    int16_t dummy1{};
+    uint8_t link_index{};
+    int8_t dummy0{};
+};
+struct AdapterCounters {
+    uint32_t count_p_received{};
+    uint32_t count_p_injected{};
+    int32_t dummy2{};
+    int16_t tx_power_current{};
+    int16_t tx_power_armed{};
+    int16_t tx_power_disarmed{};
+    int16_t dummy1{};
+    uint8_t card_index{};
+    uint8_t card_type{};
+    uint8_t tx_active{};
+    int8_t rx_rssi{};
+    int8_t rx_rssi_1{};
+    int8_t rx_rssi_2{};
+    int8_t rx_noise_adapter{};
+    int8_t rx_noise_antenna1{};
+    int8_t rx_noise_antenna2{};
+    int8_t rx_signal_quality_adapter{};
+    int8_t rx_signal_quality_antenna1{};
+    int8_t rx_signal_quality_antenna2{};
+    int8_t curr_rx_packet_loss_perc{};
+    uint8_t curr_status{};
+    int8_t rx_snr_antenna1{};
+    int8_t rx_snr_antenna2{};
+    int8_t card_temperature{};
+    int8_t dummy0{};
+
+  bool active = false;
   uint8_t card_sub_type{};
 };
-struct Xmavlink_openhd_wifbroadcast_gnd_operating_mode_t : mavlink_types::openhd_wifbroadcast_gnd_operating_mode {
-  uint16_t extra_channel_mhz{};
-  uint8_t extra_channel_width_mhz{};
-  uint8_t progress{};
-  uint8_t success{};
-};
-
 // Stats per connected card
 using StatsAllCards =
-    std::array<Xmavlink_openhd_stats_monitor_mode_wifi_card_t, 4>;
+    std::array<AdapterCounters, 4>;
 
 struct StatsAirGround {
   bool is_air = false;
   bool ready = false;
   // air and ground
-  Xmavlink_openhd_stats_monitor_mode_wifi_link_t monitor_mode_link;
-  Xmavlink_openhd_stats_telemetry_t telemetry;
+  LinkCounters link_counters;
+  TelemetryCounters telemetry;
   StatsAllCards cards;
   // for air
-  std::vector<Xmavlink_openhd_stats_wb_video_air_t> stats_wb_video_air;
-  Xmavlink_openhd_stats_wb_video_air_fec_performance_t air_fec_performance;
+  std::vector<AirVideoCounters> video_air;
   // for ground
-  std::vector<Xmavlink_openhd_stats_wb_video_ground_t> stats_wb_video_ground;
-  Xmavlink_openhd_stats_wb_video_ground_fec_performance_t gnd_fec_performance;
-  Xmavlink_openhd_wifbroadcast_gnd_operating_mode_t gnd_operating_mode;
+  std::vector<GroundVideoCounters> video_ground;
 };
 
 typedef std::function<void(StatsAirGround all_stats)> STATS_CALLBACK;
 
 // Bit field for boolean only value(s)
-struct MonitorModeLinkBitfield {
+struct LinkFlags {
   unsigned int stbc : 1;
   unsigned int lpdc : 1;
   unsigned int short_guard : 1;
   unsigned int curr_rx_last_packet_status_good : 1;
   // Set when this message is emitted by ArtosynLink.
   unsigned int artosyn_link_active : 1;
-  // Set when monitor_mode_link dummy fields carry Artosyn debug metrics.
+  // Set when link_counters dummy fields carry Artosyn debug metrics.
   unsigned int artosyn_debug_stats_present : 1;
   unsigned int unused : 2;
 } __attribute__((packed));
-static_assert(sizeof(MonitorModeLinkBitfield) == 1);
+static_assert(sizeof(LinkFlags) == 1);
 static uint8_t write_monitor_link_bitfield(
-    const MonitorModeLinkBitfield& bitfield) {
+    const LinkFlags& bitfield) {
   uint8_t ret;
   std::memcpy(&ret, (uint8_t*)&bitfield, 1);
   return ret;
 }
-static MonitorModeLinkBitfield parse_monitor_link_bitfield(uint8_t bitfield) {
-  MonitorModeLinkBitfield ret{};
+static LinkFlags parse_monitor_link_bitfield(uint8_t bitfield) {
+  LinkFlags ret{};
   std::memcpy((uint8_t*)&ret, &bitfield, 1);
   return ret;
 }

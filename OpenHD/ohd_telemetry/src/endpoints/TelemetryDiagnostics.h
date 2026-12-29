@@ -20,13 +20,6 @@ class TelemetryDiagnostics {
     auto found = counts.find(key);
     if (found == counts.end() && counts.size() >= 128) { ++untracked; return; }
     ++counts[key].events[event];
-    if (event == Rx && message.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_CARD) {
-      mavlink_openhd_stats_monitor_mode_wifi_card_t card{};
-      mavlink_msg_openhd_stats_monitor_mode_wifi_card_decode(&message, &card);
-      auto& row = counts[key];
-      row.last_card = card.card_index; row.last_rssi = card.rx_rssi;
-      row.last_card_time = std::chrono::steady_clock::now();
-    }
   }
   void callback_time(std::chrono::steady_clock::duration duration) {
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
@@ -49,11 +42,6 @@ class TelemetryDiagnostics {
             << unsigned(std::get<1>(entry.first)) << '/' << std::get<2>(entry.first) << ':';
         const auto& row = entry.second;
         for (int i = 0; i < 5; ++i) out << (i ? "," : "") << row.events[i];
-        if (row.last_card >= 0) {
-          out << "(card=" << row.last_card << ",rssi=" << row.last_rssi
-              << ",age_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
-                     now - row.last_card_time).count() << ')';
-        }
       }
       summary = out.str();
       max_callback_ms = 0;
@@ -64,8 +52,6 @@ class TelemetryDiagnostics {
  private:
   struct Counts {
     uint64_t events[5]{};
-    int last_card = -1, last_rssi = -128;
-    std::chrono::steady_clock::time_point last_card_time{};
   };
   std::mutex mutex;
   std::map<std::tuple<uint8_t, uint8_t, uint32_t>, Counts> counts;

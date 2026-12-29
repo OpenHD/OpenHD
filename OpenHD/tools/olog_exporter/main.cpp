@@ -257,38 +257,26 @@ void write_openhd_version(std::ofstream& stream, uint8_t sysid,
   write_message(stream, msg, packet_index);
 }
 
-void write_telemetry_stats(std::ofstream& stream, uint8_t sysid, int tick,
-                           int& packet_index) {
+void write_wave_stats(std::ofstream& stream, int tick, int& packet_index) {
   mavlink_message_t msg{};
-  mavlink_msg_openhd_stats_telemetry_pack(
-      sysid, kOpenHdComponentId, &msg, static_cast<int16_t>(110 + tick),
-      static_cast<int16_t>(95 + tick), 4'000'000 + tick * 12'000,
-      3'700'000 + tick * 10'000, static_cast<int16_t>(tick % 6), 0, 0, 0);
+  mavlink_data96_t rx{};
+  rx.type = 0x57;
+  rx.len = 56;
+  std::memcpy(rx.data, "WVR1", 4);
+  rx.data[4] = 100;
+  rx.data[8] = tick % 6;
+  rx.data[29] = 67 - tick % 5;
+  rx.data[30] = 64;
+  rx.data[47] = 255;
+  rx.data[48] = 12;
+  mavlink_msg_data96_encode(kOpenHdGroundSysId, kOpenHdComponentId, &msg, &rx);
   write_message(stream, msg, packet_index);
-}
-
-void write_wifi_card_stats(std::ofstream& stream, uint8_t sysid, int tick,
-                           int& packet_index) {
-  mavlink_message_t msg{};
-  mavlink_msg_openhd_stats_monitor_mode_wifi_card_pack(
-      sysid, kOpenHdComponentId, &msg, 0, 1, 1,
-      static_cast<int8_t>(-43 - (tick % 5)), static_cast<int8_t>(-42),
-      static_cast<int8_t>(-47), static_cast<int8_t>(-93),
-      static_cast<int8_t>(-94), static_cast<int8_t>(-92),
-      static_cast<int8_t>(78), static_cast<int8_t>(80),
-      static_cast<int8_t>(73), 20, 20, 10, 1200 + tick * 3,
-      1180 + tick * 2, static_cast<int8_t>(tick % 4), 0,
-      static_cast<int8_t>(32), static_cast<int8_t>(29),
-      static_cast<int8_t>(46), 0, 0, 0);
-  write_message(stream, msg, packet_index);
-}
-
-void write_video_air_stats(std::ofstream& stream, int tick, int& packet_index) {
-  mavlink_message_t msg{};
-  mavlink_msg_openhd_stats_wb_video_air_pack(
-      kOpenHdAirSysId, kOpenHdComponentId, &msg, 0, 8500,
-      7'900'000 + tick * 20'000, 8'300'000 + tick * 25'000, 820 + tick,
-      tick / 3, 20, 0, 0, 0);
+  mavlink_data96_t tx{};
+  tx.type = 0x57;
+  tx.len = 12;
+  std::memcpy(tx.data, "WVT1", 4);
+  tx.data[4] = 12;
+  mavlink_msg_data96_encode(kOpenHdAirSysId, kOpenHdComponentId, &msg, &tx);
   write_message(stream, msg, packet_index);
 }
 
@@ -299,12 +287,9 @@ std::string replay_json_line(int tick, int first_packet_index, int packet_count,
   const auto timestamp = start + std::chrono::milliseconds(elapsed_ms);
   const int ground_tx_pps = 110 + tick;
   const int ground_rx_pps = 95 + tick;
-  const int ground_tx_bps = 4'000'000 + tick * 12'000;
-  const int ground_rx_bps = 3'700'000 + tick * 10'000;
   const int packet_loss = tick % 6;
   const int air_bitrate = 7'900'000 + tick * 20'000;
   const int injected_bitrate = 8'300'000 + tick * 25'000;
-  const int injected_pps = 820 + tick;
   const int dropped_frames = tick / 3;
   const int rx_rssi = -43 - (tick % 5);
   const int link_quality = 78;
@@ -319,19 +304,10 @@ std::string replay_json_line(int tick, int first_packet_index, int packet_count,
       << ",\"packet_first\":" << first_packet_index
       << ",\"packet_count\":" << packet_count
       << ",\"variables\":{"
-      << "\"OpenHD Ground.OPENHD_STATS_TELEMETRY.curr_tx_pps\":" << ground_tx_pps
-      << ",\"OpenHD Ground.OPENHD_STATS_TELEMETRY.curr_rx_pps\":" << ground_rx_pps
-      << ",\"OpenHD Ground.OPENHD_STATS_TELEMETRY.curr_tx_bps\":" << ground_tx_bps
-      << ",\"OpenHD Ground.OPENHD_STATS_TELEMETRY.curr_rx_bps\":" << ground_rx_bps
-      << ",\"OpenHD Ground.OPENHD_STATS_TELEMETRY.curr_rx_packet_loss_perc\":" << packet_loss
-      << ",\"OpenHD Ground.OPENHD_STATS_MONITOR_MODE_WIFI_CARD.rx_rssi\":" << rx_rssi
-      << ",\"OpenHD Ground.OPENHD_STATS_MONITOR_MODE_WIFI_CARD.rx_signal_quality_adapter\":" << link_quality
-      << ",\"OpenHD Ground.OPENHD_STATS_MONITOR_MODE_WIFI_CARD.rx_snr_antenna1\":" << snr
-      << ",\"OpenHD Ground.OPENHD_STATS_MONITOR_MODE_WIFI_CARD.card_temperature\":" << card_temp
-      << ",\"OpenHD Air.OPENHD_STATS_WB_VIDEO_AIR.curr_measured_encoder_bitrate\":" << air_bitrate
-      << ",\"OpenHD Air.OPENHD_STATS_WB_VIDEO_AIR.curr_injected_bitrate\":" << injected_bitrate
-      << ",\"OpenHD Air.OPENHD_STATS_WB_VIDEO_AIR.curr_injected_pps\":" << injected_pps
-      << ",\"OpenHD Air.OPENHD_STATS_WB_VIDEO_AIR.curr_dropped_frames\":" << dropped_frames
+      << "\"OpenHD Ground.Wave.loss_percent\":" << tick % 6
+      << ",\"OpenHD Ground.Wave.rssi_dbm\":" << -43 - tick % 5
+      << ",\"OpenHD Ground.Wave.snr_db\":32"
+      << ",\"OpenHD Air.Wave.mcs\":5"
       << ",\"Drone.ATTITUDE.roll\":" << drone.roll_rad
       << ",\"Drone.ATTITUDE.pitch\":" << drone.pitch_rad
       << ",\"Drone.ATTITUDE.yaw\":" << drone.yaw_rad
@@ -416,10 +392,7 @@ void export_olog(const Options& options) {
     const int first_packet_index = packet_index;
     const int elapsed_ms = tick * 1000 / options.rate_hz;
     const auto drone = make_drone_sample(tick, elapsed_ms);
-    write_telemetry_stats(stream, kOpenHdGroundSysId, tick, packet_index);
-    write_telemetry_stats(stream, kOpenHdAirSysId, tick, packet_index);
-    write_wifi_card_stats(stream, kOpenHdGroundSysId, tick, packet_index);
-    write_video_air_stats(stream, tick, packet_index);
+    write_wave_stats(stream, tick, packet_index);
     write_drone_messages(stream, tick, drone, packet_index);
     write_debug_line(debug, replay_json_line(tick, first_packet_index,
                                              packet_index - first_packet_index,

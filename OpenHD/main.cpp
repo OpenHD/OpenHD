@@ -603,12 +603,12 @@ int main(int argc, char *argv[]) {
         if (stats.ready) {
           link_active = stats.telemetry.curr_rx_pps > 0;
           if (options.run_as_air) {
-            for (const auto& video : stats.stats_wb_video_air)
+            for (const auto& video : stats.video_air)
               video_active = video_active || video.curr_injected_bitrate > 0;
             // One-way Air transmission is useful even without an uplink.
             link_active = link_active || stats.telemetry.curr_tx_pps > 0;
           } else {
-            for (const auto& video : stats.stats_wb_video_ground)
+            for (const auto& video : stats.video_ground)
               video_active = video_active || video.curr_incoming_bitrate > 0;
           }
         }

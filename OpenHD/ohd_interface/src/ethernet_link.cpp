@@ -924,16 +924,16 @@ void EthernetLink::update_link_stats() {
   openhd::link_statistics::StatsAirGround stats{};
   stats.is_air = m_profile.is_air;
   stats.ready = true;
-  stats.monitor_mode_link.curr_tx_bps = clamp_int32(tx_bps);
-  stats.monitor_mode_link.curr_rx_bps = clamp_int32(rx_bps);
-  stats.monitor_mode_link.curr_tx_pps = clamp_int16(static_cast<int>(tx_pps));
-  stats.monitor_mode_link.curr_rx_pps = clamp_int16(static_cast<int>(rx_pps));
+  stats.link_counters.curr_tx_bps = clamp_int32(tx_bps);
+  stats.link_counters.curr_rx_bps = clamp_int32(rx_bps);
+  stats.link_counters.curr_tx_pps = clamp_int16(static_cast<int>(tx_pps));
+  stats.link_counters.curr_rx_pps = clamp_int16(static_cast<int>(rx_pps));
   const int64_t last_rx_ts =
       m_last_rx_packet_ts_ms.load(std::memory_order_relaxed);
   const bool rx_ok = last_rx_ts > 0 && (now_ms - last_rx_ts) <= 5000;
-  const auto bitfield = openhd::link_statistics::MonitorModeLinkBitfield{
+  const auto bitfield = openhd::link_statistics::LinkFlags{
       false, false, false, rx_ok};
-  stats.monitor_mode_link.bitfield =
+  stats.link_counters.bitfield =
       openhd::link_statistics::write_monitor_link_bitfield(bitfield);
   stats.telemetry.curr_tx_bps = clamp_int32(tx_tele_bps);
   stats.telemetry.curr_rx_bps = clamp_int32(rx_tele_bps);
@@ -943,7 +943,7 @@ void EthernetLink::update_link_stats() {
   if (m_profile.is_air) {
     for (int i = 0; i < openhd::non_wb::VideoBitrateMeter::kMaxStreams; ++i) {
       const auto sample = m_video_bitrate_meter.sample_stream(i, now_ms);
-      openhd::link_statistics::Xmavlink_openhd_stats_wb_video_air_t air_video{};
+      openhd::link_statistics::AirVideoCounters air_video{};
       const auto cam_stats = openhd::LinkActionHandler::instance().get_cam_info(i);
       if (sample.total_packets == 0 && cam_stats.measured_bitrate_bps == 0) {
         continue;
@@ -965,7 +965,7 @@ void EthernetLink::update_link_stats() {
       air_video.curr_injected_pps = sample.packets_per_second;
       air_video.curr_dropped_frames = 0;
       air_video.curr_fec_percentage = 0;
-      stats.stats_wb_video_air.push_back(air_video);
+      stats.video_air.push_back(air_video);
     }
   }
   openhd::LinkActionHandler::instance().update_link_stats(stats);

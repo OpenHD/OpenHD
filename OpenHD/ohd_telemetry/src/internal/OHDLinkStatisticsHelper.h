@@ -25,7 +25,7 @@
 #define OPENHD_OPENHD_OHD_TELEMETRY_SRC_INTERNAL_OHDLINKSTATISTICSHELPER_H_
 
 #include "../mav_include.h"
-#include "../mavlink_statistics_encode.hpp"
+#include <cstring>
 #include "openhd_action_handler.h"
 #include "openhd_external_device.h"
 #include "openhd_link_statistics.hpp"
@@ -35,84 +35,15 @@
 
 namespace openhd::LinkStatisticsHelper {
 
-static MavlinkMessage pack_card(
-    const uint8_t system_id, const uint8_t component_id, int card_index,
-    const openhd::link_statistics::
-        Xmavlink_openhd_stats_monitor_mode_wifi_card_t& card_stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(card_stats);
-  tmp.card_index = card_index;
-  mavlink_msg_openhd_stats_monitor_mode_wifi_card_encode(
-      system_id, component_id, &msg.m, &tmp);
-  return msg;
-}
-
-static MavlinkMessage pack_link_general(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::
-        Xmavlink_openhd_stats_monitor_mode_wifi_link_t&
-            stats_monitor_mode_link) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats_monitor_mode_link);
-  mavlink_msg_openhd_stats_monitor_mode_wifi_link_encode(
-      system_id, component_id, &msg.m, &tmp);
-  return msg;
-}
-
-static MavlinkMessage pack_tele(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::Xmavlink_openhd_stats_telemetry_t& stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  tmp.dummy0 = 0; tmp.dummy1 = 0; tmp.dummy2 = 0;
-  mavlink_msg_openhd_stats_telemetry_encode(system_id, component_id, &msg.m,
-                                            &tmp);
-  return msg;
-}
-
-static MavlinkMessage pack_vid_air(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::Xmavlink_openhd_stats_wb_video_air_t&
-        stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  mavlink_msg_openhd_stats_wb_video_air_encode(system_id, component_id, &msg.m,
-                                               &tmp);
-  return msg;
-}
-
-static MavlinkMessage pack_vid_air_fec_performance(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::
-        Xmavlink_openhd_stats_wb_video_air_fec_performance_t& stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  // Preserve the optional Smart Link diagnostics. Manual mode sends zeros.
-  mavlink_msg_openhd_stats_wb_video_air_fec_performance_encode(
-      system_id, component_id, &msg.m, &tmp);
-  return msg;
-}
-
-static MavlinkMessage pack_vid_gnd(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::Xmavlink_openhd_stats_wb_video_ground_t&
-        stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  mavlink_msg_openhd_stats_wb_video_ground_encode(system_id, component_id,
-                                                  &msg.m, &tmp);
-  return msg;
-}
-
-static MavlinkMessage pack_vid_gnd_fec_performance(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::
-        Xmavlink_openhd_stats_wb_video_ground_fec_performance_t& stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  // Preserve the versioned retry counters for local and tethered displays.
-  mavlink_msg_openhd_stats_wb_video_ground_fec_performance_encode(
-      system_id, component_id, &msg.m, &tmp);
+static MavlinkMessage pack_wave(uint8_t sys, uint8_t comp,
+                                const uint8_t* data, uint8_t length) {
+  mavlink_data96_t payload{};
+  if (length > sizeof(payload.data)) return {};
+  payload.type = 0x57;
+  payload.len = length;
+  std::memcpy(payload.data, data, length);
+  MavlinkMessage msg{};
+  mavlink_msg_data96_encode(sys, comp, &msg.m, &payload);
   return msg;
 }
 
@@ -146,67 +77,40 @@ static MavlinkMessage pack_camera_stats(
                                               &tmp);
   return msg;
 }
-static MavlinkMessage pack_mavlink_openhd_wifbroadcast_gnd_operating_mode(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::link_statistics::
-        Xmavlink_openhd_wifbroadcast_gnd_operating_mode_t& stats) {
-  MavlinkMessage msg;
-  auto tmp = openhd::mavlink_types::to_mavlink(stats);
-  tmp.dummy0 = 0; tmp.dummy1 = 0; tmp.dummy2 = 0;
-  mavlink_msg_openhd_wifbroadcast_gnd_operating_mode_encode(
-      system_id, component_id, &msg.m, &tmp);
-  return msg;
-}
 
 static MavlinkMessage generate_msg_analyze_channels_progress(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::LinkActionHandler::AnalyzeChannelsResult progress) {
-  MavlinkMessage msg;
-  mavlink_openhd_wifbroadcast_analyze_channels_progress_t tmp{};
-  static_assert(sizeof(tmp.channels_mhz) == sizeof(progress.channels_mhz));
-  static_assert(sizeof(tmp.foreign_packets) ==
-                sizeof(progress.foreign_packets));
-  memcpy(tmp.channels_mhz, progress.channels_mhz.data(),
-         sizeof(tmp.channels_mhz));
-  memcpy(tmp.foreign_packets, progress.foreign_packets.data(),
-         sizeof(tmp.foreign_packets));
-  if (progress.rf_total_channels > 0) {
-    tmp.dummy0 = 0x504b; // paged packet counts; no RF-energy/busy metrics
-    tmp.dummy1 = progress.rf_batch_id;
-    tmp.dummy2 = (static_cast<uint32_t>(progress.rf_total_channels) << 16) | progress.rf_page_offset;
+    uint8_t sys, uint8_t comp,
+    const openhd::LinkActionHandler::AnalyzeChannelsResult& page) {
+  // A full 30-channel page needs 194 bytes. V2_EXTENSION carries it atomically.
+  mavlink_v2_extension_t ext{};
+  ext.message_type = 0x5753;
+  auto b = ext.payload;
+  std::memcpy(b, "WVS1", 4);
+  b[4] = page.progress;
+  b[5] = page.devourer_survey ? 2 : page.rf_sampled_busy ? 1 : 0;
+  auto put = [b](int at, uint16_t v) { b[at] = v; b[at + 1] = v >> 8; };
+  put(6, page.rf_batch_id);
+  put(8, page.rf_batch_id >> 16);
+  put(10, page.rf_page_offset);
+  put(12, page.rf_total_channels);
+  for (int i = 0; i < 30; ++i) {
+    put(14 + i * 6, page.channels_mhz[i]);
+    put(16 + i * 6, page.foreign_packets[i]);
+    put(18 + i * 6, page.devourer_survey ? page.survey_metrics[i]
+                                         : page.rf_busy_centipercent[i]);
   }
-  if (progress.rf_sampled_busy) {
-    tmp.dummy1=progress.rf_batch_id;
-    tmp.dummy2=(static_cast<uint32_t>(progress.rf_total_channels)<<16)|progress.rf_page_offset;
-    tmp.dummy0=0x4553;  // ESP RF metric, not foreign packet counts.
-    memcpy(tmp.dummy,progress.rf_busy_centipercent.data(),sizeof(tmp.dummy));
-  }
-  if (progress.devourer_survey) {
-    // Versioned use of reserved fields; the MAVLink layout/CRC is unchanged.
-    // Per channel: bit15 NHM valid, bit14 CLM valid, bits7..13 NHM env %, bits0..6 busy %.
-    tmp.dummy0 = 0x4456;
-    tmp.dummy1 = progress.rf_batch_id;
-    tmp.dummy2 = (static_cast<uint32_t>(progress.rf_total_channels) << 16) | progress.rf_page_offset;
-    memcpy(tmp.dummy, progress.survey_metrics.data(), sizeof(tmp.dummy));
-  }
-  tmp.progress_perc = progress.progress;
-  mavlink_msg_openhd_wifbroadcast_analyze_channels_progress_encode(
-      system_id, component_id, &msg.m, &tmp);
+  MavlinkMessage msg{};
+  mavlink_msg_v2_extension_encode(sys, comp, &msg.m, &ext);
   return msg;
 }
 
 static MavlinkMessage generate_msg_scan_channels_progress(
-    const uint8_t system_id, const uint8_t component_id,
-    const openhd::LinkActionHandler::ScanChannelsProgress progress) {
-  MavlinkMessage msg;
-  mavlink_openhd_wifbroadcast_scan_channels_progress_t tmp{};
-  tmp.progress = progress.progress;
-  tmp.channel_mhz = progress.channel_mhz;
-  tmp.channel_width_mhz = progress.channel_width_mhz;
-  tmp.success = progress.success;
-  mavlink_msg_openhd_wifbroadcast_scan_channels_progress_encode(
-      system_id, component_id, &msg.m, &tmp);
-  return msg;
+    uint8_t sys, uint8_t comp,
+    const openhd::LinkActionHandler::ScanChannelsProgress& scan) {
+  uint8_t data[] = {'W', 'V', 'C', '1', uint8_t(scan.progress),
+                    uint8_t(scan.channel_mhz), uint8_t(scan.channel_mhz >> 8),
+                    uint8_t(scan.channel_width_mhz), uint8_t(scan.success)};
+  return pack_wave(sys, comp, data, sizeof(data));
 }
 
 static MavlinkMessage generate_sys_status1(

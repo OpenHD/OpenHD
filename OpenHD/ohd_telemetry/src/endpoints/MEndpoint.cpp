@@ -22,7 +22,7 @@
  ******************************************************************************/
 
 #include "MEndpoint.h"
-#include "../legacy_radio_settings.h"
+#include "../mavlink_parser.h"
 
 #include "openhd_spdlog_include.h"
 

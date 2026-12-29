@@ -76,7 +76,7 @@ struct AggregatedMavlinkPacket {
 };
 /**
  * It is more efficient to aggregate / keep mavlink messages in chunks instead
- * of using a wb packet for each of them - Aggregates the given mavlink
+ * of using a link packet for each of them - Aggregates the given mavlink
  * message(s) int packets >=@param max_mtu The n of recommended retransmissions
  * is the highest recommended number of all aggregated mavlink messages.
  */

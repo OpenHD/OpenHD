@@ -1344,10 +1344,10 @@ void ArtosynLink::update_link_stats() {
   stats.is_air = m_profile.is_air;
   stats.ready = true;
 
-  stats.monitor_mode_link.curr_tx_bps = clamp_int32(tx_bps);
-  stats.monitor_mode_link.curr_rx_bps = clamp_int32(rx_bps);
-  stats.monitor_mode_link.curr_tx_pps = clamp_int16(static_cast<int>(tx_pps));
-  stats.monitor_mode_link.curr_rx_pps = clamp_int16(static_cast<int>(rx_pps));
+  stats.link_counters.curr_tx_bps = clamp_int32(tx_bps);
+  stats.link_counters.curr_rx_bps = clamp_int32(rx_bps);
+  stats.link_counters.curr_tx_pps = clamp_int16(static_cast<int>(tx_pps));
+  stats.link_counters.curr_rx_pps = clamp_int16(static_cast<int>(rx_pps));
 
   int link_state = -1;
   int rx_mcs = -1;
@@ -1388,14 +1388,14 @@ void ArtosynLink::update_link_stats() {
     update_video_bitrate_recommendation(bitrate_capacity_kbits, now_ms);
   }
   if (have_metrics) {
-    stats.monitor_mode_link.curr_tx_mcs_index = clamp_uint8(tx_mcs);
+    stats.link_counters.curr_tx_mcs_index = clamp_uint8(tx_mcs);
     const int video_gear = ascent ? rx_bw : bw;
-    stats.monitor_mode_link.curr_tx_channel_w_mhz =
+    stats.link_counters.curr_tx_channel_w_mhz =
         clamp_uint8(bandwidth_enum_to_mhz(video_gear));
     // CX485 RX status can read 2100 MHz while the link is at 5839 MHz.
     // Use the TX channel like Kestrel's ar8030_link_stats.cpp.
     const int tx_mhz = tx_freq_khz > 0 ? tx_freq_khz / 1000 : 0;
-    stats.monitor_mode_link.curr_tx_channel_mhz = clamp_uint16(tx_mhz);
+    stats.link_counters.curr_tx_channel_mhz = clamp_uint16(tx_mhz);
     // The vendor status API reports physical and "real" throughput in bit/s,
     // while tx_tp_th and the MAVLink curr_rate field use kbit/s. Passing the
     // raw real-throughput value used to saturate the uint16 MAVLink field at
@@ -1408,18 +1408,18 @@ void ArtosynLink::update_link_stats() {
             : (tx_tp_th > 0
                    ? tx_tp_th
                    : (tx_phy_tp > 0 ? (tx_phy_tp + 500) / 1000 : -1));
-    stats.monitor_mode_link.curr_rate_kbits = clamp_uint16(ascent && rx_tp_th > 0 ? rx_tp_th : rate_kbits);
+    stats.link_counters.curr_rate_kbits = clamp_uint16(ascent && rx_tp_th > 0 ? rx_tp_th : rate_kbits);
   }
   const bool artosyn_debug_stats_enabled =
       ascent || is_openhd_debug_mode_enabled_cached(now_ms);
   if (artosyn_debug_stats_enabled) {
     // Artosyn-specific debug: expose additional RX/TX link metrics via spare
     // fields so ground tools can observe them continuously.
-    stats.monitor_mode_link.dummy0 = clamp_int8(ascent ? std::max(-1, video_mcs) : rx_mcs);
+    stats.link_counters.dummy0 = clamp_int8(ascent ? std::max(-1, video_mcs) : rx_mcs);
     const int tx_phy_rate_mbps =
         ascent && rx_tp_th > 0 ? (rx_tp_th + 500) / 1000 :
         tx_phy_tp > 0 ? ((tx_phy_tp + 500000) / 1000000) : -1;
-    stats.monitor_mode_link.dummy1 = clamp_int16(tx_phy_rate_mbps);
+    stats.link_counters.dummy1 = clamp_int16(tx_phy_rate_mbps);
     const int rx_real_kbits =
         rx_real_tp > 0 ? (rx_real_tp + 500) / 1000 : -1;
     const int rx_rate_kbits =
@@ -1428,13 +1428,13 @@ void ArtosynLink::update_link_stats() {
             : (rx_tp_th > 0
                    ? rx_tp_th
                    : (rx_phy_tp > 0 ? (rx_phy_tp + 500) / 1000 : -1));
-    stats.monitor_mode_link.dummy2 = clamp_int32(ascent ? std::max<int64_t>(0, rx_bps - rx_tele_bps) / 1000 : rx_rate_kbits);
+    stats.link_counters.dummy2 = clamp_int32(ascent ? std::max<int64_t>(0, rx_bps - rx_tele_bps) / 1000 : rx_rate_kbits);
   } else {
     // Keep legacy semantics (non-Artosyn links use dummy1 for foreign pps).
     // Artosyn does not provide that value, so emit neutral defaults.
-    stats.monitor_mode_link.dummy0 = 0;
-    stats.monitor_mode_link.dummy1 = 0;
-    stats.monitor_mode_link.dummy2 = 0;
+    stats.link_counters.dummy0 = 0;
+    stats.link_counters.dummy1 = 0;
+    stats.link_counters.dummy2 = 0;
   }
 
   const int64_t last_rx_ts =
@@ -1491,10 +1491,10 @@ void ArtosynLink::update_link_stats() {
     std::lock_guard<std::mutex> lock(m_bandwidth_mutex);
     apply_bandwidth_locked();
   }
-  const auto bitfield = openhd::link_statistics::MonitorModeLinkBitfield{
+  const auto bitfield = openhd::link_statistics::LinkFlags{
       false, false, false, rx_ok || link_connected, true,
       artosyn_debug_stats_enabled, 0};
-  stats.monitor_mode_link.bitfield =
+  stats.link_counters.bitfield =
       openhd::link_statistics::write_monitor_link_bitfield(bitfield);
 
   int role = -1;
@@ -1638,7 +1638,7 @@ void ArtosynLink::update_link_stats() {
   if (m_profile.is_air) {
     for (int i = 0; i < openhd::non_wb::VideoBitrateMeter::kMaxStreams; ++i) {
       const auto sample = m_video_bitrate_meter.sample_stream(i, now_ms);
-      openhd::link_statistics::Xmavlink_openhd_stats_wb_video_air_t air_video{};
+      openhd::link_statistics::AirVideoCounters air_video{};
       const auto cam_stats = openhd::LinkActionHandler::instance().get_cam_info(i);
       if (sample.total_packets == 0 && cam_stats.measured_bitrate_bps == 0) {
         continue;
@@ -1661,12 +1661,12 @@ void ArtosynLink::update_link_stats() {
       air_video.curr_injected_pps = sample.packets_per_second;
       air_video.curr_dropped_frames = 0;
       air_video.curr_fec_percentage = 0;
-      stats.stats_wb_video_air.push_back(air_video);
+      stats.video_air.push_back(air_video);
     }
   }
 
   auto& card = stats.cards.at(0);
-  card.NON_MAVLINK_CARD_ACTIVE = true;
+  card.active = true;
   card.card_index = 0;
   const auto artosyn_usb = detect_artosyn_usb_info_cached(now_ms);
   // This stats producer only exists for the Artosyn backend. Keep the UI and
@@ -1717,10 +1717,10 @@ void ArtosynLink::update_link_stats() {
           : -1;
   if (ascent) {
     card.curr_rx_packet_loss_perc = m_ascent_loss.sample();
-    stats.monitor_mode_link.curr_rx_packet_loss_perc = card.curr_rx_packet_loss_perc;
-    openhd::link_statistics::Xmavlink_openhd_stats_wb_video_ground_t video{};
+    stats.link_counters.curr_rx_packet_loss_perc = card.curr_rx_packet_loss_perc;
+    openhd::link_statistics::GroundVideoCounters video{};
     video.curr_incoming_bitrate = clamp_int32(std::max<int64_t>(0, rx_bps - rx_tele_bps));
-    stats.stats_wb_video_ground.push_back(video);
+    stats.video_ground.push_back(video);
   }
   int pwr_dbm = -1;
   if (!first_sample) {

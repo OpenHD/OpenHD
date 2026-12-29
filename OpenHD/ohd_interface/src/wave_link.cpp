@@ -1,4 +1,5 @@
 #include "wave_link.h"
+#include "wave_rx_stats.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -273,6 +274,14 @@ void WaveLink::read_reports() {
                   get<int8_t>(bytes + 72 + 2 * i),
                   get<int8_t>(bytes + 73 + 2 * i)};
   }
+  if (has_radio) {
+    // Report the applied profile, never a pending controller request.
+    openhd::wave_rx::Snapshot tx{'W', 'V', 'T', '1', bytes[76],
+        uint8_t(bytes[77] & 127), uint8_t(bytes[77] >> 7), 0};
+    const auto drops = rejected.load();
+    for (unsigned i = 0; i < 4; ++i) tx[8 + i] = uint8_t(drops >> (8 * i));
+    openhd::wave_rx::publish(tx);
+  }
 }
 // Single call by the owner after route registration. Encoder callbacks
 // may block and must never run on the media/RC worker.
@@ -376,22 +385,26 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
 void WaveLink::run() {
   try {
     bool pending = false;
+    bool discover = !air && std::getenv("WAVE_ROLE");
+    bool cards = false;
     uint64_t next = 0;
     while (active) {
       int timeout = -1;
-      if (air && !pending) {
+      if ((air || discover || cards) && !pending) {
         auto now = clock_ns();
         if (now >= next) {
           auto cfg = requested.load();
           if (!(cfg & 0x8000)) cfg = controls->manual().request();
           uint8_t query[8] = {'L', 'I', 'N',          'K',
                               '/', '2', uint8_t(cfg), uint8_t(cfg >> 8)};
-          auto n = send(control, query, 8, MSG_NOSIGNAL | MSG_DONTWAIT);
-          if (n == 8)
+          const int length = air ? 8 : 7;
+          if (!air) memcpy(query, discover ? "CARDS/1" : "CARDS/2", 7);
+          auto n = send(control, query, length, MSG_NOSIGNAL | MSG_DONTWAIT);
+          if (n == length)
             pending = true;
           else
             require(n < 0 && errno == EAGAIN);
-          next = now + 100000000;
+          next = now + (air ? 100000000 : 200000000);
         }
         if (!pending) timeout = int((next - now + 999999) / 1000000);
       }
@@ -401,7 +414,27 @@ void WaveLink::run() {
       if (rc < 0 || (f[0].revents & ~POLLIN) || (f[1].revents & ~POLLIN)) break;
       if (f[0].revents & POLLIN) {
         require(pending);
-        read_reports();
+        if (air) {
+          read_reports();
+        } else {
+          uint8_t bytes[528]{};
+          auto size = recv(control, bytes, sizeof bytes, MSG_TRUNC);
+          if (discover) {
+            // Older radio daemons have zero padding instead of WVR1.
+            cards = size == 528 && !memcmp(bytes, "WCARDS/1", 8) &&
+                    get<uint64_t>(bytes + 8) == generation &&
+                    !memcmp(bytes + 43, "WVR1", 4);
+            discover = false;
+          } else if (size == 72 && !memcmp(bytes, "WCARDS/2", 8) &&
+                     get<uint64_t>(bytes + 8) == generation &&
+                     !memcmp(bytes + 16, "WVR1", 4)) {
+            openhd::wave_rx::Snapshot sample;
+            memcpy(sample.data(), bytes + 16, sample.size());
+            openhd::wave_rx::publish(sample);
+          } else {
+            cards = false;
+          }
+        }
         pending = false;
       }
       if (!(f[1].revents & POLLIN)) continue;

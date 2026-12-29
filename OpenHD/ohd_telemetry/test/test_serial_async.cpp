@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "endpoints/SerialEndpoint.h"
 #include "video_feedback_uart.h"
-#include "legacy_radio_settings.h"
+#include "mavlink_parser.h"
 #include <fcntl.h>
 #include <pty.h>
 #include <unistd.h>
@@ -85,9 +85,12 @@ int main() {
     CHECK(queue.pop(now)->message.m.msgid == command.m.msgid);
 
     MavlinkMessage card{};
-    mavlink_openhd_stats_monitor_mode_wifi_card_t payload{};
-    payload.rx_rssi = -61;
-    mavlink_msg_openhd_stats_monitor_mode_wifi_card_encode(100, 191, &card.m, &payload);
+    mavlink_data96_t payload{};
+    payload.type = 0x57;
+    payload.len = 56;
+    memcpy(payload.data, "WVR1", 4);
+    payload.data[29] = 49;
+    mavlink_msg_data96_encode(100, 191, &card.m, &payload);
     auto bytes = card.pack();
     unsigned received = 0;
     // The old allocation ran past MAVLINK_COMM_NUM_BUFFERS after 16 creations.
@@ -95,9 +98,9 @@ int main() {
       ParserEndpoint endpoint;
       endpoint.registerCallback([&](std::vector<MavlinkMessage> messages) {
         received += messages.size();
-        mavlink_openhd_stats_monitor_mode_wifi_card_t decoded{};
-        mavlink_msg_openhd_stats_monitor_mode_wifi_card_decode(&messages[0].m, &decoded);
-        CHECK(decoded.rx_rssi == -61);
+        mavlink_data96_t decoded{};
+        mavlink_msg_data96_decode(&messages[0].m, &decoded);
+        CHECK(decoded.type == 0x57 && decoded.data[29] == 49);
       });
       endpoint.feed(bytes.data(), 5);
       endpoint.feed(bytes.data() + 5, bytes.size() - 5);

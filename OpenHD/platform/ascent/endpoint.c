@@ -255,6 +255,14 @@ static uint32_t per_second(uint32_t count, uint32_t ms) {
     return (uint64_t)count * 1000 / ms;
 }
 
+static void put16le(uint8_t *b, uint16_t value) {
+    b[0] = value;
+    b[1] = value >> 8;
+}
+static void put32le(uint8_t *b, uint32_t value) {
+    put16le(b, value);
+    put16le(b+2, value >> 16);
+}
 static void report_stats(uint32_t ms, int mcs, int gear, int capacity,
                          int power, int target) {
     static uint32_t sent, received;
@@ -264,48 +272,34 @@ static void report_stats(uint32_t ms, int mcs, int gear, int capacity,
     unsigned packets = atomic_exchange(&rx_packets, 0);
     received += packets;
     sent += video_packets + tele_packets;
-    mavlink_openhd_stats_monitor_mode_wifi_link_t link = {
-        .curr_tx_bps = per_second((injected + tele_bytes) * 8, ms),
-        .curr_rx_bps = per_second(bytes * 8, ms),
-        .curr_tx_pps = per_second(video_packets + tele_packets, ms),
-        .curr_rx_pps = per_second(packets, ms),
-        .count_tx_inj_error_hint = atomic_load(&write_errors),
-        .curr_tx_channel_w_mhz = gear >= 2 && gear <= 5 ? 5 << (gear - 2) : 0,
-        .curr_tx_mcs_index = mcs >= 0 && mcs < 255 ? mcs : 255,
-        .curr_rate_kbits = capacity > 0 && capacity <= 65535 ? capacity : 0,
-        .curr_rx_packet_loss_perc = -1,
-        .bitfield = 0x18, // connected and Artosyn. VRX supplies RX debug data.
-        .rx_snr_antenna1 = -128, .rx_snr_antenna2 = -128
-    };
-    mavlink_openhd_stats_monitor_mode_wifi_card_t card = {
-        .card_type = 16, .tx_active = 1, .tx_power_current = power,
-        .count_p_received = received, .count_p_injected = sent,
-        .rx_rssi = -127, .rx_rssi_1 = -127, .rx_rssi_2 = -127,
-        .rx_noise_adapter = -128, .rx_noise_antenna1 = -128, .rx_noise_antenna2 = -128,
-        .rx_signal_quality_adapter = -1, .rx_signal_quality_antenna1 = -1,
-        .rx_signal_quality_antenna2 = -1, .curr_rx_packet_loss_perc = -1,
-        .rx_snr_antenna1 = -128, .rx_snr_antenna2 = -128
-    };
-    mavlink_openhd_stats_wb_video_air_t video = {
-        .curr_measured_encoder_bitrate = per_second(encoded * 8, ms),
-        .curr_injected_bitrate = per_second(injected * 8, ms),
-        .curr_injected_pps = per_second(video_packets, ms),
-        .curr_recommended_bitrate = target > 32767 ? 32767 : target
-    };
-    video.dummy2 = video.curr_injected_bitrate;
-    mavlink_openhd_stats_telemetry_t tele = {
-        .curr_tx_bps = per_second(tele_bytes * 8, ms), .curr_rx_bps = link.curr_rx_bps,
-        .curr_tx_pps = per_second(tele_packets, ms), .curr_rx_pps = link.curr_rx_pps,
-        .curr_rx_packet_loss_perc = -1
-    };
+    // OHL1 independent radio status, also consumed by the Ground width tracker.
+    mavlink_data96_t status = {.type = 0x41, .len = 96, .data = {'O','H','L','1',16,0x18}};
+    uint8_t *b = status.data;
+    b[6] = gear >= 2 && gear <= 5 ? 5 << (gear - 2) : 0;
+    b[7] = mcs >= 0 && mcs < 255 ? mcs : 255;
+    put16le(b+10, capacity > 0 && capacity <= 65535 ? capacity : 0);
+    put32le(b+12, per_second((injected + tele_bytes) * 8, ms));
+    put32le(b+16, per_second(bytes * 8, ms));
+    put16le(b+20, per_second(video_packets + tele_packets, ms));
+    put16le(b+22, per_second(packets, ms));
+    put32le(b+24, atomic_load(&write_errors));
+    b[28] = b[39] = b[65] = 255;
+    b[36] = 129;
+    b[37] = b[38] = 128;
+    put16le(b+40, power);
+    put32le(b+44, received);
+    put32le(b+48, sent);
+    put32le(b+52, per_second(tele_bytes * 8, ms));
+    put32le(b+56, per_second(bytes * 8, ms));
+    put16le(b+60, per_second(tele_packets, ms));
+    put16le(b+62, per_second(packets, ms));
+    b[64] = b[72] = 1;
+    put16le(b+74, target > 32767 ? 32767 : target);
+    put32le(b+76, per_second(encoded * 8, ms));
+    put32le(b+80, per_second(injected * 8, ms));
+    put32le(b+84, per_second(video_packets, ms));
     encoded = injected = video_packets = tele_bytes = tele_packets = 0;
-    mavlink_msg_openhd_stats_monitor_mode_wifi_link_encode(AIR_ID, COMPONENT, &msg, &link);
-    send_message(&msg);
-    mavlink_msg_openhd_stats_monitor_mode_wifi_card_encode(AIR_ID, COMPONENT, &msg, &card);
-    send_message(&msg);
-    mavlink_msg_openhd_stats_wb_video_air_encode(AIR_ID, COMPONENT, &msg, &video);
-    send_message(&msg);
-    mavlink_msg_openhd_stats_telemetry_encode(AIR_ID, COMPONENT, &msg, &tele);
+    mavlink_msg_data96_encode(AIR_ID, COMPONENT, &msg, &status);
     send_message(&msg);
     pthread_mutex_unlock(&tx);
 }

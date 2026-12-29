@@ -120,7 +120,7 @@ class AirTelemetry : public MavlinkSystem {
   std::unique_ptr<openhd::telemetry::air::SettingsHolder> m_air_settings;
   std::unique_ptr<SerialEndpointManager> m_fc_serial;
   std::unique_ptr<SerialEndpointManager> m_openhd_uart_serial;
-  // send/receive data via wb
+  // send/receive data via the active link
   std::unique_ptr<LinkEndpoint> m_link_endpoint;
   // shared because we also push it onto our components list
   std::shared_ptr<OHDMainComponent> m_ohd_main_component;

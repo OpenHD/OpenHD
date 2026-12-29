@@ -41,6 +41,7 @@
 #include "openhd_spdlog_include.h"
 #include "openhd_util_time.h"
 #include "openhd_link_usage.hpp"
+#include "wave_rx_stats.h"
 
 namespace {
 uint8_t link_usage_id(const std::string& name) {
@@ -70,7 +71,7 @@ OHDMainComponent::OHDMainComponent(uint8_t parent_sys_id, bool runsOnAir,
       m_onboard_computer_status_interval(RUNS_ON_AIR
                                              ? std::chrono::milliseconds(500)
                                              : std::chrono::milliseconds(200)),
-      m_wb_stats_interval(RUNS_ON_AIR ? std::chrono::milliseconds(500)
+      m_wave_stats_interval(RUNS_ON_AIR ? std::chrono::milliseconds(500)
                                       : std::chrono::milliseconds(200)),
       m_fc_detector(detection) {
   m_console = openhd::log::create_or_get("t_main_c");
@@ -201,73 +202,9 @@ std::vector<MavlinkMessage> OHDMainComponent::process_mavlink_messages(
   return ret;
 }
 
-std::vector<MavlinkMessage> OHDMainComponent::generate_mav_wb_stats() {
-  // m_console->debug("OHDMainComponent::generate_mav_wb_stats");
-  const auto latest_stats =
-      openhd::LinkActionHandler::instance().get_link_stats();
-  const auto now = std::chrono::steady_clock::now();
-  if (now - m_last_stats_diagnostic >= std::chrono::seconds(5)) {
-    m_last_stats_diagnostic = now;
-    std::stringstream details;
-    for (size_t i = 0; i < latest_stats.cards.size(); ++i) {
-      const auto& card = latest_stats.cards[i];
-      details << " card=" << i << ",active=" << card.NON_MAVLINK_CARD_ACTIVE
-              << ",type=" << unsigned(card.card_type)
-              << ",rssi=" << int(card.rx_rssi)
-              << ",ant1=" << int(card.rx_rssi_1) << ",ant2=" << int(card.rx_rssi_2)
-              << ",received=" << card.count_p_received << ",metadata=" << card.dummy2;
-    }
-    m_console->info("telemetry-source-v1 sys={} role_air={} ready={} stats_air={} "
-                    "age_ms={} rx_pps={} tx_pps={}{}", m_sys_id, RUNS_ON_AIR,
-                    latest_stats.ready, latest_stats.is_air,
-                    openhd::LinkActionHandler::instance().get_link_stats_age_ms(),
-                    latest_stats.monitor_mode_link.curr_rx_pps,
-                    latest_stats.monitor_mode_link.curr_tx_pps, details.str());
-  }
-  if (!latest_stats.ready) {
-    // Not yet updated
-    return {};
-  }
+std::vector<MavlinkMessage> OHDMainComponent::generate_channel_progress() {
   std::vector<MavlinkMessage> ret;
-  if (RUNS_ON_AIR != latest_stats.is_air) {
-    // Happens when wb hasn't updated the stats the first time yet
-    m_console->warn("Mismatch air/ground");
-    return ret;
-  }
-  // stats for all the wifi card(s)
-  int card_index = 0;
-  for (const auto& card_stats : latest_stats.cards) {
-    if (!card_stats.NON_MAVLINK_CARD_ACTIVE) {
-      // skip non active cards
-      continue;
-    }
-    MavlinkMessage msg = openhd::LinkStatisticsHelper::pack_card(
-        m_sys_id, m_comp_id, card_index, card_stats);
-    card_index++;
-    ret.push_back(msg);
-  }
-  ret.push_back(openhd::LinkStatisticsHelper::pack_link_general(
-      m_sys_id, m_comp_id, latest_stats.monitor_mode_link));
-  ret.push_back(openhd::LinkStatisticsHelper::pack_tele(
-      m_sys_id, m_comp_id, latest_stats.telemetry));
-  if (RUNS_ON_AIR) {
-    for (const auto& stats : latest_stats.stats_wb_video_air) {
-      ret.push_back(openhd::LinkStatisticsHelper::pack_vid_air(
-          m_sys_id, m_comp_id, stats));
-    }
-    ret.push_back(openhd::LinkStatisticsHelper::pack_vid_air_fec_performance(
-        m_sys_id, m_comp_id, latest_stats.air_fec_performance));
-  } else {
-    for (const auto& ground_video : latest_stats.stats_wb_video_ground) {
-      ret.push_back(openhd::LinkStatisticsHelper::pack_vid_gnd(
-          m_sys_id, m_comp_id, ground_video));
-    }
-    ret.push_back(openhd::LinkStatisticsHelper::pack_vid_gnd_fec_performance(
-        m_sys_id, m_comp_id, latest_stats.gnd_fec_performance));
-    ret.push_back(
-        openhd::LinkStatisticsHelper::
-            pack_mavlink_openhd_wifbroadcast_gnd_operating_mode(
-                m_sys_id, m_comp_id, latest_stats.gnd_operating_mode));
+  if (!RUNS_ON_AIR) {
     auto progress_y =
         openhd::LinkActionHandler::instance().get_scan_channels_progress();
     for (auto& progress : progress_y) {
@@ -290,27 +227,75 @@ std::vector<MavlinkMessage> OHDMainComponent::generate_mav_link_usage_stats() {
   std::vector<MavlinkMessage> messages;
   auto samples = openhd::link_usage::Registry::instance().sample();
   const auto latest = openhd::LinkActionHandler::instance().get_link_stats();
+  if (latest.ready && latest.is_air == RUNS_ON_AIR) {
+    // Independent transports (Artosyn/Ascent, Ethernet and Microhard).
+    const auto& link = latest.link_counters;
+    const auto& card = latest.cards[0];
+    const auto& tele = latest.telemetry;
+    mavlink_data96_t payload{};
+    payload.type = 0x41;
+    payload.len = 96;
+    auto b = payload.data;
+    auto put16 = [b](int at, uint16_t x) { b[at] = x; b[at+1] = x >> 8; };
+    std::memcpy(b, "OHL1", 4);
+    b[4] = card.card_type;
+    b[5] = link.bitfield;
+    b[6] = link.curr_tx_channel_w_mhz;
+    b[7] = link.curr_tx_mcs_index;
+    put16(8, link.curr_tx_channel_mhz);
+    put16(10, link.curr_rate_kbits);
+    put_u32(b, 12, link.curr_tx_bps);
+    put_u32(b, 16, link.curr_rx_bps);
+    put16(20, link.curr_tx_pps);
+    put16(22, link.curr_rx_pps);
+    put_u32(b, 24, link.count_tx_inj_error_hint);
+    b[28] = link.curr_rx_packet_loss_perc;
+    b[29] = link.dummy0;
+    put16(30, link.dummy1);
+    put_u32(b, 32, link.dummy2);
+    b[36] = card.rx_rssi;
+    b[37] = card.rx_snr_antenna1;
+    b[38] = card.rx_noise_adapter;
+    b[39] = card.rx_signal_quality_adapter;
+    put16(40, card.tx_power_current);
+    b[42] = card.curr_status;
+    b[43] = card.card_sub_type;
+    put_u32(b, 44, card.count_p_received);
+    put_u32(b, 48, card.count_p_injected);
+    put_u32(b, 52, tele.curr_tx_bps);
+    put_u32(b, 56, tele.curr_rx_bps);
+    put16(60, tele.curr_tx_pps);
+    put16(62, tele.curr_rx_pps);
+    b[64] = card.active;
+    b[65] = card.curr_rx_packet_loss_perc;
+    put_u32(b, 68, link.count_tx_dropped_packets);
+    auto send = [&] {
+      MavlinkMessage msg{};
+      mavlink_msg_data96_encode(m_sys_id, m_comp_id, &msg.m, &payload);
+      messages.push_back(msg);
+    };
+    if (RUNS_ON_AIR && !latest.video_air.empty()) {
+      for (const auto& video : latest.video_air) {
+        b[72] = 1;
+        b[73] = video.link_index;
+        put16(74, video.curr_recommended_bitrate);
+        put_u32(b, 76, video.curr_measured_encoder_bitrate);
+        put_u32(b, 80, video.curr_injected_bitrate);
+        put_u32(b, 84, video.curr_injected_pps);
+        put_u32(b, 88, video.curr_dropped_frames);
+        send();
+      }
+    } else {
+      if (!latest.video_ground.empty()) {
+        b[72] = 1;
+        put_u32(b, 92, latest.video_ground.front().curr_incoming_bitrate);
+      }
+      send();
+    }
+  }
   for (auto& sample : samples) {
     const auto link_id = link_usage_id(sample.link_name);
     if (link_id == 0 || (!RUNS_ON_AIR && link_id != 2)) continue;
-    if (link_id == 1 && latest.ready && latest.is_air == RUNS_ON_AIR &&
-        latest.monitor_mode_link.curr_rate_kbits > 0) {
-      sample.capacity_bps =
-          static_cast<uint32_t>(latest.monitor_mode_link.curr_rate_kbits) * 1000;
-      // The WB transmitter's measured rate also includes FEC and framing
-      // bytes absent from the application payload counters. Account for that
-      // remainder explicitly so the stacked bar adds up to the reported total.
-      if (latest.monitor_mode_link.curr_tx_bps > 0 &&
-          static_cast<uint32_t>(latest.monitor_mode_link.curr_tx_bps) >
-              sample.total_bps) {
-        const auto overhead = static_cast<uint32_t>(
-            latest.monitor_mode_link.curr_tx_bps) - sample.total_bps;
-        sample.category_bps[static_cast<std::size_t>(
-            openhd::link_usage::Category::Other)] += overhead;
-        sample.total_bps += overhead;
-      }
-    }
-
     // DATA96/OHLU v1: magic, version, link, category count, flags,
     // total_bps, capacity_bps, then seven (category id, rate_bps) tuples.
     mavlink_data96_t payload{};
@@ -655,10 +640,15 @@ OHDMainComponent::create_broadcast_stats_if_needed() {
       ret.push_back(generate_ohd_version());
     }
   }
-  const auto elapsed_wb = now - m_last_wb_stats;
-  if (elapsed_wb > m_wb_stats_interval) {
-    m_last_wb_stats = now;
-    OHDUtil::vec_append(ret, generate_mav_wb_stats());
+  const auto elapsed_wave = now - m_last_wave_stats;
+  if (elapsed_wave > m_wave_stats_interval) {
+    m_last_wave_stats = now;
+    openhd::wave_rx::Snapshot wave;
+    if (openhd::wave_rx::read(wave)) {
+      ret.push_back(openhd::LinkStatisticsHelper::pack_wave(
+          m_sys_id, m_comp_id, wave.data(), RUNS_ON_AIR ? 12 : wave.size()));
+    }
+    OHDUtil::vec_append(ret, generate_channel_progress());
     OHDUtil::vec_append(ret, generate_mav_link_usage_stats());
     if (RUNS_ON_AIR) {
       constexpr uint8_t component_ids[] = {MAV_COMP_ID_CAMERA, MAV_COMP_ID_CAMERA2};

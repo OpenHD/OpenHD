@@ -53,7 +53,7 @@ std::string telemetry_log_directory() {
 }
 
 nlohmann::json telemetry_to_json(
-    const openhd::link_statistics::Xmavlink_openhd_stats_telemetry_t&
+    const openhd::link_statistics::TelemetryCounters&
         telemetry) {
   nlohmann::json j;
   j["curr_tx_bps"] = telemetry.curr_tx_bps;
@@ -69,7 +69,7 @@ nlohmann::json telemetry_to_json(
 
 nlohmann::json monitor_link_to_json(
     const openhd::link_statistics::
-        Xmavlink_openhd_stats_monitor_mode_wifi_link_t& link) {
+        LinkCounters& link) {
   nlohmann::json j;
   j["curr_tx_bps"] = link.curr_tx_bps;
   j["curr_rx_bps"] = link.curr_rx_bps;
@@ -95,9 +95,9 @@ nlohmann::json monitor_link_to_json(
 
 nlohmann::json card_stats_to_json(
     const openhd::link_statistics::
-        Xmavlink_openhd_stats_monitor_mode_wifi_card_t& card) {
+        AdapterCounters& card) {
   nlohmann::json j;
-  j["NON_MAVLINK_CARD_ACTIVE"] = card.NON_MAVLINK_CARD_ACTIVE;
+  j["active"] = card.active;
   j["count_p_received"] = card.count_p_received;
   j["count_p_injected"] = card.count_p_injected;
   j["dummy2"] = card.dummy2;
@@ -132,7 +132,7 @@ nlohmann::json card_stats_to_json(
 }
 
 nlohmann::json video_air_stats_to_json(
-    const openhd::link_statistics::Xmavlink_openhd_stats_wb_video_air_t&
+    const openhd::link_statistics::AirVideoCounters&
         stats) {
   nlohmann::json j;
   j["curr_measured_encoder_bitrate"] = stats.curr_measured_encoder_bitrate;
@@ -148,28 +148,8 @@ nlohmann::json video_air_stats_to_json(
   return j;
 }
 
-nlohmann::json video_air_fec_to_json(
-    const openhd::link_statistics::
-        Xmavlink_openhd_stats_wb_video_air_fec_performance_t& stats) {
-  nlohmann::json j;
-  j["curr_fec_encode_time_avg_us"] = stats.curr_fec_encode_time_avg_us;
-  j["curr_fec_encode_time_min_us"] = stats.curr_fec_encode_time_min_us;
-  j["curr_fec_encode_time_max_us"] = stats.curr_fec_encode_time_max_us;
-  j["dummy2"] = stats.dummy2;
-  j["curr_fec_block_size_avg"] = stats.curr_fec_block_size_avg;
-  j["curr_fec_block_size_min"] = stats.curr_fec_block_size_min;
-  j["curr_fec_block_size_max"] = stats.curr_fec_block_size_max;
-  j["curr_tx_delay_avg_us"] = stats.curr_tx_delay_avg_us;
-  j["curr_tx_delay_min_us"] = stats.curr_tx_delay_min_us;
-  j["curr_tx_delay_max_us"] = stats.curr_tx_delay_max_us;
-  j["dummy1"] = stats.dummy1;
-  j["link_index"] = stats.link_index;
-  j["dummy0"] = static_cast<int>(stats.dummy0);
-  return j;
-}
-
 nlohmann::json video_ground_stats_to_json(
-    const openhd::link_statistics::Xmavlink_openhd_stats_wb_video_ground_t&
+    const openhd::link_statistics::GroundVideoCounters&
         stats) {
   nlohmann::json j;
   j["curr_incoming_bitrate"] = stats.curr_incoming_bitrate;
@@ -181,37 +161,6 @@ nlohmann::json video_ground_stats_to_json(
   j["dummy1"] = stats.dummy1;
   j["link_index"] = stats.link_index;
   j["dummy0"] = static_cast<int>(stats.dummy0);
-  return j;
-}
-
-nlohmann::json video_ground_fec_to_json(
-    const openhd::link_statistics::
-        Xmavlink_openhd_stats_wb_video_ground_fec_performance_t& stats) {
-  nlohmann::json j;
-  j["curr_fec_decode_time_avg_us"] = stats.curr_fec_decode_time_avg_us;
-  j["curr_fec_decode_time_min_us"] = stats.curr_fec_decode_time_min_us;
-  j["curr_fec_decode_time_max_us"] = stats.curr_fec_decode_time_max_us;
-  j["dummy2"] = stats.dummy2;
-  j["dummy1"] = stats.dummy1;
-  j["link_index"] = stats.link_index;
-  j["dummy0"] = stats.dummy0;
-  return j;
-}
-
-nlohmann::json ground_operating_mode_to_json(
-    const openhd::link_statistics::
-        Xmavlink_openhd_wifbroadcast_gnd_operating_mode_t& mode) {
-  nlohmann::json j;
-  j["dummy1"] = mode.dummy1;
-  j["dummy2"] = mode.dummy2;
-  j["extra_channel_mhz"] = mode.extra_channel_mhz;
-  j["dummy0"] = mode.dummy0;
-  j["operating_mode"] = static_cast<int>(mode.operating_mode);
-  j["extra_channel_width_mhz"] = static_cast<int>(mode.extra_channel_width_mhz);
-  j["progress"] = static_cast<int>(mode.progress);
-  j["success"] = static_cast<int>(mode.success);
-  j["tx_passive_mode_is_enabled"] =
-      static_cast<int>(mode.tx_passive_mode_is_enabled);
   return j;
 }
 
@@ -302,7 +251,7 @@ nlohmann::json TelemetryRecorder::stats_to_json(
   j["type"] = "link_stats";
   j["is_air"] = stats.is_air;
   j["ready"] = stats.ready;
-  j["monitor_mode_link"] = monitor_link_to_json(stats.monitor_mode_link);
+  j["link_counters"] = monitor_link_to_json(stats.link_counters);
   j["telemetry"] = telemetry_to_json(stats.telemetry);
 
   nlohmann::json cards = nlohmann::json::array();
@@ -312,22 +261,15 @@ nlohmann::json TelemetryRecorder::stats_to_json(
   j["cards"] = cards;
 
   nlohmann::json air_stats = nlohmann::json::array();
-  for (const auto& entry : stats.stats_wb_video_air) {
+  for (const auto& entry : stats.video_air) {
     air_stats.push_back(video_air_stats_to_json(entry));
   }
-  j["stats_wb_video_air"] = air_stats;
-  j["air_fec_performance"] = video_air_fec_to_json(stats.air_fec_performance);
-
+  j["video_air"] = air_stats;
   nlohmann::json ground_stats = nlohmann::json::array();
-  for (const auto& entry : stats.stats_wb_video_ground) {
+  for (const auto& entry : stats.video_ground) {
     ground_stats.push_back(video_ground_stats_to_json(entry));
   }
-  j["stats_wb_video_ground"] = ground_stats;
-  j["gnd_fec_performance"] =
-      video_ground_fec_to_json(stats.gnd_fec_performance);
-  j["gnd_operating_mode"] =
-      ground_operating_mode_to_json(stats.gnd_operating_mode);
-
+  j["video_ground"] = ground_stats;
   return j;
 }
 

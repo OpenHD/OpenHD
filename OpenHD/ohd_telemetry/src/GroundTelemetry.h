@@ -128,7 +128,7 @@ class GroundTelemetry : public MavlinkSystem {
   std::unique_ptr<SerialEndpointManager> m_openhd_uart_serial = nullptr;
   // EXP - always on TCP mavlink server
   std::unique_ptr<TCPEndpoint> m_tcp_server = nullptr;
-  // send/receive data via wb
+  // send/receive data via the active link
   std::unique_ptr<LinkEndpoint> m_link_endpoint;
   UartDeduplicator m_uart_deduplicator;
   UartPrioritizer m_uart_prioritizer;

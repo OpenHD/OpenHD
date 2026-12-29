@@ -12,61 +12,55 @@ static int capture(const uint8_t *p, size_t n) {
     for (size_t i = 13; i < n-1; ++i)
         valid += mavlink_parse_char(2, p[i], &m, &status);
     assert(valid == 1 && m.sysid == AIR_ID);
-    if (count < 12 || count >= 20) assert(m.compid == COMPONENT);
+    if (count < 9 || count >= 17) assert(m.compid == COMPONENT);
     if (count == 0) assert(m.msgid == MAVLINK_MSG_ID_HEARTBEAT);
     else if (count == 1) {
         assert(m.msgid == MAVLINK_MSG_ID_OPENHD_VERSION_MESSAGE);
         const uint8_t version[] = {OHD_FIELDS};
         assert(!memcmp(_MAV_PAYLOAD(&m), version, sizeof version));
     } else if (count == 5) {
-        mavlink_openhd_stats_monitor_mode_wifi_link_t l;
-        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_LINK);
-        mavlink_msg_openhd_stats_monitor_mode_wifi_link_decode(&m, &l);
-        assert(l.curr_rate_kbits == 34509 && l.curr_tx_channel_w_mhz == 40 &&
-               l.curr_tx_mcs_index == 10 && l.bitfield == 24);
+        mavlink_data96_t l;
+        assert(m.msgid == MAVLINK_MSG_ID_DATA96);
+        mavlink_msg_data96_decode(&m, &l);
+        assert(l.type == 0x41 && l.len == 96 && !memcmp(l.data,"OHL1",4));
+        assert(l.data[4] == 16 && l.data[5] == 24 && l.data[6] == 40 && l.data[7] == 10);
+        assert(l.data[10] + 256u*l.data[11] == 34509);
+        assert(!memcmp(l.data+76, (uint8_t[]){0,54,110,1}, 4));
+        assert(l.data[84] + 256u*l.data[85] == 2000);
     } else if (count == 6) {
-        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_MONITOR_MODE_WIFI_CARD);
-    } else if (count == 7) {
-        mavlink_openhd_stats_wb_video_air_t v;
-        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_WB_VIDEO_AIR);
-        mavlink_msg_openhd_stats_wb_video_air_decode(&m, &v);
-        assert(v.curr_measured_encoder_bitrate == 24000000 && v.curr_injected_pps == 2000);
-    } else if (count == 8) {
-        assert(m.msgid == MAVLINK_MSG_ID_OPENHD_STATS_TELEMETRY);
-    } else if (count == 9) {
         mavlink_openhd_core_status_t core;
         assert(m.msgid == MAVLINK_MSG_ID_OPENHD_CORE_STATUS);
         mavlink_msg_openhd_core_status_decode(&m,&core);
         assert(core.cpu_temp == 65 && core.platform_type == 70 && core.operating_mode == 4);
-    } else if (count == 10) {
+    } else if (count == 7) {
         mavlink_openhd_power_status_t power;
         assert(m.msgid == MAVLINK_MSG_ID_OPENHD_POWER_STATUS);
         mavlink_msg_openhd_power_status_decode(&m,&power);
         assert(power.voltage_mv == 12345 && power.battery_percent == 255);
-    } else if (count == 11) {
+    } else if (count == 8) {
         mavlink_onboard_computer_status_t cpu;
         assert(m.msgid == MAVLINK_MSG_ID_ONBOARD_COMPUTER_STATUS);
         mavlink_msg_onboard_computer_status_decode(&m,&cpu);
         assert(cpu.ram_usage <= 100 && cpu.ram_total && cpu.temperature_board == 65);
-    } else if (count >= 12 && count < 20) {
+    } else if (count >= 9 && count < 17) {
         mavlink_param_ext_value_t v;
         assert(m.msgid == MAVLINK_MSG_ID_PARAM_EXT_VALUE);
         mavlink_msg_param_ext_value_decode(&m,&v);
-        int start = count < 16 ? 12 : count < 19 ? 16 : 19;
+        int start = count < 13 ? 9 : count < 16 ? 13 : 16;
         assert(v.param_index == count - start);
-        assert(v.param_count == (start == 12 ? 4 : start == 16 ? 3 : 1));
-        assert(m.compid == (start == 12 ? COMPONENT : start == 16 ? 100 : 101));
-    } else if (count == 20) {
+        assert(v.param_count == (start == 9 ? 4 : start == 13 ? 3 : 1));
+        assert(m.compid == (start == 9 ? COMPONENT : start == 13 ? 100 : 101));
+    } else if (count == 17) {
         mavlink_timesync_t t;
         assert(m.msgid == MAVLINK_MSG_ID_TIMESYNC);
         mavlink_msg_timesync_decode(&m,&t);
         assert(t.ts1 == 24680 && t.target_system == 255 && t.target_component == 190);
-    } else if (count >= 21) {
+    } else if (count >= 18) {
         assert(m.msgid == MAVLINK_MSG_ID_STATUSTEXT);
         mavlink_statustext_t info;
         mavlink_msg_statustext_decode(&m, &info);
-        assert(info.severity == (count == 23 ? MAV_SEVERITY_INFO : MAV_SEVERITY_WARNING));
-        assert(strstr(info.text, count == 23 ? "cleared" : "overheat"));
+        assert(info.severity == (count == 20 ? MAV_SEVERITY_INFO : MAV_SEVERITY_WARNING));
+        assert(strstr(info.text, count == 20 ? "cleared" : "overheat"));
     } else {
         assert(m.msgid == MAVLINK_MSG_ID_TIMESYNC);
         mavlink_timesync_t s;
@@ -148,28 +142,28 @@ int openhd_test(void) {
     encoded = 1500000;
     video_packets = 1000;
     report_stats(500, 10, 5, 34509, 14, 24156);
-    assert(count == 9);
+    assert(count == 6);
     send_system(6500,12345);
-    assert(count == 12);
+    assert(count == 9);
     uint8_t comps[] = {COMPONENT,100,101};
     for (unsigned i = 0; i < 3; ++i) {
         mavlink_msg_param_ext_request_list_pack(255,190,&request,AIR_ID,comps[i]);
         n = frame(buf,&request);
         receive(buf,n,NULL);
     }
-    assert(count == 20);
+    assert(count == 17);
     mavlink_msg_timesync_pack(255,190,&request,0,24680,0,0);
     n = frame(buf,&request);
     receive(buf,n,NULL);
-    assert(count == 21);
+    assert(count == 18);
     report_camera_heat(0, 0);
     report_camera_heat(1, 200);
     report_camera_heat(1, 400);
-    assert(count == 22);
+    assert(count == 19);
     report_camera_heat(1, 15200);
     report_camera_heat(0, 15400);
     report_camera_heat(0, 15600);
-    assert(count == 24);
+    assert(count == 21);
     puts("PASS camera thermal pause, reminder and recovery telemetry");
     puts("PASS Lite+ health, power, resources, client ping and three parameter lists");
     puts("PASS ArtLink link, card, video and telemetry MAVLink reports");
