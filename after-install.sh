@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-
+#!/bin/bash
 ################################################################################
 # OpenHD
 # 
@@ -23,6 +22,19 @@
 # © OpenHD, All Rights Reserved.
 ################################################################################
 
+# Seek and FLIR cameras need the loopback driver at boot. Ignore commented
+# entries and accept an existing module line with options.
+ensure_loopback_module() {
+    local modules_file="$1"
+    if [[ -f "$modules_file" ]] && grep -Eq '^[[:space:]]*v4l2loopback([[:space:]]|$)' "$modules_file"; then
+        return 0
+    fi
+    if [[ -s "$modules_file" && -n "$(tail -c 1 "$modules_file")" ]]; then
+        printf '\n' >> "$modules_file"
+    fi
+    printf '%s\n' v4l2loopback >> "$modules_file"
+}
+
 systemctl daemon-reload
 if [[ -f /etc/systemd/system/openhd-fleet-setup.service ]]; then
     systemctl enable --now openhd-fleet-setup.service
@@ -43,21 +55,11 @@ if command -v ldconfig >/dev/null 2>&1; then
     ldconfig || true
 fi
 
-# this is the serial port on the jetson boards, we don't want a tty running on it
-systemctl stop nvgetty || true
-systemctl disable nvgetty || true
-
-
-# these are intentionally written with spaces around them to avoid false negatives if people
-# edit the fstab file and change the rest of the line, the way these are written it will still
-# find them as long as a line for each of these mountpoints is present
-
-
-# enable the loopback module if it isn't already, so that seek and flir cameras can be used
-grep "v4l2loopback" /etc/modules
-if [[ "$?" -ne 0 ]]; then
-    echo "v4l2loopback" >> /etc/modules
-fi
+# Free the Jetson UART for telemetry, even if the console is already disabled.
+for action in stop disable; do
+    systemctl "$action" nvgetty.service || true
+done
+ensure_loopback_module /etc/modules
 
 if [ "$(uname -m)" == "x86_64" ]; then
     if ! uname -a | grep -q "azure"; then

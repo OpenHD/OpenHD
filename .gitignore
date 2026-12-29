@@ -1,6 +1,6 @@
-
-.DS_Store
-*.o
+# Finder metadata and compiled objects at any depth
+**/.DS_Store
+**/*.o
 
 # exclude everything that is created by intellij when you open this repository
 .idea

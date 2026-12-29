@@ -93,14 +93,9 @@ toc::[]
 ++++
 
 == Welcome to OpenHD!
-
-OpenHD uses off-the-shelf Wi-Fi adapters available for purchase online. However, it is not standard Wi-Fi, which is unsuitable for low-latency
-or very long-distance transmission. Instead, OpenHD configures the Wi-Fi adapter in a way that is closer to a simple broadcast, much like analog
-video transmission hardware you may be using already.
-
-High-definition video, 2-way UAV telemetry, audio, and RC control signals can all be sent over a single transmission channel.
-
-A multi-platform OpenHD app is available for live video with a customizable OSD.
+OpenHD turns compatible off-the-shelf Wi-Fi adapters into a low-latency broadcast link.
+A single channel carries HD video, audio, two-way UAV telemetry and RC commands.
+The cross-platform QOpenHD app displays live video with a customizable on-screen display (OSD).
 
 The openhd-4.0 branch uses link:systemd/README.md[Wave and standalone Devourer]
 for Linux radio links. Provision both daemons and matching certificates before
@@ -134,7 +129,7 @@ This repository is one of the following which forms the foundation of the projec
 | The core functionality.
 
 | {imageBuilder}
-| The Image Builder preinstalls the OpenHD packages on a ready-to-use image.
+| Builds a flashable system image with OpenHD already installed.
 
 | {var_QOpenHD_url}
 | The default ground control aplication (Video, OSD, MAVLINK settings).
@@ -148,15 +143,11 @@ This does not include the OpenHD logos and it's brand.
 
 == Credits
 
-Befinitiv - original wifibroadcast, Rangarid - OSD, Rodizio - EZ-WifiBroadcast, SVP-COM, Dino.de, Jelle, Vitaliy, and many others.
+Befinitiv - original wifibroadcast, Rangarid - OSD, Rodizio - EZ-WifiBroadcast, SVP-COM, Dino.de, Jelle, Vitaliy, Stephen Oliver, and many others.
 
 == Community
-Feel free to join our growing community.
-
-We have a {forum}, public {telegram} and {discord} group with members helping each other. Additionally we started a {facebook} group
-
-If you just want to see when new releases are announced, you can star this repository on Github 
-
+Ask questions or share your setup on the {forum}, {telegram}, {discord} or {facebook}.
+Follow new versions on the link:https://github.com/OpenHD/OpenHD/releases[GitHub releases page].
 == Developers
 Contribution is always welcome!
 Start helping us by open up an issue or pull request.

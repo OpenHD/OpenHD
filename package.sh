@@ -31,7 +31,6 @@ CUSTOM="${1:-}"
 PACKAGE_ARCH="${2:-}"
 OS="${3:-}"
 TARGET_RELEASE="${4:-}"
-
 # Standard Linux radio images use Wave. Keep non-radio and vendor builds explicit.
 if [[ -z "${OPENHD_WAVE_ONLY:-}" ]]; then
   OPENHD_WAVE_ONLY=0
