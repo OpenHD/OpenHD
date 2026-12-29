@@ -3,9 +3,11 @@
 #include <gst/app/gstappsrc.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -16,24 +18,57 @@ using Clock = std::chrono::steady_clock;
 struct Counters {
   std::atomic<unsigned> packets{0}, markers{0}, decoded{0}, rejected{0};
   std::atomic<uint64_t> bytes{0};
-  std::vector<uint64_t> output_age_us;
+  std::vector<uint64_t> output_age_us, assembly_us, decode_us;
+  struct Arrival {
+    GstClockTime pts = GST_CLOCK_TIME_NONE;
+    Clock::time_point at;
+  };
+  std::array<Arrival, 32> arrivals{};
+  std::mutex lock;
+  size_t next = 0;
   void count(const uint8_t* p, size_t n) {
     ++packets;
     bytes += n;
     if (p[1] & 0x80) ++markers;
   }
 };
+GstPadProbeReturn decoder_input(GstPad*, GstPadProbeInfo* info, gpointer data) {
+  auto& stats = *static_cast<Counters*>(data);
+  const auto pts = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(info));
+  if (GST_CLOCK_TIME_IS_VALID(pts)) {
+    std::lock_guard<std::mutex> guard(stats.lock);
+    stats.arrivals[stats.next++ % stats.arrivals.size()] = {pts, Clock::now()};
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 void decoded(GstElement* sink, GstBuffer* buffer, GstPad*, gpointer data) {
   auto& stats = *static_cast<Counters*>(data);
   ++stats.decoded;
   const auto pts = GST_BUFFER_PTS(buffer);
+  const auto end = Clock::now();
   auto clock = gst_element_get_clock(sink);
   if (!clock) return;
   auto now = gst_clock_get_time(clock);
   gst_object_unref(clock);
   auto base = gst_element_get_base_time(sink);
-  if (GST_CLOCK_TIME_IS_VALID(pts) && now >= base && now - base >= pts)
-    stats.output_age_us.push_back((now - base - pts) / GST_USECOND);
+  if (GST_CLOCK_TIME_IS_VALID(pts) && now >= base && now - base >= pts) {
+    const auto age = (now - base - pts) / GST_USECOND;
+    stats.output_age_us.push_back(age);
+    std::lock_guard<std::mutex> guard(stats.lock);
+    for (auto& entry : stats.arrivals) {
+      if (entry.pts != pts) continue;
+      entry.pts = GST_CLOCK_TIME_NONE;
+      const auto us =
+          std::chrono::duration_cast<std::chrono::microseconds>(end - entry.at)
+              .count();
+      if (us >= 0 && static_cast<uint64_t>(us) <= age) {
+        stats.decode_us.push_back(us);
+        stats.assembly_us.push_back(age - us);
+      }
+      break;
+    }
+  }
 }
 bool pump(GstAppSink* sink, WaveLink& link, Counters& c) {
   auto sample = gst_app_sink_try_pull_sample(sink, 50 * GST_MSECOND);
@@ -90,9 +125,10 @@ int main(int argc, char** argv) {
             "max-bytes=83200 "
             "caps=application/"
             "x-rtp,media=video,encoding-name=H264,clock-rate=90000,payload=96 "
-            "! rtph264depay ! h264parse ! "
+            "! rtph264depay ! video/x-h264,alignment=au ! h264parse ! "
             "video/x-h264,stream-format=byte-stream,alignment=au "
-            "! v4l2h264dec ! fakesink name=output signal-handoffs=true "
+            "! v4l2h264dec name=decoder ! fakesink name=output "
+            "signal-handoffs=true "
             "sync=false";
   GError* error = nullptr;
   auto pipe = gst_parse_launch(pipeline.c_str(), &error);
@@ -114,6 +150,12 @@ int main(int argc, char** argv) {
     if (smart)
       link.start_smartlink(1000, kbps, [&](uint32_t rate) { target = rate; });
     if (!air) {
+      auto decoder = gst_bin_get_by_name(GST_BIN(pipe), "decoder");
+      auto pad = gst_element_get_static_pad(decoder, "sink");
+      gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, decoder_input, &c,
+                        nullptr);
+      gst_object_unref(pad);
+      gst_object_unref(decoder);
       auto output = gst_bin_get_by_name(GST_BIN(pipe), "output");
       g_signal_connect(output, "handoff", G_CALLBACK(decoded), &c);
       gst_object_unref(output);
@@ -133,7 +175,7 @@ int main(int argc, char** argv) {
       });
     }
     ok = ok && gst_element_set_state(pipe, GST_STATE_PLAYING) !=
-         GST_STATE_CHANGE_FAILURE;
+                   GST_STATE_CHANGE_FAILURE;
     auto end = Clock::now() + std::chrono::seconds(seconds);
     while (ok && Clock::now() < end) {
       if (smart && applied != target.load()) {
@@ -171,13 +213,16 @@ int main(int argc, char** argv) {
     if (msg) gst_message_unref(msg);
   }
   gst_element_set_state(pipe, GST_STATE_NULL);
-  auto& ages = c.output_age_us;
-  if (!ages.empty()) {
+  auto report = [](const char* name, std::vector<uint64_t>& ages) {
+    if (ages.empty()) return;
     std::sort(ages.begin(), ages.end());
-    std::cout << "OUTPUT_PTS_AGE_US samples=" << ages.size()
+    std::cout << name << " samples=" << ages.size()
               << " p50=" << ages[ages.size() / 2]
               << " p99=" << ages[ages.size() * 99 / 100] << std::endl;
-  }
+  };
+  report("OUTPUT_PTS_AGE_US", c.output_age_us);
+  report("PRE_DECODE_PTS_AGE_US", c.assembly_us);
+  report("DECODER_TO_SINK_US", c.decode_us);
   if (mpp) gst_object_unref(mpp);
   gst_object_unref(bus);
   gst_object_unref(rtp);
