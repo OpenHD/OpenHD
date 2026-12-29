@@ -57,3 +57,22 @@ Unit tests cover capacity reductions, congestion backoff, gradual recovery,
 route switching, replicated links, relay budget expiry, permission denial,
 authenticated RTP forwarding, and old/new telemetry decoding. Live Ethernet
 validation does not establish performance on a cellular or Microhard radio link.
+
+## Wave radio budget
+
+On the 5 GHz Devourer path, OpenHD limits SmartLink to the current
+radio budget before deducting parity, measured keyframe overhead and
+allocator reserves. The fixed manual mode preserves the operator's rate.
+
+| Channel | MCS0 | MCS1 | MCS2 | MCS3 | MCS4 | MCS5 |
+|---|---:|---:|---:|---:|---:|---:|
+| HT20, kbit/s | 4700 | 9800 | 13200 | 16200 | 20000 | 23000 |
+| HT40, kbit/s | 7400 | 15300 | 20600 | 25000 | 30000 | 40000 |
+
+These are the existing OpenHD 5 GHz limits including the radio margin.
+They are shared by all cameras. A downshift issues the encoder recommendation
+before the new radio request. Hardware application of the rate is asynchronous.
+A higher limit requires the LINK/2 acknowledgement and a matching fresh
+receiver report with video. The larger of the applied and requested parity
+counts is reserved during transitions. The 1% default loss tolerance is
+independent of this ceiling. A local enqueue failure still counts as a drop.

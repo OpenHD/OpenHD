@@ -414,6 +414,7 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
     auto manual = controls->manual();
     std::array<wave::SmartLink, 2> loops{initial, initial};
     wave::PictureBudget picture_budget;
+    wave::RadioBudget radio_budget;
     std::array<uint64_t, 2> sequence{}, full{}, idr{};
     wave::LocalBudget local;
     std::array<wave::Activity, 2> activity{};
@@ -456,6 +457,7 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         activity = {};
         local = {};
         picture_budget = {};
+        radio_budget = {};
         for (unsigned i = 0; i < 2; ++i) {
           std::lock_guard<std::mutex> guard(locks[1 + 2 * i]);
           sequence[i] = sequences[1 + 2 * i];
@@ -468,6 +470,9 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
       }
       previously_active = true;
       auto r = measurements();
+      const bool radio = has_radio.load();
+      const auto applied = controls->applied.load();
+      const auto target = adaptive.current();
       auto now = clock_ns() / 1000;
       bool sample = false;
       uint32_t rate = maximum;
@@ -486,11 +491,16 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         }
         bool sending = submitted != sequence[i];
         sequence[i] = submitted;
+        // A report for the previous MCS cannot renew the current
+        // profile's loss timer or raise its encoder budget.
+        if (radio) {
+          if (!wave::RadioBudget::matches(r[i], target, applied)) r[i] = {};
+          radio_budget.observe(r[i], target, applied, now);
+        }
         bool valid = r[i].fresh(now) && r[i].expected;
         bool outage = activity[i].outage(now, sending, r[i]);
-        if (has_radio) {
-          if (i == 0)
-            requested = adaptive.update(r[i], now, outage).request() | 0x8000;
+        if (radio) {
+          if (i == 0) adaptive.update(r[i], now, outage);
           if (valid) loops[i].confirm(r[i].profile);
         }
         if (!valid && !outage && !r[i].fresh(now)) continue;
@@ -503,11 +513,22 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
       }
       if (sample) previous = rate;
       try {
-        auto parity = has_radio ? adaptive.current().parity : 0;
+        unsigned parity = 0;
+        if (radio) {
+          const auto next = adaptive.current();
+          const auto ceiling = radio_budget.limit(next, applied);
+          previous = std::min(previous, ceiling);
+          for (auto& loop : loops) loop.limit_rate(ceiling);
+          // Keep the larger parity reserve until Wave accepts the change.
+          parity = std::max(next.parity, (applied >> 8) & 3u);
+        }
         const auto offered = std::max(
             minimum,
             picture_budget.apply(previous, parity, accepted, important));
+        // Publish the lower encoder budget before requesting a downshift.
+        // On an upshift the old ceiling remains until the new report.
         recommend(local.apply(offered, minimum, accepted, dropped, now));
+        if (radio) requested = adaptive.current().request() | 0x8000;
       } catch (...) {
         ++rejected;
         return;

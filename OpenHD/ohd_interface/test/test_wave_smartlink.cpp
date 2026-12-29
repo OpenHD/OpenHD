@@ -37,6 +37,33 @@ int main() {
     }
     assert(rejected);
   }
+  // A requested upshift and a LINK/2 echo alone do not prove capacity.
+  wave::RadioBudget radio;
+  const wave::Radio typical{2, 40, 1};
+  const uint16_t ack = typical.request() | 0x8000;
+  assert(radio.limit(typical, ack) == 13200);
+  wave::Measurement report{1, 9, 200000, 200, 2, 1000000, -40, 32};
+  radio.observe(report, typical, typical.request(), 1000000);
+  radio.observe(report, typical, ack, 1600000);
+  radio.observe(report, manual, ack, 1000000);
+  assert(radio.limit(typical, ack) == 13200);
+  radio.observe(report, typical, ack, 1000000);
+  assert(radio.limit(typical, ack) == 20600);
+  assert(radio.limit(manual, ack) == 20600);
+  assert(radio.limit(manual, manual.request() | 0x8000) == 20600);
+  assert(radio.limit({0, 20, 2}, ack) == 4700);
+  assert(radio.limit(typical, ack) == 4700);
+  report.expected = 0;
+  radio.observe(report, typical, ack, 1000000);
+  assert(radio.limit(typical, ack) == 4700);
+  wave::SmartLink limited(9, 1000, 30000, 40000);
+  limited.limit_rate(20600);
+  report.expected = 200;
+  report.missing = 20;
+  assert(limited.update(report, 1000000) == 16480);
+  assert(wave::RadioBudget::capacity(12) == 40000);
+  assert(wave::RadioBudget::capacity(0) == 4700);
+  assert(wave::RadioBudget::capacity(13) == 4700);
   wave::Adaptation normal(manual);
   wave::SmartLink nominal(3, 1000, 13000, 40000);
   wave::Measurement measured{0, 3, 200000, 200, 2, 1000, -40, 32};

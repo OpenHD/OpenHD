@@ -92,6 +92,40 @@ struct Radio {
   uint16_t request() const { return uint16_t(code() | (parity << 8)); }
 };
 
+// OpenHD 5 GHz budgets in kbit/s after the radio reserve. Apply the
+// shared link ceiling before parity, IDR overhead and camera allocation.
+// A lower request takes effect immediately. An upward step needs both
+// the LINK/2 acknowledgement and a matching receiver measurement.
+class RadioBudget {
+ public:
+  static uint32_t capacity(unsigned code) {
+    constexpr uint32_t rates[] = {4700, 9800, 13200, 16200, 20000, 23000,
+                                  7400, 15300, 20600, 25000, 30000, 40000};
+    return code >= 1 && code <= 12 ? rates[code - 1] : rates[0];
+  }
+  static bool matches(const Measurement& report, Radio target,
+                      uint16_t applied) {
+    return report.profile == target.code() &&
+           report.profile == (applied & 255) && (applied & 0x8000);
+  }
+  void observe(const Measurement& report, Radio target, uint16_t applied,
+               uint64_t now) {
+    if (matches(report, target, applied) && report.fresh(now) &&
+        report.serial && report.expected && report.missing <= report.expected &&
+        report.window_us && report.window_us <= 600000)
+      confirmed_ = capacity(report.profile);
+  }
+  uint32_t limit(Radio target, uint16_t applied) {
+    confirmed_ = std::min(confirmed_, capacity(target.code()));
+    if (applied) confirmed_ = std::min(confirmed_, capacity(applied & 255));
+    return confirmed_;
+  }
+
+ private:
+  // SmartLink starts no higher than MCS2/20.
+  uint32_t confirmed_ = capacity(3);
+};
+
 // Basis points of pre-FEC loss. Weight by packets, not report count.
 // A severe burst must still act immediately, even after a clean second.
 class LossWindow {
@@ -232,6 +266,9 @@ class SmartLink {
     rate_ = std::min(rate_, cap_);
     loss_ = LossWindow(tolerance);
     clean_ = 0;
+  }
+  void limit_rate(uint32_t ceiling) {
+    rate_ = std::min(rate_, std::max(floor_, ceiling));
   }
   void confirm(uint32_t profile) {
     if (profile != profile_) {
