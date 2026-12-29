@@ -6,7 +6,7 @@
 #include <thread>
 
 #include "openhd_link.hpp"
-#include "wave_smartlink.h"
+#include "wave_controls.h"
 
 class WaveLink final : public OHDLink {
  public:
@@ -32,13 +32,16 @@ class WaveLink final : public OHDLink {
     return expiry && std::chrono::steady_clock::now().time_since_epoch() <
                          std::chrono::nanoseconds(expiry);
   }
+  std::shared_ptr<wave::Controls> radio_controls() const {
+    return air && has_radio ? controls : nullptr;
+  }
   uint64_t drops() const { return rejected.load(); }
 
   std::array<wave::Measurement, 2> measurements() const;
 
  private:
   std::atomic<uint64_t> refresh[2]{{0}, {0}};
-  wave::Radio manual;
+  std::shared_ptr<wave::Controls> controls;
   std::atomic<uint16_t> requested{0};
   std::atomic<bool> has_radio{false};
   mutable std::mutex report_lock;

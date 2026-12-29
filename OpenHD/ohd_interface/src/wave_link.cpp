@@ -48,8 +48,10 @@ unsigned option(const char* name, unsigned fallback) {
 }  // namespace
 WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
   try {
-    manual = {option("OPENHD_WAVE_MCS", 5), option("OPENHD_WAVE_BW", 40),
-              option("OPENHD_WAVE_FEC", 0)};
+    const wave::Radio manual = {option("OPENHD_WAVE_MCS", 5),
+                                option("OPENHD_WAVE_BW", 40),
+                                option("OPENHD_WAVE_FEC", 0)};
+    controls = std::make_shared<wave::Controls>(manual);
     requested = manual.request();
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
@@ -249,6 +251,10 @@ void WaveLink::read_reports() {
           !memcmp(bytes, "WLINK/2", 8) &&
           get<uint64_t>(bytes + 8) == generation);
   has_radio = bytes[78] == 1;
+  if (has_radio) {
+    require(bytes[76] >= 1 && bytes[76] <= 12 && (bytes[77] & 127) <= 2);
+    controls->applied = get<uint16_t>(bytes + 76);
+  }
   auto at = get<uint64_t>(bytes + 16);
   require(at <= clock_ns() / 1000);
   std::lock_guard<std::mutex> guard(report_lock);
@@ -274,13 +280,15 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
                                std::function<void(uint32_t)> recommend,
                                std::function<bool()> enabled) {
   require(air && !controller.joinable() && recommend && enabled);
-  const auto tolerance = option("OPENHD_WAVE_LOSS_BP", 100);
+  auto tolerance = option("OPENHD_WAVE_LOSS_BP", 100);
   wave::SmartLink initial(1, minimum,
                           wave::SmartLink::startup(minimum, maximum), maximum,
                           tolerance);
+  controls->configure(minimum, maximum, tolerance);
   controller = std::thread([this, initial, tolerance, minimum, maximum,
                             enabled = std::move(enabled),
-                            recommend = std::move(recommend)]() {
+                            recommend = std::move(recommend)]() mutable {
+    auto manual = controls->manual();
     std::array<wave::SmartLink, 2> loops{initial, initial};
     std::array<uint64_t, 2> sequence{};
     std::array<wave::Activity, 2> activity{};
@@ -288,6 +296,20 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
     uint32_t previous = wave::SmartLink::startup(minimum, maximum);
     bool previously_active = false;
     while (active) {
+      const auto profile = controls->manual();
+      const auto cap = controls->get(wave::Controls::CAP);
+      const auto loss = controls->get(wave::Controls::LOSS);
+      if (profile.mcs != manual.mcs || loss != tolerance)
+        adaptive.tune(profile, loss);
+      manual = profile;
+      if (cap != maximum || loss != tolerance) {
+        maximum = cap;
+        tolerance = loss;
+        previous = std::min(previous, maximum);
+        initial = wave::SmartLink(1, minimum,
+            wave::SmartLink::startup(minimum, maximum), maximum, tolerance);
+        for (auto& loop : loops) loop.tune(maximum, tolerance);
+      }
       if (!enabled()) {
         // The OpenHD allocation callback restores saved encoder rates once
         // when automatic allocation is turned off.
@@ -361,6 +383,7 @@ void WaveLink::run() {
         auto now = clock_ns();
         if (now >= next) {
           auto cfg = requested.load();
+          if (!(cfg & 0x8000)) cfg = controls->manual().request();
           uint8_t query[8] = {'L', 'I', 'N',          'K',
                               '/', '2', uint8_t(cfg), uint8_t(cfg >> 8)};
           auto n = send(control, query, 8, MSG_NOSIGNAL | MSG_DONTWAIT);

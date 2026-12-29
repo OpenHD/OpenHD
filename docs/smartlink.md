@@ -18,3 +18,29 @@ The service profile validates the configuration before attaching WaveLink.
 Run test_wave_profile for configuration checks, test_wave_smartlink for the
 controller and test_bandwidth_allocation for encoder budgeting. These tests
 do not establish RF performance or end-to-end video latency.
+
+## Runtime settings over MAVLink
+
+Air publishes the Wave controls after a radio-capable WAVE/2 handshake.
+The controls change the current session. Restarting OpenHD restores the
+service profile. The existing V_AUTO_BITRATE preference remains persistent.
+
+| Parameter | Meaning |
+| --- | --- |
+| WAVE_MCS | Manual MCS or SmartLink ceiling, 0–5 |
+| WAVE_FEC | Manual parity count, 0–2. Adaptive parity takes precedence while SmartLink runs |
+| WAVE_MAX_KBITS | SmartLink ceiling from 1000 kbit/s up to the Air profile limit |
+| WAVE_LOSS_BP | SmartLink pre-FEC loss tolerance in basis points, 0–1000 |
+| WAVE_SMART | SmartLink enabled in the last Wave acknowledgement |
+| WAVE_CUR_MCS, WAVE_CUR_BW, WAVE_CUR_FEC | Acknowledged MCS, width in MHz and parity count |
+| WAVE_CHANNEL, WAVE_PWR_IDX | Local service configuration on either station, read-only |
+
+The two SmartLink tuning parameters appear only when the Air service has
+a bitrate ceiling. V_AUTO_BITRATE switches that profile between automatic
+and manual operation. SmartLink may use a lower MCS than WAVE_MCS. A manual
+FEC change during automatic operation takes effect on return to manual mode.
+
+Parameter acceptance confirms the local setting. The existing 100 ms control
+loop forwards changes asynchronously. WAVE_CUR_* reports the service reply,
+which does not establish over-the-air delivery. Channel, physical sideband and
+power changes still require service configuration and a coordinated restart.

@@ -23,6 +23,7 @@
 
 #include "ohd_interface.h"
 #include "wave_link.h"
+#include "wave_settings.h"
 #include <charconv>
 #include <stdexcept>
 #include <cstdlib>
@@ -494,6 +495,15 @@ void OHDInterface::apply_wifi_operating_mode() {
 std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   std::vector<openhd::Setting> ret;
   m_console->debug("get all settings");
+  if (m_wave_link) {
+    auto link = std::static_pointer_cast<WaveLink>(m_wave_link);
+    wave::append_settings(ret, link->radio_controls());
+    for (auto pair : {std::pair{"WAVE_CHANNEL", "WAVE_CHANNEL"},
+                      std::pair{"WAVE_PWR_IDX", "WAVE_POWER_INDEX"}}) {
+      if (const char* value = std::getenv(pair.second))
+        ret.push_back(openhd::create_read_only_int(pair.first, std::atoi(value)));
+    }
+  }
   if (m_microhard_link) {
     auto settings = m_microhard_link->get_all_settings();
     OHDUtil::vec_append(ret, settings);

@@ -94,6 +94,12 @@ class Adaptation {
     current_.width = 20;
     current_.parity = 1;
   }
+  void tune(Radio limit, unsigned tolerance) {
+    limit_ = limit;
+    current_.mcs = std::min(current_.mcs, limit.mcs);
+    loss_ = LossWindow(tolerance);
+    good_ = weak_ = 0;
+  }
   Radio current() const { return current_; }
   Radio update(const Measurement& m, uint64_t now, bool outage) {
     if (outage) {
@@ -167,6 +173,13 @@ class SmartLink {
     if (!minimum || minimum > maximum)
       throw std::invalid_argument("invalid start");
     return std::clamp(13000u, minimum, minimum + (maximum - minimum) / 2);
+  }
+  void tune(uint32_t maximum, unsigned tolerance) {
+    if (maximum < floor_) throw std::invalid_argument("invalid Wave budget");
+    cap_ = maximum;
+    rate_ = std::min(rate_, cap_);
+    loss_ = LossWindow(tolerance);
+    clean_ = 0;
   }
   void confirm(uint32_t profile) {
     if (profile != profile_) {
