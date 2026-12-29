@@ -56,6 +56,7 @@ class MultiLink;
 class ArtosynLink;
 #endif
 
+namespace wave { class Runtime; }
 class OHDInterface {
  public:
   explicit OHDInterface(OHDProfile profile, bool disable_wifi_hotspot = false);
@@ -101,6 +102,8 @@ class OHDInterface {
   std::shared_ptr<EthernetLink> m_ethernet_link;
   std::shared_ptr<LteLink> m_lte_link;
   std::shared_ptr<OHDLink> m_wave_link;
+  std::vector<openhd::Setting> m_wave_settings;
+  std::shared_ptr<wave::Runtime> m_wave_runtime;
   std::shared_ptr<MultiLink> m_multi_link;
   std::optional<WiFiCard> m_opt_hotspot_card = std::nullopt;
   std::vector<WiFiCard> m_discovered_wifi_cards{};

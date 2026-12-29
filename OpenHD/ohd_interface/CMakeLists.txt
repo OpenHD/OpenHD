@@ -381,6 +381,11 @@ target_include_directories(test_ascent_bandwidth PRIVATE inc)
 target_compile_options(test_ascent_bandwidth PRIVATE -UNDEBUG)
 add_test(NAME test_ascent_bandwidth COMMAND test_ascent_bandwidth)
 
+add_executable(test_wave_channel test/test_wave_channel.cpp)
+target_include_directories(test_wave_channel PRIVATE inc)
+target_compile_options(test_wave_channel PRIVATE -UNDEBUG)
+add_test(NAME test_wave_channel COMMAND test_wave_channel)
+
 add_executable(test_wave_settings test/test_wave_settings.cpp)
 target_include_directories(test_wave_settings PRIVATE inc ../ohd_common/inc ../settings/generated)
 target_link_libraries(test_wave_settings PRIVATE nlohmann_json::nlohmann_json)

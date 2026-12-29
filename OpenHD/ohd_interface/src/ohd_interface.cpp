@@ -23,7 +23,7 @@
 
 #include "ohd_interface.h"
 #include "wave_link.h"
-#include "wave_settings.h"
+#include "wave_runtime.h"
 #include <charconv>
 #include <stdexcept>
 #include <cstdlib>
@@ -105,6 +105,30 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
   // if the protected service is unavailable.
   if (const char* name = std::getenv("OPENHD_WAVE_SOCKET"); name && *name) {
     auto link = std::make_shared<WaveLink>(name, m_profile.is_air);
+    const char* role = std::getenv("WAVE_ROLE");
+    bool passive = role && std::string_view(role) == "passive";
+    auto store = std::make_shared<wave::Store>(
+        openhd::get_interface_settings_directory() +
+        (m_profile.is_air ? "wave_air.json"
+         : passive        ? "wave_passive.json"
+                          : "wave_ground.json"));
+    if (const char* ctl = std::getenv("OPENHD_WAVE_RUNTIME");
+        ctl && std::string_view(ctl) == "1") {
+      auto number = [](const char* key) {
+        const auto text = std::getenv(key);
+        if (!text) throw std::invalid_argument(key);
+        return std::stoi(text);
+      };
+      const auto channels = std::getenv("WAVE_CHANNELS");
+      m_wave_runtime = std::make_shared<wave::Runtime>(
+          m_profile.is_air ? wave::Channel::Air
+          : passive        ? wave::Channel::Passive
+                           : wave::Channel::Ground,
+          number("WAVE_CHANNEL"), number("WAVE_OFFSET"),
+          number("WAVE_POWER_INDEX"), channels ? channels : "", store);
+      if (!m_wave_runtime->start(link))
+        throw std::runtime_error("Devourer runtime control unavailable");
+    }
     m_wave_link = link;
     m_multi_link->add_link("WAVE", link);
     // Only the owner can supply a tested ceiling for the fixed RF profile.
@@ -125,6 +149,8 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
         actions.action_request_bitrate_change_handle(info);
       }, [] { return openhd::LinkActionHandler::instance().video_auto_bitrate_enabled(); });
     }
+    // Restore overrides even on an installation without telemetry.
+    wave::append_settings(m_wave_settings, link->radio_controls(), store);
     openhd::LinkActionHandler::instance().set_primary_link_type(
         openhd::LinkActionHandler::PRIMARY_LINK_WAVE);
     return;
@@ -300,13 +326,15 @@ void OHDInterface::apply_link_policy() {
 }
 
 OHDInterface::~OHDInterface() {
-  openhd::ArmingStateHelper::instance().unregister_listener("ohd_interface_wfi");
+  if (!m_wave_link)
+    openhd::ArmingStateHelper::instance().unregister_listener("ohd_interface_wfi");
   m_lan_platform_announcer.reset();
   stop_wifi_client();
   m_wifi_hotspot = nullptr;
   // Disconnect callbacks first, then stop endpoint threads while the stable
   // facade and its callback gate are still alive.
   if (m_multi_link) m_multi_link->clear_links();
+  m_wave_runtime.reset();
   m_wave_link.reset();
   m_ethernet_link = nullptr;
   m_microhard_link = nullptr;
@@ -496,12 +524,16 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   std::vector<openhd::Setting> ret;
   m_console->debug("get all settings");
   if (m_wave_link) {
-    auto link = std::static_pointer_cast<WaveLink>(m_wave_link);
-    wave::append_settings(ret, link->radio_controls());
-    for (auto pair : {std::pair{"WAVE_CHANNEL", "WAVE_CHANNEL"},
-                      std::pair{"WAVE_PWR_IDX", "WAVE_POWER_INDEX"}}) {
-      if (const char* value = std::getenv(pair.second))
-        ret.push_back(openhd::create_read_only_int(pair.first, std::atoi(value)));
+    ret = m_wave_settings;
+    if (m_wave_runtime) {
+      m_wave_runtime->append(ret, m_wave_runtime);
+    } else {
+      for (auto pair : {std::pair{"WAVE_CHANNEL", "WAVE_CHANNEL"},
+                        std::pair{"WAVE_PWR_IDX", "WAVE_POWER_INDEX"}}) {
+        if (const char* value = std::getenv(pair.second))
+          ret.push_back(
+              openhd::create_read_only_int(pair.first, std::atoi(value)));
+      }
     }
   }
   if (m_microhard_link) {

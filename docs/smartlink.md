@@ -22,8 +22,10 @@ do not establish RF performance or end-to-end video latency.
 ## Runtime settings over MAVLink
 
 Air publishes the Wave controls after a radio-capable WAVE/2 handshake.
-The controls change the current session. Restarting OpenHD restores the
-service profile. The existing V_AUTO_BITRATE preference remains persistent.
+Explicit overrides are saved in the OpenHD interface settings directory
+in wave_air.json or wave_ground.json. Restarting restores values that still
+fit the service profile. Removing the override file while stopped restores
+defaults. V_AUTO_BITRATE remains in the camera settings.
 
 | Parameter | Meaning |
 | --- | --- |
@@ -33,7 +35,9 @@ service profile. The existing V_AUTO_BITRATE preference remains persistent.
 | WAVE_LOSS_BP | SmartLink pre-FEC loss tolerance in basis points, 0–1000 |
 | WAVE_SMART | SmartLink enabled in the last Wave acknowledgement |
 | WAVE_CUR_MCS, WAVE_CUR_BW, WAVE_CUR_FEC | Acknowledged MCS, width in MHz and parity count |
-| WAVE_CHANNEL, WAVE_PWR_IDX | Local service configuration on either station, read-only |
+| WAVE_CHANNEL | Requested channel on controlling Ground. Read-only on other roles |
+| WAVE_CUR_CH | Channel reported by the local Devourer service |
+| WAVE_PWR_IDX | Local transmit power index up to the configured maximum, read-only on passive receivers |
 
 The two SmartLink tuning parameters appear only when the Air service has
 a bitrate ceiling. V_AUTO_BITRATE switches that profile between automatic
@@ -42,5 +46,25 @@ FEC change during automatic operation takes effect on return to manual mode.
 
 Parameter acceptance confirms the local setting. The existing 100 ms control
 loop forwards changes asynchronously. WAVE_CUR_* reports the service reply,
-which does not establish over-the-air delivery. Channel, physical sideband and
-power changes still require service configuration and a coordinated restart.
+which does not establish over-the-air delivery.
+
+## Coordinated channel change
+
+Configure the same WAVE_CHANNEL, WAVE_OFFSET and WAVE_CHANNELS on all stations.
+Use comma-separated primary channels without spaces. Include only supported
+channel and sideband combinations. Leaving WAVE_CHANNELS unset disables live
+switching. Width and sideband changes still require service configuration.
+
+Both ends start on WAVE_CHANNEL. Controlling Ground can request another
+allowed channel, including a previously saved preference. Acceptance queues
+the request. Air announces a 150 ms countdown on the protected update stream.
+Ground and listening passive receivers follow the countdown. Only controlling
+Ground sends confirmation probes. The change is saved on Ground after a
+reply on the new channel. Off the startup channel the pair exchanges probes
+every 250 ms. Two seconds without confirmation triggers a return to the
+startup channel. A passive receiver never transmits and can miss the switch
+if it joins late or loses every announcement.
+
+The countdown precedes retuning. Driver calls can interrupt traffic during
+the change. Check WAVE_CUR_CH on both ends before relying on the new channel.
+Use test_wave_channel to exercise message loss, fallback and passive behavior.

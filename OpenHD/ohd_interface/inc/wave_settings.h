@@ -2,16 +2,22 @@
 
 #include <memory>
 #include <vector>
+
 #include "openhd_settings_imp.h"
 #include "wave_controls.h"
+#include "wave_store.h"
 
 namespace wave {
 inline void append_settings(std::vector<openhd::Setting>& out,
-                            const std::shared_ptr<Controls>& controls) {
+                            const std::shared_ptr<Controls>& controls,
+                            std::shared_ptr<Store> store = {}) {
   if (!controls) return;
   auto writable = [&](const char* id, Controls::Key key) {
+    if (store) controls->set(key, store->read(id));
     auto read = [controls, key] { return int(controls->get(key)); };
-    auto write = [controls, key](std::string, int value) {
+    auto write = [controls, key, store, id](std::string, int value) {
+      if (!controls->valid(key, value) || (store && !store->save(id, value)))
+        return false;
       return controls->set(key, value);
     };
     out.push_back({id, openhd::IntSetting{read(), write, read}});
@@ -27,8 +33,10 @@ inline void append_settings(std::vector<openhd::Setting>& out,
   }
   auto status = [&](const char* id, int (*decode)(unsigned)) {
     auto read = [controls, decode] { return decode(controls->applied.load()); };
-    out.push_back({id, openhd::IntSetting{read(),
-        [](std::string, int) { return false; }, read}, nullptr, true});
+    out.push_back({id,
+                   openhd::IntSetting{
+                       read(), [](std::string, int) { return false; }, read},
+                   nullptr, true});
   };
   status("WAVE_SMART", [](unsigned v) { return int(v >> 15); });
   status("WAVE_CUR_MCS", [](unsigned v) { return int(((v & 255) - 1) % 6); });

@@ -6,7 +6,10 @@ WAVE_PRIMARY=c812@1-1.3
 WAVE_RX=0586:3428@1-1.4
 # Set the channel, offset (0=20 MHz, 1=above, 2=below) and power for your setup.
 WAVE_CHANNEL=149
+# Optional coordinated switching. Match on Air, controlling Ground and listeners.
+# WAVE_CHANNELS=149,157
 WAVE_OFFSET=1
+# Initial value and maximum local power index.
 WAVE_POWER_INDEX=10
 WAVE_PROVIDER=/usr/local/lib/openhd/wave-provider.so
 OPENHD_PREMIUM_CERT=/etc/openhd/ground.ohdcert

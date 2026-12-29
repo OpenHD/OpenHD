@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+
 #include "wave_smartlink.h"
 
 namespace wave {
@@ -21,36 +22,55 @@ class Controls {
   }
   unsigned ceiling() const { return ceiling_; }
   bool configured() const { return ceiling_ != 0; }
-  bool set(Key key, int value) {
+  bool valid(Key key, int value) const {
     if (value < 0) return false;
     const auto n = unsigned(value);
     switch (key) {
       case MCS:
         if (n > 5) return false;
-        mcs_ = n;
         break;
       case FEC:
         if (n > 2) return false;
-        fec_ = n;
         break;
       case CAP:
         if (!configured() || n < floor_ || n > ceiling_) return false;
-        cap_ = n;
         break;
       case LOSS:
         if (!configured() || n > 1000) return false;
-        loss_ = n;
         break;
-      default: return false;
+      default:
+        return false;
+    }
+    return true;
+  }
+  bool set(Key key, int value) {
+    if (!valid(key, value)) return false;
+    switch (key) {
+      case MCS:
+        mcs_ = value;
+        break;
+      case FEC:
+        fec_ = value;
+        break;
+      case CAP:
+        cap_ = value;
+        break;
+      case LOSS:
+        loss_ = value;
+        break;
     }
     return true;
   }
   unsigned get(Key key) const {
     switch (key) {
-      case MCS: return mcs_;
-      case FEC: return fec_;
-      case CAP: return cap_;
-      case LOSS: return loss_;
+      case MCS:
+        return mcs_;
+      case FEC:
+        return fec_;
+      case CAP:
+        return cap_;
+      case LOSS:
+        return loss_;
     }
     return 0;
   }

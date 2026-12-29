@@ -29,6 +29,11 @@ inline Profile service_profile() {
   const auto role = required("WAVE_ROLE");
   if (role != "air" && role != "ground" && role != "passive")
     throw std::invalid_argument("WAVE_ROLE");
+  if (const char* ctl = std::getenv("OPENHD_WAVE_RUNTIME");
+      ctl && std::string_view(ctl) == "1") {
+    number("WAVE_CHANNEL", 1, 196);
+    number("WAVE_POWER_INDEX", 0, 63);
+  }
   const auto offset = number("WAVE_OFFSET", 0, 2);
   number("OPENHD_WAVE_MCS", 0, 5);
   number("OPENHD_WAVE_FEC", 0, 2);

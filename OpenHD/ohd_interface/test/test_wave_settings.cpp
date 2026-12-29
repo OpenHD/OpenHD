@@ -1,6 +1,7 @@
 #include <cassert>
-#include "wave_settings.h"
+
 #include "openhd_settings_registry.h"
+#include "wave_settings.h"
 
 int main() {
   using namespace wave;
@@ -56,12 +57,29 @@ int main() {
   assert(param("WAVE_SMART").get_callback() == 0);
   assert(param("WAVE_CUR_BW").get_callback() == 40);
 
-  Adaptation adaptive({5,40,0});
-  adaptive.tune({1,40,0}, 0);
+  char dir[] = "/tmp/wave-store-XXXXXX";
+  assert(mkdtemp(dir));
+  const std::string path = std::string(dir) + "/wave_air.json";
+  settings.clear();
+  append_settings(settings, controls, std::make_shared<Store>(path));
+  assert(write("WAVE_MCS", 4) && write("WAVE_FEC", 2));
+  assert(write("WAVE_MAX_KBITS", 17000));
+  assert(!write("WAVE_FEC", -1));
+  controls = std::make_shared<Controls>(Radio{1, 40, 0});
+  controls->configure(1000, 15000, 100);
+  settings.clear();
+  append_settings(settings, controls, std::make_shared<Store>(path));
+  assert(controls->manual().mcs == 4 && controls->manual().parity == 2);
+  assert(controls->get(Controls::CAP) == 15000);
+  assert(unlink(path.c_str()) == 0 && rmdir(dir) == 0);
+  assert(!write("WAVE_MCS", 1) && controls->manual().mcs == 4);
+
+  Adaptation adaptive({5, 40, 0});
+  adaptive.tune({1, 40, 0}, 0);
   assert(adaptive.current().mcs == 1);
   SmartLink loop(1, 1000, 13000, 30000);
   loop.tune(6000, 100);
-  assert(loop.update({1,1,100000,100,0,100000}, 100000) == 6000);
+  assert(loop.update({1, 1, 100000, 100, 0, 100000}, 100000) == 6000);
   loop.tune(30000, 0);
-  assert(loop.update({2,1,100000,100,0,200000}, 200000) == 6000);
+  assert(loop.update({2, 1, 100000, 100, 0, 200000}, 200000) == 6000);
 }

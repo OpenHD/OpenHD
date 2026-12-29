@@ -46,7 +46,7 @@ the Python Fleet setup, NPU and ZeroCD helpers. Build tooling and test
 fixtures can run on a separate machine. OPENHD_WAVE_ONLY=0 stages the units
 without enabling the drop-in for non-radio and vendor configurations.
 Neither profile includes the legacy broadcast library. Install compatible
-standalone executables in /usr/local/bin (devourerd with RAD1 support and
+standalone executables in /usr/local/bin (devourerd with RAD1 and RDC1 support and
 openhd-wave with WAVE/2), the provider and a matching device certificate
 separately. The OpenHD package contains no provider or USB daemon binary.
 Use one transmitter and at most one extra receive-only adapter on Ground.
@@ -58,6 +58,10 @@ and a matching RF profile for each station. Remove WAVE_RX on Air and on
 single-card Ground. The example is a shielded lab configuration. Offset
 sets the bandwidth. Manual operation is the default. Set an Air ceiling
 only for SmartLink. No camera or encoder is required on Ground.
+
+The drop-in requires the local openhd-devourer.ctl socket. Upgrade devourerd
+together with OpenHD. See [Wave radio controls](../docs/smartlink.md) for
+stored settings, power limits and opt-in channel changes.
 
 Provision the role and credentials before the first start. The drop-in
 installation below is only needed if the image did not install it already.
