@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+"""Exec a single service. No driver loading, forwarding or persistent wrapper."""
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+
+def number(env, key, low, high):
+    value = env[key]
+    if not re.fullmatch(r"0|[1-9][0-9]*", value) or not low <= int(value) <= high:
+        raise ValueError(key)
+    return value
+
+
+def command(service, env, uid):
+    role = env["WAVE_ROLE"]
+    if role not in ("air", "ground", "passive"):
+        raise ValueError("WAVE_ROLE")
+    primary = env["WAVE_PRIMARY"]
+    extra = env.get("WAVE_RX")
+    if extra and (role == "air" or extra == primary):
+        raise ValueError("WAVE_RX requires a distinct receiver")
+    channel = number(env, "WAVE_CHANNEL", 1, 196)
+    offset = number(env, "WAVE_OFFSET", 0, 2)
+    power = number(env, "WAVE_POWER_INDEX", 0, 63)
+    number(env, "OPENHD_WAVE_MCS", 0, 5)
+    number(env, "OPENHD_WAVE_FEC", 0, 2)
+    if "OPENHD_WAVE_MAX_KBITS" in env:
+        if role != "air" or offset == "0":
+            raise ValueError("SmartLink requires Air and a 40 MHz radio profile")
+        number(env, "OPENHD_WAVE_MAX_KBITS", 1000, 30000)
+    if "OPENHD_WAVE_LOSS_BP" in env:
+        number(env, "OPENHD_WAVE_LOSS_BP", 0, 1000)
+    radio = "openhd-devourer"
+    ipc = "openhd-wave"
+    if service == "devourer":
+        return None, ["devourerd", radio, role, primary, channel, offset, power,
+                      str(uid)] + ([extra] if extra else [])
+    if service == "wave":
+        for key in ("WAVE_PROVIDER", "OPENHD_PREMIUM_CERT"):
+            path = Path(env[key])
+            if not path.is_absolute() or not path.is_file():
+                raise ValueError(key)
+        return radio, ["openhd-wave", "--radio", ipc, role, env["WAVE_PROVIDER"], radio]
+    if service == "openhd":
+        env["OPENHD_WAVE_SOCKET"] = ipc
+        env["OPENHD_WAVE_BW"] = "20" if offset == "0" else "40"
+        return ipc, ["openhd", "--air" if role == "air" else "--ground"]
+    raise ValueError("expected devourer, wave or openhd")
+
+
+def wait_listener(name, timeout=20):
+    # Probing with connect() would consume a real session.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with open("/proc/net/unix") as table:
+            for row in table:
+                fields = row.split()
+                if (len(fields) == 8 and fields[7] == "@" + name
+                        and fields[4] == "0005" and int(fields[3], 16) & 0x10000):
+                    return
+        time.sleep(.025)
+    raise TimeoutError("no listening SOCK_SEQPACKET endpoint @" + name)
+
+
+if __name__ == "__main__":
+    try:
+        dependency, argv = command(sys.argv[1], os.environ, os.geteuid())
+        if dependency:
+            wait_listener(dependency)
+        os.execv("/usr/local/bin/" + argv[0], argv)
+    except (IndexError, KeyError, ValueError, OSError) as exc:
+        sys.exit(f"OpenHD Wave startup failed: {exc}")

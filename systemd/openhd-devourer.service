@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenHD Devourer USB radio daemon
+PartOf=openhd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/openhd/wave.conf
+ExecStart=/usr/local/libexec/openhd-wave-start devourer
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=6
+LimitCORE=0

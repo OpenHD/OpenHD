@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenHD Wave protected transport
+Wants=openhd-devourer.service
+After=openhd-devourer.service
+PartOf=openhd.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/openhd/wave.conf
+ExecStart=/usr/local/libexec/openhd-wave-start wave
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=6
+LimitCORE=0

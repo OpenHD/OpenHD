@@ -101,6 +101,9 @@ class OHDInterface {
   // Agnostic of the link, even though r.n we only have a wifibroadcast
   // implementation (but this might change).
   std::shared_ptr<OHDLink> get_link_handle();
+  bool wave_session_failed() const {
+    return m_wave_link && !m_wave_link->usage_tx_available();
+  }
   // Whether we detected any functional primary link implementation
   // (WiFi/microhard/ethernet).
   bool has_primary_link() const;
@@ -148,6 +151,7 @@ class OHDInterface {
   std::unique_ptr<WifiHotspot> m_wifi_hotspot;
   std::shared_ptr<EthernetLink> m_ethernet_link;
   std::shared_ptr<LteLink> m_lte_link;
+  std::shared_ptr<OHDLink> m_wave_link;
   std::shared_ptr<MultiLink> m_multi_link;
   std::vector<WiFiCard> m_monitor_mode_cards{};
   std::optional<WiFiCard> m_opt_hotspot_card = std::nullopt;

@@ -309,6 +309,12 @@ create_package_directory() {
   if [[ "${CUSTOM}" == "standard" ]]; then
     install -m 0755 scripts/openhd-zerocd-switch.py "${PKGDIR}usr/local/bin/openhd-zerocd-switch"
   fi
+  # Stage the opt-in profile separately. Legacy images keep their ExecStart.
+  install -Dm 0755 systemd/openhd-wave-start "${PKGDIR}usr/local/libexec/openhd-wave-start"
+  install -m 0644 systemd/openhd-{devourer,wave}.service "${PKGDIR}etc/systemd/system/"
+  install -d "${PKGDIR}usr/share/openhd/wave"
+  install -m 0644 systemd/{40-wave.conf,wave.conf.example} "${PKGDIR}usr/share/openhd/wave/"
+
   install -m 0644 systemd/openhd-fleet-setup.service "${PKGDIR}etc/systemd/system/openhd-fleet-setup.service"
   if [[ "${PACKAGE_ARCH}" == "arm64" || "${PACKAGE_ARCH}" == "aarch64" ]]; then
     install -d "${PKGDIR}usr/local/share/openhd/npu"

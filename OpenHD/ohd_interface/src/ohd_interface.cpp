@@ -112,6 +112,7 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
   // if the protected service is unavailable.
   if (const char* name = std::getenv("OPENHD_WAVE_SOCKET"); name && *name) {
     auto link = std::make_shared<WaveLink>(name, m_profile.is_air);
+    m_wave_link = link;
     m_multi_link->add_link("WAVE", link);
     // Only the owner can supply a tested ceiling for the fixed RF profile.
     if (const char* cap = std::getenv("OPENHD_WAVE_MAX_KBITS");

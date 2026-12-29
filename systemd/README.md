@@ -43,3 +43,46 @@ Optional Pi 4 ZeroCD recovery: `openhd-zerocd-recovery.timer` runs
    `out/build/artosyn-sdk/<architecture>`. Set `OPENHD_ARTOSYN_WORK_ROOT` to use
    another persistent build directory. No runtime configuration or build step
    depends on `/tmp`.
+
+## Optional Linux Wave profile
+
+On standard Linux Air and Ground images, the package stages two systemd
+services and an opt-in drop-in for openhd.service. Install compatible
+standalone executables in /usr/local/bin (devourerd with RAD1 support and
+openhd-wave with WAVE/2), the provider and a matching device certificate
+separately. The OpenHD package contains no provider or USB daemon binary.
+Use one transmitter and at most one extra receive-only adapter on Ground.
+The passive role requires a provider that authorizes passive reception.
+
+Copy wave.conf.example from /usr/share/openhd/wave to /etc/openhd/wave.conf
+as root with mode 0600. Set the role, adapter selectors, certificate paths
+and a matching RF profile for each station. Remove WAVE_RX on Air and on
+single-card Ground. The example is a shielded lab configuration. Offset
+sets the bandwidth. Manual operation is the default. Set an Air ceiling
+only for SmartLink. No camera or encoder is required on Ground.
+
+After configuring both stations, enable the profile on each image.
+
+```sh
+install -D -m 0644 /usr/share/openhd/wave/40-wave.conf /etc/systemd/system/openhd.service.d/40-wave.conf
+systemctl daemon-reload
+systemctl restart openhd.service
+systemctl status openhd-devourer openhd-wave openhd
+```
+
+The startup program replaces itself with each executable. It checks Linux
+abstract listeners without opening a radio session. OpenHD and Wave run
+under the same UID. Devourer owns USB. Each service runs in its own cgroup.
+Stopping OpenHD stops both dependencies. A lost IPC session causes OpenHD
+to exit so systemd can reopen fresh rings. An absent provider, missing
+peer or incompatible service prevents protected startup. There is no
+automatic fallback. To switch back, stop openhd.service, remove only the
+40-wave.conf drop-in, reload systemd and start openhd.service.
+
+Run `python3 systemd/test_wave_start.py` for configuration and readiness
+checks. For a shielded video test, build the optional wave_camera target
+with gstreamer-app-1.0 development files. Invoke it with the Wave socket
+name, role, fixed kbit/s and duration in seconds. Air uses /dev/video0 and
+Rockchip MPP by default. The optional final --test-pattern argument uses
+x264 on a synthetic Air endpoint. Ground feeds RTP into v4l2h264dec and
+counts decoded buffers without a display. PTS age is local to Ground.

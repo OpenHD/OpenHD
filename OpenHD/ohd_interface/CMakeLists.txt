@@ -447,3 +447,12 @@ add_test(NAME test_wave_smartlink COMMAND test_wave_smartlink)
 # Shielded two-board fixture. Requires a prepared Wave service and a lab issuer.
 add_executable(wave_bench EXCLUDE_FROM_ALL test/wave_bench.cpp)
 target_link_libraries(wave_bench PRIVATE OHDInterfaceLib)
+
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(WAVE_GST QUIET IMPORTED_TARGET gstreamer-app-1.0)
+    if(WAVE_GST_FOUND)
+        add_executable(wave_camera EXCLUDE_FROM_ALL test/wave_camera.cpp)
+        target_link_libraries(wave_camera PRIVATE OHDInterfaceLib PkgConfig::WAVE_GST)
+    endif()
+endif()

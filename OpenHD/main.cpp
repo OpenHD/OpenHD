@@ -851,6 +851,13 @@ int main(int argc, char *argv[]) {
           break;
         }
       }
+      // A replacement Wave service owns a new set of rings. Let the service
+      // manager restart OpenHD instead of submitting into the stale mapping.
+      if (ohdInterface && ohdInterface->wave_session_failed()) {
+        m_console->error("Wave IPC disconnected, restarting OpenHD");
+        terminate_due_to_internal_error = true;
+        break;
+      }
       if (openhd::TerminateHelper::instance().should_terminate()) {
         m_console->debug("Terminating,reason:{}",
                          openhd::TerminateHelper::instance().terminate_reason());
