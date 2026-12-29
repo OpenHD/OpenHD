@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -19,9 +20,11 @@ struct Counters {
   std::atomic<unsigned> packets{0}, markers{0}, decoded{0}, rejected{0};
   std::atomic<uint64_t> bytes{0};
   std::vector<uint64_t> output_age_us, assembly_us, decode_us;
+  std::vector<uint64_t> sync_us, delta_us;
   struct Arrival {
     GstClockTime pts = GST_CLOCK_TIME_NONE;
     Clock::time_point at;
+    bool delta = false;
   };
   std::array<Arrival, 32> arrivals{};
   std::mutex lock;
@@ -37,7 +40,10 @@ GstPadProbeReturn decoder_input(GstPad*, GstPadProbeInfo* info, gpointer data) {
   const auto pts = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(info));
   if (GST_CLOCK_TIME_IS_VALID(pts)) {
     std::lock_guard<std::mutex> guard(stats.lock);
-    stats.arrivals[stats.next++ % stats.arrivals.size()] = {pts, Clock::now()};
+    stats.arrivals[stats.next++ % stats.arrivals.size()] = {
+        pts, Clock::now(),
+        GST_BUFFER_FLAG_IS_SET(GST_PAD_PROBE_INFO_BUFFER(info),
+                               GST_BUFFER_FLAG_DELTA_UNIT) != 0};
   }
   return GST_PAD_PROBE_OK;
 }
@@ -64,6 +70,7 @@ void decoded(GstElement* sink, GstBuffer* buffer, GstPad*, gpointer data) {
               .count();
       if (us >= 0 && static_cast<uint64_t>(us) <= age) {
         stats.decode_us.push_back(us);
+        (entry.delta ? stats.delta_us : stats.sync_us).push_back(us);
         stats.assembly_us.push_back(age - us);
       }
       break;
@@ -82,6 +89,13 @@ bool pump(GstAppSink* sink, WaveLink& link, Counters& c) {
       c.count(m.data, m.size);
       openhd::FragmentedVideoFrame frame{};
       frame.is_subframe_batch = true;
+      // This fixture uses rtph264pay without CSRCs, extensions or aggregation.
+      // Carry the IDR mark through every FU-A fragment.
+      if (m.size > 12 && m.data[0] == 0x80) {
+        const auto nal = m.data[12] & 31;
+        frame.is_idr_frame =
+            nal == 5 || (nal == 28 && m.size > 13 && (m.data[13] & 31) == 5);
+      }
       frame.rtp_fragments.emplace_back(
           std::make_shared<std::vector<uint8_t>>(m.data, m.data + m.size));
       link.transmit_video_data(0, frame);
@@ -103,6 +117,9 @@ int main(int argc, char** argv) {
     return 2;
   if ((pattern && !air) || (smart && (!air || kbps < 1000))) return 2;
   const auto initial = smart ? std::min(kbps, 13000ul) : kbps;
+  const auto* test_gop = std::getenv("WAVE_TEST_GOP");
+  const std::string gop = test_gop ? test_gop : "30";
+  if (gop != "5" && gop != "30") return 2;
   gst_init(nullptr, nullptr);
   // The Pi 4 fixture with bcm2835-codec can report EOS on the first
   // colorimetry change. Keep VUI disabled only on the synthetic source.
@@ -115,8 +132,8 @@ int main(int argc, char** argv) {
               : "v4l2src device=/dev/video0 ! "
                 "video/x-raw,format=NV12,width=1280,height=720 ! mpph264enc "
                 "name=encoder "
-                "header-mode=1 gop=30 bps=" +
-                    std::to_string(initial * 1000);
+                "header-mode=1 gop=" +
+                    gop + " bps=" + std::to_string(initial * 1000);
   std::string pipeline =
       air ? encoder +
                 " ! h264parse ! rtph264pay pt=96 mtu=1300 ! appsink name=rtp "
@@ -223,6 +240,8 @@ int main(int argc, char** argv) {
   report("OUTPUT_PTS_AGE_US", c.output_age_us);
   report("PRE_DECODE_PTS_AGE_US", c.assembly_us);
   report("DECODER_TO_SINK_US", c.decode_us);
+  report("DECODER_SYNC_US", c.sync_us);
+  report("DECODER_DELTA_US", c.delta_us);
   if (mpp) gst_object_unref(mpp);
   gst_object_unref(bus);
   gst_object_unref(rtp);

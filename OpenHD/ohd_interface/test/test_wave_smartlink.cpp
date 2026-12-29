@@ -4,6 +4,12 @@
 #include "wave_smartlink.h"
 int main() {
   using namespace openhd::bandwidth;
+  wave::PictureBudget picture_budget;
+  assert(picture_budget.apply(30000, 0, 100, 0) == 30000);
+  assert(picture_budget.apply(30000, 1, 100, 0) == 26666);
+  assert(picture_budget.apply(30000, 1, 100, 100) == 25945);
+  assert(picture_budget.apply(30000, 1, 0, 0) == 25945);
+  assert(picture_budget.apply(30000, 2, 100, 100) == 24000);
   wave::LocalBudget cap;
   assert(cap.apply(30000, 1000, 99, 1, 0) == 30000);
   assert(cap.apply(30000, 1000, 0, 0, 500000) == 30000);

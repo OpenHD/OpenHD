@@ -1,5 +1,4 @@
 #include "wave_link.h"
-#include "wave_rx_stats.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -12,9 +11,12 @@
 
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+
+#include "wave_rx_stats.h"
 namespace {
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ &&
               __atomic_always_lock_free(4, nullptr));
@@ -182,7 +184,18 @@ void WaveLink::cleanup() {
     if (f >= 0) close(f);
   if (control >= 0) close(control);
 }
-WaveLink::~WaveLink() { cleanup(); }
+WaveLink::~WaveLink() {
+  cleanup();
+  if (air) {
+    std::fprintf(stderr,
+                 "Wave TX rejected=%u full_primary=%llu full_secondary=%llu "
+                 "smart_idr_fragments=%llu\n",
+                 rejected.load(),
+                 static_cast<unsigned long long>(video_full[0]),
+                 static_cast<unsigned long long>(video_full[1]),
+                 static_cast<unsigned long long>(video_idr[0] + video_idr[1]));
+  }
+}
 uint32_t* WaveLink::counter(unsigned r, bool tail) {
   return reinterpret_cast<uint32_t*>(map + r * stride + (tail ? 64 : 0));
 }
@@ -199,13 +212,31 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
     ++rejected;
     return false;
   }
-  if (h - __atomic_load_n(counter(r, true), __ATOMIC_ACQUIRE) >= 64) {
-    if (s == 1 || s == 3) ++video_full[s / 2];
+  auto full = [&] {
+    return h - __atomic_load_n(counter(r, true), __ATOMIC_ACQUIRE) >= 64;
+  };
+  auto now = clock_ns();
+  // One absolute deadline across all fragments, including incremental
+  // RTP callbacks. Only this camera's producer lock is held. Do not extend
+  // the packet TTL or wait for a new frame when a marker is lost.
+  bool blocked = full();
+  if (s == 1 || s == 3) {
+    auto& until = burst_until[s / 2];
+    if (blocked) {
+      if (!until) until = now + 2000000ULL;
+      while (active && clock_ns() < until) {
+        if (!(blocked = full())) break;
+        std::this_thread::yield();
+      }
+    }
+    if (priority & 4) until = 0;
+    if (blocked) ++video_full[s / 2];
+  }
+  if (!active || blocked) {
     ++rejected;
     return false;
   }
   auto b = slot(r, h);
-  auto now = clock_ns();
   put(b, static_cast<uint32_t>(data.size()));
   put(b + 4, static_cast<uint32_t>(sequences[s]++));
   put(b + 8, now);
@@ -213,6 +244,7 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
                             : (s == 1 || s == 3 ? 16667000ULL : 100000000ULL)));
   // Bit 2 closes parity at the picture boundary even in manual mode.
   b[24] = priority & ((requested.load() & 0x8000) ? 7 : 4);
+  if ((s == 1 || s == 3) && (b[24] & 3) == 2) ++video_idr[s / 2];
   memcpy(b + 40, data.data(), data.size());
   __atomic_store_n(counter(r, false), h + 1, __ATOMIC_RELEASE);
   if (eventfd_write(fd[1], 1) != 0) {
@@ -270,9 +302,14 @@ void WaveLink::drain(unsigned s) {
     } else if (s == 0 || s == 2)
       on_receive_telemetry_data(
           std::make_shared<std::vector<uint8_t>>(data, data + len));
-    else if (s == 1 || s == 3)
-      on_receive_video_data(s == 1 ? 0 : 1, data, len);
-    else if (s == 4)
+    else if (s == 1 || s == 3) {
+      const auto cam = s / 2;
+      order[cam].push(get<uint32_t>(b + 4), data, len, clock_ns(),
+                      get<uint64_t>(b + 16),
+                      [&](const uint8_t* payload, unsigned size) {
+                        on_receive_video_data(cam, payload, size);
+                      });
+    } else if (s == 4)
       on_receive_audio_data(data, len);
     else {
       std::function<void(const uint8_t*, size_t)> cb;
@@ -319,8 +356,14 @@ void WaveLink::read_reports() {
   }
   if (has_radio) {
     // Report the applied profile, never a pending controller request.
-    openhd::wave_rx::Snapshot tx{'W', 'V', 'T', '1', bytes[76],
-        uint8_t(bytes[77] & 127), uint8_t(bytes[77] >> 7), 0};
+    openhd::wave_rx::Snapshot tx{'W',
+                                 'V',
+                                 'T',
+                                 '1',
+                                 bytes[76],
+                                 uint8_t(bytes[77] & 127),
+                                 uint8_t(bytes[77] >> 7),
+                                 0};
     const auto drops = rejected.load();
     for (unsigned i = 0; i < 4; ++i) tx[8 + i] = uint8_t(drops >> (8 * i));
     openhd::wave_rx::publish(tx);
@@ -342,7 +385,8 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
                             recommend = std::move(recommend)]() mutable {
     auto manual = controls->manual();
     std::array<wave::SmartLink, 2> loops{initial, initial};
-    std::array<uint64_t, 2> sequence{}, full{};
+    wave::PictureBudget picture_budget;
+    std::array<uint64_t, 2> sequence{}, full{}, idr{};
     wave::LocalBudget local;
     std::array<wave::Activity, 2> activity{};
     wave::Adaptation adaptive(manual, tolerance);
@@ -360,7 +404,8 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         tolerance = loss;
         previous = std::min(previous, maximum);
         initial = wave::SmartLink(1, minimum,
-            wave::SmartLink::startup(minimum, maximum), maximum, tolerance);
+                                  wave::SmartLink::startup(minimum, maximum),
+                                  maximum, tolerance);
         for (auto& loop : loops) loop.tune(maximum, tolerance);
       }
       if (!enabled()) {
@@ -382,10 +427,12 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         loops = {initial, initial};
         activity = {};
         local = {};
+        picture_budget = {};
         for (unsigned i = 0; i < 2; ++i) {
           std::lock_guard<std::mutex> guard(locks[1 + 2 * i]);
           sequence[i] = sequences[1 + 2 * i];
           full[i] = video_full[i];
+          idr[i] = video_idr[i];
         }
         previous = wave::SmartLink::startup(minimum, maximum);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -396,7 +443,7 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
       auto now = clock_ns() / 1000;
       bool sample = false;
       uint32_t rate = maximum;
-      uint64_t accepted = 0, dropped = 0;
+      uint64_t accepted = 0, dropped = 0, important = 0;
       for (unsigned i = 0; i < 2; ++i) {
         unsigned stream = 1 + 2 * i;
         uint64_t submitted;
@@ -404,6 +451,8 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
           std::lock_guard<std::mutex> guard(locks[stream]);
           submitted = sequences[stream];
           accepted += submitted - sequence[i];
+          important += video_idr[i] - idr[i];
+          idr[i] = video_idr[i];
           dropped += video_full[i] - full[i];
           full[i] = video_full[i];
         }
@@ -427,7 +476,9 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
       if (sample) previous = rate;
       try {
         auto parity = has_radio ? adaptive.current().parity : 0;
-        const auto offered = std::max(minimum, previous * 8 / (8 + parity));
+        const auto offered = std::max(
+            minimum,
+            picture_budget.apply(previous, parity, accepted, important));
         recommend(local.apply(offered, minimum, accepted, dropped, now));
       } catch (...) {
         ++rejected;
@@ -470,6 +521,19 @@ void WaveLink::run() {
             next = now + (air ? 100000000 : 200000000);
         }
         if (!pending) timeout = int((next - now + 999999) / 1000000);
+      }
+      if (!air) {
+        for (unsigned cam = 0; cam < order.size(); ++cam) {
+          if (!order[cam].deadline()) continue;
+          const auto now = clock_ns();
+          order[cam].expire(now, [&](const uint8_t* payload, unsigned size) {
+            on_receive_video_data(cam, payload, size);
+          });
+          if (auto due = order[cam].deadline()) {
+            auto ms = int((due - now + 999999) / 1000000);
+            if (timeout < 0 || ms < timeout) timeout = ms;
+          }
+        }
       }
       pollfd f[2]{{control, POLLIN, 0}, {fd[2], POLLIN, 0}};
       int rc = poll(f, 2, timeout);

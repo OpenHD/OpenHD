@@ -5,6 +5,22 @@
 #include <stdexcept>
 
 namespace wave {
+// Reserve one extra parity per full IDR group, never more than 8+2.
+// Smooth the measured IDR fraction so a single GOP does not pump the rate.
+class PictureBudget {
+ public:
+  uint32_t apply(uint32_t rate, unsigned parity, uint64_t accepted, uint64_t idr) {
+    if (accepted) {
+      auto fraction = std::min(idr, accepted) * 256 / accepted;
+      share = (3 * share + fraction + 2) / 4;
+    }
+    const auto overhead = (8 + parity) * 256 + (parity < 2 ? share : 0);
+    return static_cast<uint32_t>(uint64_t(rate) * 8 * 256 / overhead);
+  }
+ private:
+  uint64_t share = 0;
+};
+
 // Source drops precede radio sequence assignment, so receiver feedback
 // cannot detect them. Limit only the encoder, never the MCS or parity.
 class LocalBudget {

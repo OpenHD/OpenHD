@@ -7,6 +7,7 @@
 
 #include "openhd_link.hpp"
 #include "wave_controls.h"
+#include "wave_video_order.h"
 
 class WaveLink final : public OHDLink {
  public:
@@ -50,6 +51,7 @@ class WaveLink final : public OHDLink {
   bool submit(unsigned stream, const std::vector<uint8_t>& data,
               uint8_t priority = 0);
   void drain(unsigned stream);
+  std::array<wave::VideoOrder, 2> order;
   void run();
   void cleanup();
   uint32_t* counter(unsigned ring, bool tail);
@@ -65,7 +67,8 @@ class WaveLink final : public OHDLink {
   std::array<std::mutex, 6> locks;
   std::array<uint64_t, 6> sequences{};
   // Protected by the same per-stream locks as sequences.
-  std::array<uint64_t, 2> video_full{};
+  std::array<uint64_t, 2> video_full{}, video_idr{};
+  std::array<uint64_t, 2> burst_until{};
   std::mutex update_lock;
   std::function<void(const uint8_t*, size_t)> update;
   std::thread worker, controller;
