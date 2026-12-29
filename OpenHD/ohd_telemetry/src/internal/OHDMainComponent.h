@@ -76,6 +76,9 @@ class OHDMainComponent : public MavlinkComponent {
       const std::vector<MavlinkMessage>& messages);
   std::optional<MavlinkMessage> handle_timesync_message(
       const MavlinkMessage& message);
+  void set_battery_inputs(const openhd::battery::Inputs& inputs) {
+    m_onboard_computer_status_provider->set_battery_inputs(inputs);
+  }
   void set_fc_sys_id(uint8_t sys_id);
   openhd::telemetry::FcFirmwareDetector::Result fc_firmware_result();
   std::vector<MavlinkMessage> poll_fc_firmware();

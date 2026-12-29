@@ -26,6 +26,7 @@
 
 #include <map>
 
+#include "battery/settings.h"
 #include "openhd_settings_directories.h"
 #include "openhd_settings_persistent.h"
 
@@ -36,6 +37,7 @@ static constexpr auto UART_CONNECTION_TYPE_DISABLE = "";
 static constexpr int DEFAULT_FC_SYS_ID = 1;
 
 struct Settings {
+  openhd::battery::Slots batteries = openhd::battery::defaults();
   bool enable_rc_over_joystick = false;
   int rc_over_joystick_update_rate_hz = 30;
   std::string rc_channel_mapping =

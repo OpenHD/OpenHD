@@ -33,14 +33,7 @@
 #include "openhd_spdlog_include.h"
 #include "openhd_util_filesystem.h"
 
-// INA219 stuff
-constexpr float SHUNT_OHMS = 0.1f;
-constexpr float MAX_EXPECTED_AMPS = 3.2f;
-constexpr uint16_t RANGE = RANGE_32V;
-constexpr uint8_t GAIN = GAIN_8_320MV;
-constexpr uint8_t BUS_ADC = ADC_12BIT;
-constexpr uint8_t SHUNT_ADC = ADC_12BIT;
-// INA219 stuff
+#include "../battery/telemetry.h"
 
 static int read_cpu_current_frequency_linux_mhz() {
   static constexpr auto FILEPATH =
@@ -112,11 +105,7 @@ static int read_battery_charging_linux() {
 }
 
 OnboardComputerStatusProvider::OnboardComputerStatusProvider(bool enable)
-    : m_enable(enable), m_ina_219(SHUNT_OHMS, MAX_EXPECTED_AMPS) {
-  ina219_log_warning_once(0);
-  if (!m_ina_219.has_any_error) {
-    m_ina_219.configure(RANGE, GAIN, BUS_ADC, SHUNT_ADC);
-  }
+    : m_enable(enable) {
   if (m_enable) {
     m_calculate_cpu_usage_thread = std::make_unique<std::thread>(
         &OnboardComputerStatusProvider::calculate_cpu_usage_until_terminate,
@@ -204,32 +193,41 @@ void OnboardComputerStatusProvider::calculate_other_until_terminate() {
     int curr_clock_core = 0;
     int curr_clock_v3d = 0;
     bool curr_rpi_undervolt = false;
-    int curr_ina219_voltage = 0;
-    int curr_ina219_current = 0;
+    openhd::battery::Inputs inputs;
+    {
+      std::lock_guard<std::mutex> lock(m_new_status_mutex);
+      inputs = m_battery_inputs;
+    }
+    auto batteries = openhd::battery::poll(inputs);
+    int legacy_voltage = -1;
+    int legacy_current = -1;
+    mavlink_openhd_power_status_t power{};
+
     const int curr_space_left = OHDFilesystemUtil::get_remaining_space_in_mb();
     const auto ohd_platform =
         static_cast<uint8_t>(OHDPlatform::instance().platform_type);
     const auto curr_ram_usage =
         openhd::onboard::calculate_memory_usage_percent();
 
-    ina219_log_warning_once(curr_ina219_voltage);
-    if (!m_ina_219.has_any_error) {
-      float voltage = roundf(m_ina_219.voltage() * 1000);
-      float current = roundf(m_ina_219.current() * 1000) / 1000;
-      curr_ina219_voltage = static_cast<int>(voltage);
-      curr_ina219_current = static_cast<int>(current);
+    if (!batteries.empty() && batteries.front().id == 0 &&
+        batteries.front().reading) {
+      const auto& reading = *batteries.front().reading;
+      power = openhd::battery::primary(reading);
+      legacy_voltage = reading.voltage_mv;
+      legacy_current = reading.current_ma;
     } else if (ascent) {
-      curr_ina219_voltage = openhd::read_ascent_supply_mv();
-      curr_ina219_current = -1;
-    } else if (OHDFilesystemUtil::exists(
-                   "/sys/class/power_supply/BAT1/capacity") ||
-               OHDFilesystemUtil::exists(
-                   "/sys/class/power_supply/BAT0/capacity")) {
-      curr_ina219_voltage = read_battery_percentage_linux();
-      curr_ina219_current = read_battery_charging_linux();
+      legacy_voltage = openhd::read_ascent_supply_mv();
+      if (legacy_voltage > 0) power.voltage_mv = legacy_voltage;
+      power.current_ma = -1;
     } else {
-      curr_ina219_voltage = -1;
-      curr_ina219_current = -1;
+      const int percent = read_battery_percentage_linux();
+      if (percent >= 0 && percent <= 100) {
+        legacy_voltage = percent;
+        legacy_current = read_battery_charging_linux();
+        power.battery_percent = percent;
+        if (legacy_current == 1337) power.charging_status = 1;
+        if (legacy_current == 1338) power.charging_status = 2;
+      }
     }
 
     if (OHDFilesystemUtil::exists("/boot/openhd/hidden.txt")) {
@@ -319,8 +317,8 @@ void OnboardComputerStatusProvider::calculate_other_until_terminate() {
       m_curr_onboard_computer_status.storage_type[3] = curr_clock_core;
       m_curr_onboard_computer_status.storage_usage[0] = curr_clock_v3d;
       m_curr_onboard_computer_status.storage_usage[1] = curr_space_left;
-      m_curr_onboard_computer_status.storage_usage[2] = curr_ina219_voltage;
-      m_curr_onboard_computer_status.storage_usage[3] = curr_ina219_current;
+      m_curr_onboard_computer_status.storage_usage[2] = legacy_voltage;
+      m_curr_onboard_computer_status.storage_usage[3] = legacy_current;
       m_curr_onboard_computer_status.link_rx_rate[0] = microhard_enabled;
       m_curr_onboard_computer_status.link_rx_rate[1] = microhard_rssi;
       m_curr_onboard_computer_status.link_rx_rate[2] = microhard_tx_pwr;
@@ -361,36 +359,8 @@ void OnboardComputerStatusProvider::calculate_other_until_terminate() {
           static_cast<uint8_t>(openhd::LinkActionHandler::instance()
                                    .get_primary_link_type());
 
-      // Power Status
-      if (!m_ina_219.has_any_error) {
-        m_power_status.voltage_mv = curr_ina219_voltage;
-        m_power_status.current_ma = curr_ina219_current;
-        m_power_status.charging_status =
-            0;  // Measured current, no charge status
-        m_power_status.battery_percent =
-            0;  // Not available via INA219 directly usually
-      } else if (ascent) {
-        m_power_status = {};
-        if (curr_ina219_voltage > 0) m_power_status.voltage_mv = curr_ina219_voltage;
-        m_power_status.current_ma = -1;  // Voltage-only sensor.
-      } else {
-        // Battery percent from sysfs
-        m_power_status.battery_percent =
-            (curr_ina219_voltage != -1) ? curr_ina219_voltage : 0;
-
-        // Convert the 1337 hack to cleaner enum
-        if (curr_ina219_current == 1337) {
-          m_power_status.charging_status = 1;  // Charging
-        } else if (curr_ina219_current == 1338) {
-          m_power_status.charging_status = 2;  // Discharging
-        } else {
-          m_power_status.charging_status = 0;  // Unknown
-        }
-
-        m_power_status.voltage_mv =
-            0;  // Sysfs gave percent, not mV (based on code analysis)
-        m_power_status.current_ma = 0;
-      }
+      m_power_status = power;
+      m_batteries = openhd::battery::reportable(m_batteries, batteries);
 
       // Microhard Status
       m_microhard_status.enabled = (microhard_enabled != 21)
@@ -457,10 +427,16 @@ OnboardComputerStatusProvider::get_current_status_as_mavlink_messages(
     messages.push_back(msg);
   }
 
+  openhd::battery::Snapshot batteries;
   // 3. New Power Status
   {
     MavlinkMessage msg;
-    auto tmp = get_power_status();
+    mavlink_openhd_power_status_t tmp;
+    {
+      std::lock_guard<std::mutex> lock(m_new_status_mutex);
+      tmp = m_power_status;
+      batteries = m_batteries;
+    }
     mavlink_msg_openhd_power_status_encode(sys_id, comp_id, &msg.m, &tmp);
     messages.push_back(msg);
   }
@@ -473,13 +449,11 @@ OnboardComputerStatusProvider::get_current_status_as_mavlink_messages(
     messages.push_back(msg);
   }
 
-  return messages;
-}
-
-void OnboardComputerStatusProvider::ina219_log_warning_once(
-    int curr_ina219_voltage) {
-  if (!m_ina219_warning_logged && (curr_ina219_voltage > 0)) {
-    openhd::log::get_default()->warn("INA219 detected!");
-    m_ina219_warning_logged = true;
+  for (const auto& sample : batteries) {
+    const auto payload = openhd::battery::status(sample);
+    MavlinkMessage msg;
+    mavlink_msg_battery_status_encode(sys_id, comp_id, &msg.m, &payload);
+    messages.push_back(msg);
   }
+  return messages;
 }

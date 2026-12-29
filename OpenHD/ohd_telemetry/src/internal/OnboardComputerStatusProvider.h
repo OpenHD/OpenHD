@@ -31,7 +31,8 @@
 #include <vector>
 
 #include "../mav_include.h"
-#include "ina219.h"
+#include "../battery/monitor.h"
+#include <atomic>
 #include "openhd_ground_details.hpp"
 #include "openhd_platform.h"
 
@@ -65,6 +66,10 @@ class OnboardComputerStatusProvider {
 
   // New thread-safe getters for the cleaner message types
   mavlink_openhd_core_status_t get_core_status();
+  void set_battery_inputs(const openhd::battery::Inputs& inputs) {
+    std::lock_guard<std::mutex> lock(m_new_status_mutex);
+    m_battery_inputs = inputs;
+  }
   mavlink_openhd_power_status_t get_power_status();
   mavlink_openhd_microhard_status_t get_microhard_status();
 
@@ -99,20 +104,17 @@ class OnboardComputerStatusProvider {
   mavlink_openhd_power_status_t m_power_status{};
   mavlink_openhd_microhard_status_t m_microhard_status{};
 
-  // Power monitoring via ina219. Optional, not hot swappable, if there is no
-  // ina219, a warning is logged once and then no values are read anymore
-  INA219 m_ina_219;
-  bool m_ina219_warning_logged = false;
+  openhd::battery::Inputs m_battery_inputs;
+  openhd::battery::Snapshot m_batteries;
   // One thread for calculating the CPU usage
   std::unique_ptr<std::thread> m_calculate_cpu_usage_thread;
   std::unique_ptr<std::thread> m_calculate_other_thread;
-  bool terminate = false;
+  std::atomic_bool terminate{false};
   // Note: we need to run this in its own thread, such that "top" can do its
   // magic over a longer duration
   void calculate_cpu_usage_until_terminate();
   // Extra thread for "the rest"
   void calculate_other_until_terminate();
-  void ina219_log_warning_once(int curr_ina219_voltage);
 };
 
 #endif  // OPENHD_OPENHD_OHD_TELEMETRY_SRC_INTERNAL_ONBOARDCOMPUTERSTATUSPROVIDER_H_

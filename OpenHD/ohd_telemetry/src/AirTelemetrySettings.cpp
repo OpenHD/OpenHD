@@ -23,7 +23,7 @@
 
 #include "AirTelemetrySettings.h"
 
-#include "include_json.hpp"
+#include "battery/persistence.h"
 
 namespace openhd::telemetry::air {
 
@@ -45,6 +45,7 @@ std::optional<Settings> SettingsHolder::impl_deserialize(
     return std::nullopt;
   }
   Settings settings = create_default();
+  settings.batteries = openhd::battery::restore(parsed);
   settings.fc_uart_connection_type =
       parsed.value("fc_uart_connection_type", settings.fc_uart_connection_type);
   settings.fc_uart_baudrate =
@@ -93,6 +94,7 @@ std::optional<Settings> SettingsHolder::impl_deserialize(
 std::string SettingsHolder::imp_serialize(
     const openhd::telemetry::air::Settings &data) const {
   nlohmann::json tmp = data;
+  tmp["batteries"] = data.batteries;
   tmp.erase("telemetry_logging_enabled");
   tmp["telemetry_logging_enabled_v2"] = data.telemetry_logging_enabled;
   return tmp.dump(4);

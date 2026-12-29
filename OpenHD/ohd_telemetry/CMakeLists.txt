@@ -108,8 +108,6 @@ SET(sources
     src/gpio_control/RaspberryPiGPIOControl.h
     src/gpio_control/RaspberryPiGPIOControlSettings.h
     src/gpio_control/RaspberryPiGPIOControlSettings.cpp
-    src/internal/ina219.cc
-    src/internal/ina219.h
     src/endpoints/TCPEndpoint.cpp
     src/endpoints/TCPEndpoint.h
     src/GroundTelemetrySettings.cpp
@@ -133,7 +131,14 @@ add_library(mavlink INTERFACE)
 #You can supress the warnings in CMake using
 target_compile_options(mavlink INTERFACE -Wno-address-of-packed-member -Wno-cast-align)
 target_include_directories(mavlink INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/lib/mavlink-headers/mavlink/v2.0)
-target_link_libraries(OHDTelemetryLib PUBLIC mavlink)
+add_library(OHDBattery STATIC src/battery/monitor.cpp src/battery/linux_i2c.cpp)
+target_compile_features(OHDBattery PUBLIC cxx_std_17)
+target_link_libraries(OHDTelemetryLib PUBLIC mavlink OHDBattery)
+
+add_executable(test_battery test/test_battery.cpp)
+target_include_directories(test_battery PRIVATE src)
+target_link_libraries(test_battery PRIVATE OHDBattery mavlink OHDCommonLib)
+add_test(NAME battery COMMAND test_battery)
 
 # All the test files for development
 add_executable(test_cpu_usage test/test_cpu_usage.cpp)

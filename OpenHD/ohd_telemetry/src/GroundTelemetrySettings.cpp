@@ -23,7 +23,7 @@
 
 #include "GroundTelemetrySettings.h"
 
-#include "include_json.hpp"
+#include "battery/persistence.h"
 
 namespace openhd::telemetry::ground {
 
@@ -44,6 +44,7 @@ openhd::telemetry::ground::SettingsHolder::impl_deserialize(
     return std::nullopt;
   }
   Settings settings = create_default();
+  settings.batteries = openhd::battery::restore(parsed);
   settings.enable_rc_over_joystick =
       parsed.value("enable_rc_over_joystick", settings.enable_rc_over_joystick);
   settings.rc_over_joystick_update_rate_hz = parsed.value(
@@ -87,6 +88,7 @@ openhd::telemetry::ground::SettingsHolder::impl_deserialize(
 std::string openhd::telemetry::ground::SettingsHolder::imp_serialize(
     const openhd::telemetry::ground::Settings &data) const {
   nlohmann::json tmp = data;
+  tmp["batteries"] = data.batteries;
   tmp.erase("telemetry_logging_enabled");
   tmp["telemetry_logging_enabled_v2"] = data.telemetry_logging_enabled;
   return tmp.dump(4);

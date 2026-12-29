@@ -136,6 +136,8 @@ This repository is one of the following which forms the foundation of the projec
 
 |===
 
+See link:docs/battery-monitor.md[Battery monitoring over MAVLink] for sensor setup.
+
 == License
 
 OpenHD and its images are licensed under GPL v3.0, unless stated otherwise by a submodule's license.

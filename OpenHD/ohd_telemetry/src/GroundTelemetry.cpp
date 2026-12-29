@@ -40,6 +40,8 @@
 #include "openhd_util_time.h"
 #include "internal/AdsbComponent.h"
 
+#include "battery/parameters.h"
+
 namespace {
 
 void record_mavlink_messages(const std::vector<MavlinkMessage>& messages,
@@ -429,6 +431,10 @@ UartPriorityProfile GroundTelemetry::get_openhd_uart_priority_profile() const {
 
 std::vector<openhd::Setting> GroundTelemetry::get_all_settings() {
   std::vector<openhd::Setting> ret{};
+  openhd::battery::register_parameters(
+      ret, *m_gnd_settings, [this](const openhd::battery::Inputs& inputs) {
+        m_ohd_main_component->set_battery_inputs(inputs);
+      });
   // and this allows an advanced user to change its air unit to a ground unit
   // only expose this setting if OpenHD uses the file workaround to figure out
   // air or ground.

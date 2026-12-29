@@ -48,6 +48,8 @@
 #include "openhd_util.h"
 #include "openhd_util_time.h"
 
+#include "battery/parameters.h"
+
 namespace {
 
 // Receive at most one current result per telemetry tick, after normal traffic.
@@ -658,6 +660,10 @@ UartPriorityProfile AirTelemetry::get_openhd_uart_priority_profile() const {
 
 std::vector<openhd::Setting> AirTelemetry::get_all_settings() {
   std::vector<openhd::Setting> ret{};
+  openhd::battery::register_parameters(
+      ret, *m_air_settings, [this](const openhd::battery::Inputs& inputs) {
+        m_ohd_main_component->set_battery_inputs(inputs);
+      });
   using namespace openhd::telemetry;
   auto c_fc_uart_connection_type = [this](std::string, std::string value) {
     // We just accept anything

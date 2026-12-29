@@ -2,6 +2,255 @@
   "version": 1,
   "settings": [
     {
+      "id": "BAT0_TYPE",
+      "type": "int32",
+      "label": "Battery 0 sensor",
+      "description": "Disable before changing wiring. Enable after setting the bus, address, channel and shunt.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 0,
+      "maximum": 3221,
+      "enforce": true,
+      "choices": [
+        {
+          "label": "Disabled",
+          "value": 0
+        },
+        {
+          "label": "INA219",
+          "value": 219
+        },
+        {
+          "label": "INA260",
+          "value": 260
+        },
+        {
+          "label": "INA3221",
+          "value": 3221
+        }
+      ]
+    },
+    {
+      "id": "BAT0_BUS",
+      "type": "int32",
+      "label": "Battery 0 I2C bus",
+      "description": "Use -1 for the platform default.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": -1,
+      "maximum": 65535,
+      "enforce": true
+    },
+    {
+      "id": "BAT0_ADDR",
+      "type": "int32",
+      "label": "Battery 0 I2C address",
+      "description": "Decimal 7-bit address. INA3221 supports 64 to 67.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 64,
+      "maximum": 79,
+      "enforce": true
+    },
+    {
+      "id": "BAT0_CH",
+      "type": "int32",
+      "label": "Battery 0 channel",
+      "description": "Use 1 for INA219 or INA260. INA3221 supports channels 1 to 3.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 1,
+      "maximum": 3,
+      "enforce": true
+    },
+    {
+      "id": "BAT0_SHUNT",
+      "type": "int32",
+      "label": "Battery 0 shunt (µΩ)",
+      "description": "External shunt in microohms. Ignored for INA260.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 1,
+      "maximum": 1000000,
+      "enforce": true
+    },
+    {
+      "id": "BAT1_TYPE",
+      "type": "int32",
+      "label": "Battery 1 sensor",
+      "description": "Disable before changing wiring. Enable after setting the bus, address, channel and shunt.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 0,
+      "maximum": 3221,
+      "enforce": true,
+      "choices": [
+        {
+          "label": "Disabled",
+          "value": 0
+        },
+        {
+          "label": "INA219",
+          "value": 219
+        },
+        {
+          "label": "INA260",
+          "value": 260
+        },
+        {
+          "label": "INA3221",
+          "value": 3221
+        }
+      ]
+    },
+    {
+      "id": "BAT1_BUS",
+      "type": "int32",
+      "label": "Battery 1 I2C bus",
+      "description": "Use -1 for the platform default.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": -1,
+      "maximum": 65535,
+      "enforce": true
+    },
+    {
+      "id": "BAT1_ADDR",
+      "type": "int32",
+      "label": "Battery 1 I2C address",
+      "description": "Decimal 7-bit address. INA3221 supports 64 to 67.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 64,
+      "maximum": 79,
+      "enforce": true
+    },
+    {
+      "id": "BAT1_CH",
+      "type": "int32",
+      "label": "Battery 1 channel",
+      "description": "Use 1 for INA219 or INA260. INA3221 supports channels 1 to 3.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 1,
+      "maximum": 3,
+      "enforce": true
+    },
+    {
+      "id": "BAT1_SHUNT",
+      "type": "int32",
+      "label": "Battery 1 shunt (µΩ)",
+      "description": "External shunt in microohms. Ignored for INA260.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 1,
+      "maximum": 1000000,
+      "enforce": true
+    },
+    {
+      "id": "BAT2_TYPE",
+      "type": "int32",
+      "label": "Battery 2 sensor",
+      "description": "Disable before changing wiring. Enable after setting the bus, address, channel and shunt.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 0,
+      "maximum": 3221,
+      "enforce": true,
+      "choices": [
+        {
+          "label": "Disabled",
+          "value": 0
+        },
+        {
+          "label": "INA219",
+          "value": 219
+        },
+        {
+          "label": "INA260",
+          "value": 260
+        },
+        {
+          "label": "INA3221",
+          "value": 3221
+        }
+      ]
+    },
+    {
+      "id": "BAT2_BUS",
+      "type": "int32",
+      "label": "Battery 2 I2C bus",
+      "description": "Use -1 for the platform default.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": -1,
+      "maximum": 65535,
+      "enforce": true
+    },
+    {
+      "id": "BAT2_ADDR",
+      "type": "int32",
+      "label": "Battery 2 I2C address",
+      "description": "Decimal 7-bit address. INA3221 supports 64 to 67.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 64,
+      "maximum": 79,
+      "enforce": true
+    },
+    {
+      "id": "BAT2_CH",
+      "type": "int32",
+      "label": "Battery 2 channel",
+      "description": "Use 1 for INA219 or INA260. INA3221 supports channels 1 to 3.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 1,
+      "maximum": 3,
+      "enforce": true
+    },
+    {
+      "id": "BAT2_SHUNT",
+      "type": "int32",
+      "label": "Battery 2 shunt (µΩ)",
+      "description": "External shunt in microohms. Ignored for INA260.",
+      "group": "Battery",
+      "hidden": false,
+      "readOnly": false,
+      "requiresReboot": false,
+      "minimum": 1,
+      "maximum": 1000000,
+      "enforce": true
+    },
+    {
       "id": "JOY_MAP_V2",
       "type": "int32",
       "label": "Joystick mapping capability",

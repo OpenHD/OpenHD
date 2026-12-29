@@ -27,6 +27,7 @@
 #include <map>
 
 #include "openhd_platform.h"
+#include "battery/settings.h"
 #include "openhd_settings_directories.h"
 #include "openhd_settings_persistent.h"
 
@@ -45,6 +46,7 @@ static constexpr auto DEFAULT_UART_CONNECTION =
     UART_CONNECTION_TYPE_DISABLE;  // Default to UART disabled (FC)
 
 struct Settings {
+  openhd::battery::Slots batteries = openhd::battery::defaults();
   // FC UART device path. An empty path disables the connection; DEFAULT uses
   // this board's primary telemetry UART. Baud rate must match the FC.
   std::string fc_uart_connection_type = DEFAULT_UART_CONNECTION;
