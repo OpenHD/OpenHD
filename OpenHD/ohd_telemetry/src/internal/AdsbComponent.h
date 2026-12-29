@@ -44,7 +44,7 @@ class AdsbComponent : public MavlinkComponent {
 
   std::vector<MavlinkMessage> generate_mavlink_messages() override;
   std::vector<MavlinkMessage> process_mavlink_messages(
-      std::vector<MavlinkMessage> messages) override;
+      const std::vector<MavlinkMessage>& messages) override;
 
  private:
   void process_runner();

@@ -36,7 +36,7 @@ OHDTelemetry::OHDTelemetry(OHDProfile profile1, bool enableExtendedLogging,
     assert(m_air_telemetry);
     m_loop_thread = std::make_unique<std::thread>([this] {
       assert(m_air_telemetry);
-      m_air_telemetry->loop_infinite(m_loop_thread_terminate,
+      m_air_telemetry->loop_infinite(m_loop,
                                      this->m_enableExtendedLogging);
     });
   } else {
@@ -44,14 +44,14 @@ OHDTelemetry::OHDTelemetry(OHDProfile profile1, bool enableExtendedLogging,
     assert(m_ground_telemetry);
     m_loop_thread = std::make_unique<std::thread>([this] {
       assert(m_ground_telemetry);
-      m_ground_telemetry->loop_infinite(m_loop_thread_terminate,
+      m_ground_telemetry->loop_infinite(m_loop,
                                         this->m_enableExtendedLogging);
     });
   }
 }
 
 OHDTelemetry::~OHDTelemetry() {
-  m_loop_thread_terminate = true;
+  m_loop.stop();
   m_loop_thread->join();
 }
 

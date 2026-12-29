@@ -40,15 +40,20 @@
 
 #include "mav_helper.h"
 #include "mavsdk_temporary/XMavlinkParamProvider.h"
-#include "openhd_telemetry_recorder.h"
+#include "routing/Routes.h"
+#include "routing/TrafficLog.h"
 #include "openhd_plugin_manager.h"
 #include "openhd_spdlog.h"
 #include "internal/AdsbComponent.h"
+#include "internal/CameraControlComponent.h"
 #include "openhd_temporary_air_or_ground.h"
 #include "openhd_util.h"
 #include "openhd_util_time.h"
 
 #include "battery/parameters.h"
+
+using openhd::telemetry::record_mavlink_messages;
+namespace routes = openhd::telemetry::routes;
 
 namespace {
 
@@ -106,57 +111,6 @@ class DetectionReceiver {
   int fd_ = -1;
 };
 
-constexpr float kHalfPi = 1.57079632679489661923F;
-constexpr float kRadiansToDegrees = 57.295779513082320876F;
-
-// MAV_CMD_USER_1 subcommands used between QOpenHD and the OpenHD air unit.
-// Standard MAVLink camera commands remain in use wherever one exists.
-constexpr int kCameraPluginImageType = 1;
-constexpr int kCameraPluginThermalPalette = 2;
-constexpr int kCameraPluginGimbalMode = 3;
-constexpr int kCameraPluginRollRate = 4;
-constexpr int kCameraPluginCalibrate = 5;
-
-bool is_camera_component(uint8_t component) {
-  return component >= MAV_COMP_ID_CAMERA && component <= MAV_COMP_ID_CAMERA6;
-}
-
-bool is_gimbal_component(uint8_t component) {
-  return component == MAV_COMP_ID_GIMBAL ||
-         (component >= MAV_COMP_ID_GIMBAL2 && component <= MAV_COMP_ID_GIMBAL6);
-}
-
-uint32_t camera_index_for_component(uint8_t component) {
-  return is_camera_component(component) ? component - MAV_COMP_ID_CAMERA : 0;
-}
-
-MavlinkMessage camera_command_ack(uint8_t source_system,
-                                  uint8_t source_component,
-                                  uint16_t command, bool accepted) {
-  MavlinkMessage response{};
-  mavlink_msg_command_ack_pack(
-      OHD_SYS_ID_AIR, MAV_COMP_ID_CAMERA, &response.m, command,
-      accepted ? MAV_RESULT_ACCEPTED : MAV_RESULT_UNSUPPORTED, 255, 0,
-      source_system, source_component);
-  return response;
-}
-
-void record_mavlink_messages(const std::vector<MavlinkMessage>& messages,
-                             const std::string& direction,
-                             const std::string& source,
-                             const std::string& destination) {
-  auto& recorder = openhd::TelemetryRecorder::instance();
-  for (const auto& msg : messages) {
-    const mavlink_message_t& mav_msg = msg.m;
-    const auto* payload =
-        reinterpret_cast<const uint8_t*>(_MAV_PAYLOAD(&mav_msg));
-    recorder.record_mavlink_message(direction, source, destination,
-                                    mav_msg.sysid, mav_msg.compid,
-                                    mav_msg.msgid, mav_msg.seq, payload,
-                                    mav_msg.len);
-  }
-}
-
 }  // namespace
 
 AirTelemetry::AirTelemetry(bool ignoreSerial)
@@ -178,7 +132,8 @@ AirTelemetry::AirTelemetry(bool ignoreSerial)
   m_ohd_main_component = std::make_shared<OHDMainComponent>(_sys_id, true, detection);
   m_ohd_main_component->set_fc_sys_id(
       static_cast<uint8_t>(m_air_settings->get_settings().fc_sys_id));
-  m_components.push_back(m_ohd_main_component);
+  m_components.add(std::make_shared<CameraControlComponent>());
+  m_components.add(m_ohd_main_component);
   //
   m_generic_mavlink_param_provider = std::make_shared<XMavlinkParamProvider>(
       _sys_id, MAV_COMP_ID_ONBOARD_COMPUTER);
@@ -189,13 +144,8 @@ AirTelemetry::AirTelemetry(bool ignoreSerial)
   // NOTE: We don't call set ready yet, since we have to wait until other
   // modules have provided all their paramters.
   m_generic_mavlink_param_provider->add_params(get_all_settings());
-  m_components.push_back(m_generic_mavlink_param_provider);
-  m_adsb_enabled_requested.store(
-      m_air_settings->get_settings().adsb_enable, std::memory_order_relaxed);
-  if (m_adsb_enabled_requested.load(std::memory_order_relaxed)) {
-    m_adsb_component = std::make_shared<AdsbComponent>(_sys_id);
-    m_components.push_back(m_adsb_component);
-  }
+  m_components.add(m_generic_mavlink_param_provider);
+  m_components.request_adsb(m_air_settings->get_settings().adsb_enable);
   m_tcp_server = std::make_unique<TCPEndpoint>(
       openhd::TCPServer::Config{TCPEndpoint::DEFAULT_PORT});  // 1445
   if (m_tcp_server) {
@@ -227,30 +177,19 @@ AirTelemetry::~AirTelemetry() {
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
 }
 
-void AirTelemetry::send_messages_fc(std::vector<MavlinkMessage>& messages) {
+void AirTelemetry::send_messages_fc(const routes::Batch& messages) {
   if (!m_fc_serial) return;
-  auto [generic, local_only] =
-      split_into_generic_and_local_only(messages, OHD_SYS_ID_AIR);
-  // NOTE: Remember there is a hack in place for rc channels override in regards
-  // to the sender sys id
-  record_mavlink_messages(generic, "sent", "openhd_air", "flight_controller");
-  m_fc_serial->send_messages_if_enabled(generic);
+  routes::flight_controller(messages, [this](const auto& outgoing) {
+    record_mavlink_messages(outgoing, "sent", "openhd_air", "flight_controller");
+    m_fc_serial->send_messages_if_enabled(outgoing);
+  });
 }
 
 void AirTelemetry::send_messages_ground_unit(
     std::vector<MavlinkMessage>& messages) {
   record_mavlink_messages(messages, "sent", "openhd_air", "ground_unit");
   if (m_link_endpoint) {
-    // Optimization: Increase reliability of responding to mavlink (extended)
-    // parameter set responses
-    for (auto& msg : messages) {
-      const auto msg_id = msg.m.msgid;
-      if (msg_id == MAVLINK_MSG_ID_PARAM_EXT_VALUE ||
-          msg_id == MAVLINK_MSG_ID_PARAM_VALUE ||
-          msg_id == MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL) {
-        msg.recommended_n_injections = 2;
-      }
-    }
+    routes::prepare_downlink(messages);
     m_link_endpoint->sendMessages(messages);
   }
   // Not technically correct, but works
@@ -317,242 +256,19 @@ void AirTelemetry::on_messages_ground_unit(
       }
     }
   }
-  //   filter out heartbeats from the openhd ground unit,we do not need to send
-  //   them to the FC
-  std::vector<MavlinkMessage> filtered_messages_fc;
-  for (const auto& msg : messages) {
-    const mavlink_message_t& m = msg.m;
-    if (static_cast<int>(m.msgid) == MAVLINK_MSG_ID_HEARTBEAT &&
-        m.sysid == OHD_SYS_ID_GROUND)
-      continue;
-    filtered_messages_fc.push_back(msg);
-  }
-  send_messages_fc(filtered_messages_fc);
-  // any data created by an OpenHD component on the air pi only needs to be sent
-  // to the ground pi, the FC cannot do anything with it anyways.
-  std::lock_guard<std::mutex> guard(m_components_lock);
-  auto plugin_responses = process_plugin_camera_controls(messages);
-  send_messages_ground_unit(plugin_responses);
-  for (auto& component : m_components) {
-    std::vector<MavlinkMessage> responses{};
-    OHDUtil::vec_append(responses,
-                        component->process_mavlink_messages(messages));
-    send_messages_ground_unit(responses);
-  }
+  send_messages_fc(messages);
+  m_components.receive(messages, [this](auto& reply) {
+    send_messages_ground_unit(reply);
+  });
 }
 
-std::vector<MavlinkMessage> AirTelemetry::process_plugin_camera_controls(
-    const std::vector<MavlinkMessage>& messages) {
-  std::vector<MavlinkMessage> responses;
-  const auto send_control = [](uint32_t camera_index, int32_t action,
-                               float value1 = 0.0F, float value2 = 0.0F,
-                               uint32_t flags = 0U) {
-    const openhd_plugin_camera_control_event event{
-        sizeof(openhd_plugin_camera_control_event), camera_index, action,
-        value1, value2, flags};
-    return openhd::PluginManager::instance().notify_camera_control(event);
-  };
-
-  for (const auto& wrapped : messages) {
-    const auto& msg = wrapped.m;
-    if (msg.msgid == MAVLINK_MSG_ID_GIMBAL_MANAGER_SET_MANUAL_CONTROL) {
-      mavlink_gimbal_manager_set_manual_control_t control{};
-      mavlink_msg_gimbal_manager_set_manual_control_decode(&msg, &control);
-      if (control.target_system != OHD_SYS_ID_AIR ||
-          !(control.target_component == 0 ||
-            is_gimbal_component(control.target_component))) continue;
-      const float pitch =
-          std::isfinite(control.pitch_rate)
-              ? control.pitch_rate
-              : (std::isfinite(control.pitch) ? control.pitch : 0.0F);
-      const float yaw = std::isfinite(control.yaw_rate)
-                            ? control.yaw_rate
-                            : (std::isfinite(control.yaw) ? control.yaw : 0.0F);
-      const uint32_t flags =
-          (control.flags & GIMBAL_MANAGER_FLAGS_YAW_LOCK) != 0
-              ? OPENHD_PLUGIN_CAMERA_CONTROL_YAW_LOCK
-              : 0U;
-      send_control(0, OPENHD_PLUGIN_GIMBAL_RATE,
-                   std::clamp(pitch, -1.0F, 1.0F),
-                   std::clamp(yaw, -1.0F, 1.0F), flags);
-      continue;
-    }
-    if (msg.msgid == MAVLINK_MSG_ID_GIMBAL_MANAGER_SET_PITCHYAW) {
-      mavlink_gimbal_manager_set_pitchyaw_t control{};
-      mavlink_msg_gimbal_manager_set_pitchyaw_decode(&msg, &control);
-      if (control.target_system != OHD_SYS_ID_AIR ||
-          !(control.target_component == 0 ||
-            is_gimbal_component(control.target_component))) continue;
-      const uint32_t flags =
-          (control.flags & GIMBAL_MANAGER_FLAGS_YAW_LOCK) != 0
-              ? OPENHD_PLUGIN_CAMERA_CONTROL_YAW_LOCK
-              : 0U;
-      if (std::isfinite(control.pitch) || std::isfinite(control.yaw)) {
-        const float pitch = std::isfinite(control.pitch) ? control.pitch : 0.0F;
-        const float yaw = std::isfinite(control.yaw) ? control.yaw : 0.0F;
-        send_control(0, OPENHD_PLUGIN_GIMBAL_ANGLE,
-                     pitch * kRadiansToDegrees,
-                     yaw * kRadiansToDegrees, flags);
-      } else {
-        const float pitch_rate = std::isfinite(control.pitch_rate)
-                                     ? control.pitch_rate / kHalfPi : 0.0F;
-        const float yaw_rate = std::isfinite(control.yaw_rate)
-                                   ? control.yaw_rate / kHalfPi : 0.0F;
-        send_control(0, OPENHD_PLUGIN_GIMBAL_RATE,
-                     std::clamp(pitch_rate, -1.0F, 1.0F),
-                     std::clamp(yaw_rate, -1.0F, 1.0F), flags);
-      }
-      continue;
-    }
-    if (msg.msgid != MAVLINK_MSG_ID_COMMAND_LONG) continue;
-
-    mavlink_command_long_t command{};
-    mavlink_msg_command_long_decode(&msg, &command);
-    if (command.target_system != OHD_SYS_ID_AIR ||
-        !(command.target_component == 0 ||
-          is_camera_component(command.target_component) ||
-          is_gimbal_component(command.target_component))) continue;
-
-    const uint32_t camera_index =
-        camera_index_for_component(command.target_component);
-    bool recognized = true;
-    bool accepted = false;
-    switch (command.command) {
-      case MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW: {
-        const uint32_t flags =
-            (static_cast<uint32_t>(command.param5) &
-             GIMBAL_MANAGER_FLAGS_YAW_LOCK) != 0
-                ? OPENHD_PLUGIN_CAMERA_CONTROL_YAW_LOCK
-                : 0U;
-        if ((static_cast<uint32_t>(command.param5) &
-             GIMBAL_MANAGER_FLAGS_NEUTRAL) != 0) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_GIMBAL_CENTER);
-        } else if (std::isfinite(command.param1) ||
-                   std::isfinite(command.param2)) {
-          accepted = send_control(
-              camera_index, OPENHD_PLUGIN_GIMBAL_ANGLE,
-              std::isfinite(command.param1) ? command.param1 : 0.0F,
-              std::isfinite(command.param2) ? command.param2 : 0.0F, flags);
-        } else {
-          accepted = send_control(
-              camera_index, OPENHD_PLUGIN_GIMBAL_RATE,
-              std::clamp((std::isfinite(command.param3) ? command.param3
-                                                        : 0.0F) /
-                             90.0F,
-                         -1.0F, 1.0F),
-              std::clamp((std::isfinite(command.param4) ? command.param4
-                                                        : 0.0F) /
-                             90.0F,
-                         -1.0F, 1.0F), flags);
-        }
-        break;
-      }
-      case MAV_CMD_DO_MOUNT_CONTROL:
-        if (static_cast<int>(command.param7) == MAV_MOUNT_MODE_NEUTRAL) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_GIMBAL_CENTER);
-        } else {
-          accepted = send_control(camera_index, OPENHD_PLUGIN_GIMBAL_ANGLE,
-                                  command.param1, command.param3);
-        }
-        break;
-      case MAV_CMD_SET_CAMERA_ZOOM: {
-        const int zoom_type = static_cast<int>(command.param1);
-        if (zoom_type == ZOOM_TYPE_CONTINUOUS) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_ZOOM_RATE,
-                                  command.param2);
-        } else if (zoom_type == ZOOM_TYPE_RANGE && command.param2 >= 0.0F &&
-                   command.param2 <= 100.0F) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_ZOOM_PERCENT,
-                                  command.param2);
-        }
-        break;
-      }
-      case MAV_CMD_SET_CAMERA_FOCUS: {
-        const int focus_type = static_cast<int>(command.param1);
-        if (focus_type == FOCUS_TYPE_CONTINUOUS) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_FOCUS_RATE,
-                                  command.param2);
-        } else if (focus_type == FOCUS_TYPE_AUTO ||
-                   focus_type == FOCUS_TYPE_AUTO_SINGLE) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_AUTO_FOCUS);
-          if (!accepted)
-            accepted = openhd::LinkActionHandler::instance().request_camera_autofocus(camera_index);
-        }
-        break;
-      }
-      case MAV_CMD_IMAGE_START_CAPTURE:
-        if (command.param3 == 1.0F) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_TAKE_PHOTO);
-        }
-        break;
-      case MAV_CMD_VIDEO_START_CAPTURE:
-        accepted = send_control(camera_index,
-                                OPENHD_PLUGIN_CAMERA_RECORD_START);
-        break;
-      case MAV_CMD_VIDEO_STOP_CAPTURE:
-        accepted = send_control(camera_index,
-                                OPENHD_PLUGIN_CAMERA_RECORD_STOP);
-        break;
-      case MAV_CMD_USER_1: {
-        const int subcommand = static_cast<int>(command.param1);
-        if (subcommand == kCameraPluginImageType) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_IMAGE_TYPE,
-                                  command.param2);
-        } else if (subcommand == kCameraPluginThermalPalette) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_CAMERA_THERMAL_PALETTE,
-                                  command.param2);
-        } else if (subcommand == kCameraPluginGimbalMode) {
-          accepted = send_control(camera_index, OPENHD_PLUGIN_GIMBAL_MODE,
-                                  command.param2);
-        } else if (subcommand == kCameraPluginRollRate) {
-          accepted = send_control(
-              camera_index, OPENHD_PLUGIN_GIMBAL_ROLL_RATE,
-              std::clamp(command.param2, -1.0F, 1.0F));
-        } else if (subcommand == kCameraPluginCalibrate) {
-          accepted = send_control(camera_index,
-                                  OPENHD_PLUGIN_GIMBAL_CALIBRATE);
-        }
-        break;
-      }
-      default:
-        recognized = false;
-        break;
-    }
-    if (recognized) {
-      responses.push_back(camera_command_ack(msg.sysid, msg.compid,
-                                             command.command, accepted));
-    }
-  }
-  return responses;
-}
-
-void AirTelemetry::loop_infinite(bool& terminate,
-                                 const bool enableExtendedLogging) {
-  const auto log_intervall = std::chrono::seconds(5);
-  const auto loop_intervall = std::chrono::milliseconds(100);
+void AirTelemetry::loop_infinite(openhd::telemetry::PeriodicLoop& loop,
+                                 bool enableExtendedLogging) {
   const DetectionReceiver detection(OHDPlatform::instance().is_zero3w() &&
                                     openhd::detection::available());
-  auto last_log = std::chrono::steady_clock::now();
-  while (!terminate) {
-    const auto loopBegin = std::chrono::steady_clock::now();
-    if (std::chrono::steady_clock::now() - last_log >= log_intervall) {
-      // State debug logging
-      last_log = std::chrono::steady_clock::now();
-      // m_console->debug("AirTelemetry::loopInfinite()");
-      //  for debugging, check if any of the endpoints is not alive
-      if (enableExtendedLogging && m_link_endpoint) {
-        m_console->debug(m_link_endpoint->createInfo());
-      }
-    }
+  loop.run([&](auto loopBegin, bool report) {
+    if (report && enableExtendedLogging && m_link_endpoint)
+      m_console->debug(m_link_endpoint->createInfo());
     auto fc_requests = m_ohd_main_component->poll_fc_firmware();
     if (!fc_requests.empty()) send_messages_fc(fc_requests);
     if (loopBegin - m_last_fc_identity >= std::chrono::seconds(2)) {
@@ -566,53 +282,14 @@ void AirTelemetry::loop_infinite(bool& terminate,
         identity.push_back(*message);
       send_messages_ground_unit(identity);
     }
-    // send messages to the ground pi in regular intervals, includes heartbeat.
-    // everything else is handled by the callbacks and their threads
-    {
-      // NOTE: No component on the air unit ever needs to talk to the FC himself
-      std::lock_guard<std::mutex> guard(m_components_lock);
-      sync_adsb_component_locked();
-      for (auto& component : m_components) {
-        auto messages = component->generate_mavlink_messages();
-        send_messages_ground_unit(messages);
-      }
-    }
+    m_components.tick(
+        [this] { return std::make_shared<AdsbComponent>(_sys_id); },
+        [this](auto& messages) { send_messages_ground_unit(messages); });
     if (auto result = detection.poll()) {
       std::vector<MavlinkMessage> messages{*result};
       send_messages_ground_unit(messages);
     }
-    const auto loopDelta = std::chrono::steady_clock::now() - loopBegin;
-    if (loopDelta > loop_intervall) {
-      // We can't keep up with the wanted loop interval
-      m_console->debug(
-          "Warning AirTelemetry cannot keep up with the wanted loop interval. "
-          "Took {}",
-          openhd::util::time_readable(loopDelta));
-    } else {
-      const auto sleepTime = loop_intervall - loopDelta;
-      // send out in X second intervals
-      std::this_thread::sleep_for(loop_intervall);
-    }
-  }
-}
-
-void AirTelemetry::sync_adsb_component_locked() {
-  const bool enabled =
-      m_adsb_enabled_requested.load(std::memory_order_relaxed);
-  if (enabled && !m_adsb_component) {
-    m_console->info("Enabling ADS-B telemetry broadcaster");
-    m_adsb_component = std::make_shared<AdsbComponent>(_sys_id);
-    m_components.push_back(m_adsb_component);
-    return;
-  }
-  if (!enabled && m_adsb_component) {
-    m_console->info("Disabling ADS-B telemetry broadcaster");
-    m_components.erase(
-        std::remove(m_components.begin(), m_components.end(),
-                    m_adsb_component),
-        m_components.end());
-    m_adsb_component.reset();
-  }
+  });
 }
 
 std::string AirTelemetry::create_debug() {
@@ -626,8 +303,7 @@ std::string AirTelemetry::create_debug() {
 
 void AirTelemetry::add_settings_generic(
     const std::vector<openhd::Setting>& settings) {
-  std::lock_guard<std::mutex> guard(m_components_lock);
-  m_generic_mavlink_param_provider->add_params(settings);
+  m_components.configure([&] { m_generic_mavlink_param_provider->add_params(settings); });
   m_console->debug("Added parameter component");
 }
 
@@ -643,8 +319,7 @@ void AirTelemetry::add_settings_camera_component(
       _sys_id, cam_comp_id, std::chrono::seconds(1));
   param_server->add_params(settings);
   param_server->set_ready();
-  std::lock_guard<std::mutex> guard(m_components_lock);
-  m_components.push_back(param_server);
+  m_components.add(param_server);
   m_console->debug("Added camera component");
 }
 
@@ -699,7 +374,7 @@ std::vector<openhd::Setting> AirTelemetry::get_all_settings() {
     if (!openhd::validate_yes_or_no(value)) return false;
     m_air_settings->unsafe_get_settings().adsb_enable = value == 1;
     m_air_settings->persist();
-    m_adsb_enabled_requested.store(value == 1, std::memory_order_relaxed);
+    m_components.request_adsb(value == 1);
     return true;
   };
   auto c_fc_sys_id = [this](std::string, int value) {

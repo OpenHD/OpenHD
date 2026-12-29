@@ -42,6 +42,7 @@ SET(sources
     "src/internal/OHDLinkStatisticsHelper.h"
     "src/internal/OHDMainComponent.cpp"
     "src/internal/OHDMainComponent.h"
+    "src/internal/CameraControlComponent.cpp"
     "src/internal/AdsbComponent.cpp"
     "src/internal/AdsbComponent.h"
     "src/internal/onboard_computer_status.hpp"
@@ -139,6 +140,14 @@ add_executable(test_battery test/test_battery.cpp)
 target_include_directories(test_battery PRIVATE src)
 target_link_libraries(test_battery PRIVATE OHDBattery mavlink OHDCommonLib)
 add_test(NAME battery COMMAND test_battery)
+
+add_executable(test_telemetry_core test/test_telemetry_core.cpp src/internal/UartPrioritizer.cpp)
+add_executable(benchmark_telemetry EXCLUDE_FROM_ALL test/benchmark_telemetry.cpp src/internal/UartPrioritizer.cpp)
+foreach(target test_telemetry_core benchmark_telemetry)
+    target_include_directories(${target} PRIVATE src)
+    target_link_libraries(${target} PRIVATE mavlink Threads::Threads)
+endforeach()
+add_test(NAME telemetry_core COMMAND test_telemetry_core)
 
 # All the test files for development
 add_executable(test_cpu_usage test/test_cpu_usage.cpp)

@@ -295,6 +295,6 @@ std::vector<MavlinkMessage> AdsbComponent::generate_mavlink_messages() {
 }
 
 std::vector<MavlinkMessage> AdsbComponent::process_mavlink_messages(
-    std::vector<MavlinkMessage> messages) {
+    const std::vector<MavlinkMessage>& messages) {
   return {};
 }

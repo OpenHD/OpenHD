@@ -162,7 +162,7 @@ std::vector<MavlinkMessage> OHDMainComponent::generate_mavlink_messages() {
 }
 
 std::vector<MavlinkMessage> OHDMainComponent::process_mavlink_messages(
-    std::vector<MavlinkMessage> messages) {
+    const std::vector<MavlinkMessage>& messages) {
   std::vector<MavlinkMessage> ret{};
   for (const auto& msg : messages) {
     switch (msg.m.msgid) {  // NOLINT(cppcoreguidelines-narrowing-conversions)

@@ -66,7 +66,7 @@ class OHDMainComponent : public MavlinkComponent {
   std::vector<MavlinkMessage> generate_mavlink_messages() override;
   // override from component
   std::vector<MavlinkMessage> process_mavlink_messages(
-      std::vector<MavlinkMessage> messages) override;
+      const std::vector<MavlinkMessage>& messages) override;
   void process_command_self(const mavlink_command_long_t& command,
                             int source_sys_id, int source_comp_id,
                             std::vector<MavlinkMessage>& message_buffer);

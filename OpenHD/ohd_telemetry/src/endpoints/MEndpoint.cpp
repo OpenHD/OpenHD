@@ -109,7 +109,7 @@ void MEndpoint::parseNewData(const uint8_t* data, const int data_len) {
       m_last_status = receiveMavlinkStatus;
     }
   }
-  onNewMavlinkMessages(messages);
+  onNewMavlinkMessages(std::move(messages));
   m_diagnostics.log_if_due(TAG);
 }
 
@@ -124,7 +124,7 @@ void MEndpoint::onNewMavlinkMessages(std::vector<MavlinkMessage> messages) {
   std::lock_guard<std::mutex> lock(m_callback_mutex);
   if (m_callback != nullptr) {
     const auto begin = std::chrono::steady_clock::now();
-    m_callback(messages);
+    m_callback(std::move(messages));
     m_diagnostics.callback_time(std::chrono::steady_clock::now() - begin);
   } else {
     openhd::log::get_default()->warn(

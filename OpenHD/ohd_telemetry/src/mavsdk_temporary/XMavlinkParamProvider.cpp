@@ -287,7 +287,7 @@ void XMavlinkParamProvider::poll_configuration_file() {
 }
 
 std::vector<MavlinkMessage> XMavlinkParamProvider::process_mavlink_messages(
-    std::vector<MavlinkMessage> messages) {
+    const std::vector<MavlinkMessage>& messages) {
   std::lock_guard<std::mutex> lock(_mutex);
   for (const auto& setting : m_int_settings_with_update_functionality) {
     const auto intSetting = std::get<openhd::IntSetting>(setting.setting);

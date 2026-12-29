@@ -30,6 +30,8 @@ extern "C" {
 #include <openhd/mavlink.h>
 }
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -74,56 +76,45 @@ struct AggregatedMavlinkPacket {
   // how many mavlink packet(s) have been aggregated together
   int n_aggregated_mavlink_packets = 0;
 };
-/**
- * It is more efficient to aggregate / keep mavlink messages in chunks instead
- * of using a link packet for each of them - Aggregates the given mavlink
- * message(s) int packets >=@param max_mtu The n of recommended retransmissions
- * is the highest recommended number of all aggregated mavlink messages.
- */
-static std::vector<AggregatedMavlinkPacket> aggregate_pack_messages(
+// Keep whole MAVLink frames together. A single oversized frame travels alone.
+inline std::vector<AggregatedMavlinkPacket> aggregate_pack_messages(
     const std::vector<MavlinkMessage>& messages, uint32_t max_mtu = 1024) {
-  std::vector<AggregatedMavlinkPacket> ret;
-  auto buff = std::make_shared<std::vector<uint8_t>>();
-  buff->reserve(max_mtu);
-  int recommended_n_retransmissions = 1;
-  int n_aggregated_mavlink_packets = 0;
-  for (const auto& msg : messages) {
-    auto data = msg.pack();
-    if (buff->size() + data.size() <= max_mtu) {
-      // we haven't reached MTU yet
-      buff->insert(buff->end(), data.begin(), data.end());
-      n_aggregated_mavlink_packets++;
-      if (msg.recommended_n_injections > recommended_n_retransmissions) {
-        recommended_n_retransmissions = msg.recommended_n_injections;
-      }
-    } else {
-      // MTU is reached or we need to allocate a new buffer
-      if (!buff->empty()) {
-        ret.push_back({buff, recommended_n_retransmissions});
-        buff = std::make_shared<std::vector<uint8_t>>();
-        buff->reserve(max_mtu);
-        recommended_n_retransmissions = 1;
-        n_aggregated_mavlink_packets = 0;
-      }
-      buff->insert(buff->end(), data.begin(), data.end());
-      n_aggregated_mavlink_packets++;
-      if (msg.recommended_n_injections > recommended_n_retransmissions) {
-        recommended_n_retransmissions = msg.recommended_n_injections;
-      }
+  std::vector<AggregatedMavlinkPacket> packets;
+  std::array<uint8_t, MAVLINK_MAX_PACKET_LEN> frame;
+  for (const auto& message : messages) {
+    const auto bytes = mavlink_msg_to_send_buffer(frame.data(), &message.m);
+    if (!bytes) continue;
+    if (packets.empty() || packets.back().aggregated_data->size() + bytes > max_mtu) {
+      auto data = std::make_shared<std::vector<uint8_t>>();
+      data->reserve(std::max<size_t>(bytes, max_mtu));
+      packets.push_back({std::move(data), 1, 0});
     }
+    auto& packet = packets.back();
+    auto& data = *packet.aggregated_data;
+    data.insert(data.end(), frame.data(), frame.data() + bytes);
+    ++packet.n_aggregated_mavlink_packets;
+    packet.recommended_n_retransmissions = std::max(
+        packet.recommended_n_retransmissions, message.recommended_n_injections);
   }
-  if (!buff->empty()) {
-    ret.push_back({buff, recommended_n_retransmissions});
-  }
-  return ret;
+  return packets;
 }
 
-static int get_size(const std::vector<MavlinkMessage>& messages) {
-  int ret = 0;
-  for (const auto& message : messages) {
-    ret += message.pack().size();
+// The dialect's size helper includes signature and extended addressing.
+// Match its serializer's v1 rejection and v2 trailing-zero trimming too.
+inline size_t wire_size(const mavlink_message_t& frame) {
+  if (frame.magic == MAVLINK_STX_MAVLINK1) {
+    if (frame.sysid > 255 || frame.target_sysid > 255 || frame.msgid > 255)
+      return 0;
+    return mavlink_msg_get_send_buffer_length(&frame);
   }
-  return ret;
+  return mavlink_msg_get_send_buffer_length(&frame) - frame.len +
+         _mav_trim_payload(_MAV_PAYLOAD(&frame), frame.len);
+}
+
+inline size_t get_size(const std::vector<MavlinkMessage>& messages) {
+  size_t bytes = 0;
+  for (const auto& message : messages) bytes += wire_size(message.m);
+  return bytes;
 }
 
 static bool is_rc_message(const MavlinkMessage& message) {
@@ -135,8 +126,7 @@ static bool is_rc_message(const MavlinkMessage& message) {
 
 // For registering a callback that is called every time component X receives one
 // or more mavlink messages
-typedef std::function<void(const std::vector<MavlinkMessage> messages)>
-    MAV_MSG_CALLBACK;
+using MAV_MSG_CALLBACK = std::function<void(std::vector<MavlinkMessage>)>;
 
 static int64_t get_time_microseconds() {
   const auto time = std::chrono::steady_clock::now().time_since_epoch();

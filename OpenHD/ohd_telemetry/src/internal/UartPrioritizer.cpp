@@ -24,6 +24,7 @@
 #include "UartPrioritizer.h"
 
 #include <algorithm>
+#include <array>
 
 bool UartPrioritizer::valid_priority_value(int value) {
   return value >= 0 && value <= 10;
@@ -49,19 +50,42 @@ int UartPrioritizer::determine_priority(const MavlinkMessage& message,
 std::vector<MavlinkMessage> UartPrioritizer::sort_by_priority(
     const std::vector<MavlinkMessage>& messages,
     const UartPriorityProfile& profile) const {
-  std::vector<std::pair<MavlinkMessage, int>> prioritized;
-  prioritized.reserve(messages.size());
+  // Stable counting sort. The UART queue uses eleven priority levels.
+  std::array<size_t, 11> offsets{};
+  bool ordered = true;
+  int previous = 11;
   for (const auto& message : messages) {
-    prioritized.emplace_back(message, determine_priority(message, profile));
+    const int priority = determine_priority(message, profile);
+    if (!valid_priority_value(priority)) {
+      // Preserve priority values from older, unvalidated settings.
+      auto result = messages;
+      for (auto& item : result) item.uart_priority = determine_priority(item, profile);
+      std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+        return a.uart_priority > b.uart_priority;
+      });
+      return result;
+    }
+    ordered &= priority <= previous;
+    previous = priority;
+    ++offsets[priority];
   }
-  std::stable_sort(
-      prioritized.begin(), prioritized.end(),
-      [](const auto& lhs, const auto& rhs) { return lhs.second > rhs.second; });
-  std::vector<MavlinkMessage> sorted;
-  sorted.reserve(prioritized.size());
-  for (auto& entry : prioritized) {
-    entry.first.uart_priority = entry.second;
-    sorted.push_back(entry.first);
+  if (ordered) {
+    auto result = messages;
+    for (auto& item : result) item.uart_priority = determine_priority(item, profile);
+    return result;
   }
-  return sorted;
+  size_t next = 0;
+  for (auto it = offsets.rbegin(); it != offsets.rend(); ++it) {
+    const auto count = *it;
+    *it = next;
+    next += count;
+  }
+  std::vector<MavlinkMessage> result(messages.size());
+  for (const auto& message : messages) {
+    const int priority = determine_priority(message, profile);
+    auto& item = result[offsets[priority]++];
+    item = message;
+    item.uart_priority = priority;
+  }
+  return result;
 }

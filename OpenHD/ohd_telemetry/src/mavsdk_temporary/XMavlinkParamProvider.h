@@ -54,7 +54,7 @@ class XMavlinkParamProvider : public MavlinkComponent {
   std::optional<MavlinkMessage> broadcast_read_only_int(const std::string& id);
   // override from component
   std::vector<MavlinkMessage> process_mavlink_messages(
-      std::vector<MavlinkMessage> messages) override;
+      const std::vector<MavlinkMessage>& messages) override;
   // override from component
   std::vector<MavlinkMessage> generate_mavlink_messages() override;
 

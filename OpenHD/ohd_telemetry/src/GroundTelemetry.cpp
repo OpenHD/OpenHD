@@ -34,7 +34,8 @@
 #include <iostream>
 
 #include "mav_helper.h"
-#include "openhd_telemetry_recorder.h"
+#include "routing/Routes.h"
+#include "routing/TrafficLog.h"
 #include "openhd_spdlog.h"
 #include "openhd_temporary_air_or_ground.h"
 #include "openhd_util.h"
@@ -43,25 +44,8 @@
 
 #include "battery/parameters.h"
 
-namespace {
-
-void record_mavlink_messages(const std::vector<MavlinkMessage>& messages,
-                             const std::string& direction,
-                             const std::string& source,
-                             const std::string& destination) {
-  auto& recorder = openhd::TelemetryRecorder::instance();
-  for (const auto& msg : messages) {
-    const mavlink_message_t& mav_msg = msg.m;
-    const auto* payload =
-        reinterpret_cast<const uint8_t*>(_MAV_PAYLOAD(&mav_msg));
-    recorder.record_mavlink_message(direction, source, destination,
-                                    mav_msg.sysid, mav_msg.compid,
-                                    mav_msg.msgid, mav_msg.seq, payload,
-                                    mav_msg.len);
-  }
-}
-
-}  // namespace
+using openhd::telemetry::record_mavlink_messages;
+namespace routes = openhd::telemetry::routes;
 
 GroundTelemetry::GroundTelemetry(bool ignoreSerial)
     : MavlinkSystem(OHD_SYS_ID_GROUND), m_ignoreSerial(ignoreSerial) {
@@ -96,7 +80,7 @@ GroundTelemetry::GroundTelemetry(bool ignoreSerial)
   m_ohd_main_component = std::make_shared<OHDMainComponent>(_sys_id, false);
   m_ohd_main_component->set_fc_sys_id(
       static_cast<uint8_t>(m_gnd_settings->get_settings().fc_sys_id));
-  m_components.push_back(m_ohd_main_component);
+  m_components.add(m_ohd_main_component);
 #ifdef OPENHD_TELEMETRY_SDL_FOR_JOYSTICK_FOUND
   if (m_gnd_settings->get_settings().enable_rc_over_joystick) {
     enable_joystick();
@@ -112,13 +96,8 @@ GroundTelemetry::GroundTelemetry(bool ignoreSerial)
   m_generic_mavlink_param_provider = std::make_shared<XMavlinkParamProvider>(
       _sys_id, MAV_COMP_ID_ONBOARD_COMPUTER);
   m_generic_mavlink_param_provider->add_params(get_all_settings());
-  m_components.push_back(m_generic_mavlink_param_provider);
-  m_adsb_enabled_requested.store(
-      m_gnd_settings->get_settings().adsb_enable, std::memory_order_relaxed);
-  if (m_adsb_enabled_requested.load(std::memory_order_relaxed)) {
-    m_adsb_component = std::make_shared<AdsbComponent>(_sys_id);
-    m_components.push_back(m_adsb_component);
-  }
+  m_components.add(m_generic_mavlink_param_provider);
+  m_components.request_adsb(m_gnd_settings->get_settings().adsb_enable);
   if (m_ignoreSerial) {
     m_console->info("Serial setup disabled by CLI");
   } else {
@@ -199,15 +178,8 @@ void GroundTelemetry::on_messages_air_unit(
     }
   }
   if (m_endpoint_tracker != nullptr) {
-    const auto fc_sys_id = m_gnd_settings->get_settings().fc_sys_id;
-    auto msges_from_fc = filter_by_source_sys_id(messages, fc_sys_id);
-    if (msges_from_fc.empty()) {
-      msges_from_fc =
-          filter_by_source_sys_id(messages, OHD_SYS_ID_FC_BETAFLIGHT);
-    }
-    if (!msges_from_fc.empty()) {
-      send_messages_tracker(msges_from_fc);
-    }
+    routes::tracker(messages, m_gnd_settings->get_settings().fc_sys_id,
+                    [this](const auto& batch) { send_messages_tracker(batch); });
   }
   m_ohd_main_component->check_fc_messages_for_actions(messages);
 }
@@ -217,51 +189,12 @@ void GroundTelemetry::on_messages_ground_station_clients(
   // debugMavlinkMessages(messages,"GSC");
   record_mavlink_messages(messages, "received", "ground_station",
                           "openhd_ground");
-  //  All messages from the ground station(s) are forwarded to the air unit,
-  //  unless they have a target sys id of the ohd ground unit itself
-  auto [generic, local_only] =
-      split_into_generic_and_local_only(messages, OHD_SYS_ID_GROUND);
-  for (auto& msg_generic : generic) {
-    // In general, since the uplink suffers that much from over-talking by the
-    // video from the air unit, send each message twice by default - we do not
-    // send much mavlink to the air unit anyway. We do this for all messages
-    // unless it's a heartbeat.
-    const auto msg_id = msg_generic.m.msgid;
-    if (msg_id == MAVLINK_MSG_ID_HEARTBEAT) {
-      msg_generic.recommended_n_injections = 1;
-    } else {
-      msg_generic.recommended_n_injections = 2;
-    }
-    // optimization: The telemetry link is quite lossy, here we help QOpenHD (or
-    // anybody else) on special message(s). The link makes sure duplicates are
-    // discarded
-    if (msg_id == MAVLINK_MSG_ID_PARAM_EXT_SET  // Param protocol
-        || msg_id == MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL ||
-        msg_id == MAVLINK_MSG_ID_PARAM_EXT_REQUEST_READ ||
-        msg_id == MAVLINK_MSG_ID_PARAM_EXT_REQUEST_LIST ||
-        msg_id == MAVLINK_MSG_ID_PARAM_SET ||
-        msg_id == MAVLINK_MSG_ID_PARAM_REQUEST_READ ||
-        msg_id == MAVLINK_MSG_ID_PARAM_REQUEST_LIST
-        // command protocol
-        || msg_id == MAVLINK_MSG_ID_COMMAND_LONG ||
-        msg_id == MAVLINK_MSG_ID_COMMAND_INT
-        // mission protocol
-        || msg_id == MAVLINK_MSG_ID_MISSION_REQUEST_LIST ||
-        msg_id == MAVLINK_MSG_ID_MISSION_REQUEST_INT) {
-      msg_generic.recommended_n_injections = 4;
-    }
-  }
-  send_messages_air_unit(generic);
-  // OpenHD components running on the ground station don't need to talk to the
-  // air unit. This is not exactly following the mavlink routing standard, but
-  // saves a lot of bandwidth.
-  std::lock_guard<std::mutex> guard(m_components_lock);
-  for (auto& component : m_components) {
-    const auto responses = component->process_mavlink_messages(messages);
-    // for now, send to the ground station clients only
-    send_messages_ground_station_clients(responses);
-    send_messages_tracker(responses);
-  }
+  auto outgoing = routes::uplink(messages);
+  if (!outgoing.empty()) send_messages_air_unit(outgoing);
+  m_components.receive(messages, [this](const auto& replies) {
+    send_messages_ground_station_clients(replies);
+    send_messages_tracker(replies);
+  });
 }
 
 void GroundTelemetry::on_messages_tracker(
@@ -308,78 +241,24 @@ void GroundTelemetry::send_messages_tracker(
   m_endpoint_tracker->send_messages_if_enabled(messages);
 }
 
-void GroundTelemetry::loop_infinite(bool& terminate,
-                                    const bool enableExtendedLogging) {
-  const auto log_intervall = std::chrono::seconds(5);
-  const auto loop_intervall = std::chrono::milliseconds(100);
-  auto last_log = std::chrono::steady_clock::now();
-  while (!terminate) {
-    const auto loopBegin = std::chrono::steady_clock::now();
-    if (std::chrono::steady_clock::now() - last_log >= log_intervall) {
-      last_log = std::chrono::steady_clock::now();
-      // m_console->debug("GroundTelemetry::loopInfinite()");
-      //  for debugging, check if any of the endpoints is not alive
-      if (enableExtendedLogging && m_link_endpoint) {
-        m_console->debug(m_link_endpoint->createInfo());
-      }
-      if (enableExtendedLogging && m_gcs_endpoint) {
-        m_console->debug(m_gcs_endpoint->createInfo());
-      }
+void GroundTelemetry::loop_infinite(openhd::telemetry::PeriodicLoop& loop,
+                                    bool enableExtendedLogging) {
+  loop.run([&](auto, bool report) {
+    if (report && enableExtendedLogging) {
+      if (m_link_endpoint) m_console->debug(m_link_endpoint->createInfo());
+      if (m_gcs_endpoint) m_console->debug(m_gcs_endpoint->createInfo());
     }
-    // send messages to the ground station in regular intervals, includes
-    // heartbeat. everything else is handled by the callbacks and their threads
-    {
-      // NOTE: No component from the ground station ever needs to talk to the
-      // air unit / FC itself
-      std::lock_guard<std::mutex> guard(m_components_lock);
-      sync_adsb_component_locked();
-      for (auto& component : m_components) {
-        assert(component);
-        const auto messages = component->generate_mavlink_messages();
-        send_messages_ground_station_clients(messages);
-        send_messages_tracker(messages);
-        // exception: timesync
-        for (const auto& msg : messages) {
-          if (msg.m.msgid == MAVLINK_MSG_ID_TIMESYNC) {
-            m_console->debug("Sending timesync to air");
-            send_messages_air_unit({msg});
+    m_components.tick(
+        [this] { return std::make_shared<AdsbComponent>(_sys_id); },
+        [this](const auto& messages) {
+          send_messages_ground_station_clients(messages);
+          send_messages_tracker(messages);
+          for (const auto& msg : messages) {
+            if (msg.m.msgid == MAVLINK_MSG_ID_TIMESYNC)
+              send_messages_air_unit({msg});
           }
-        }
-      }
-    }
-    const auto loopDelta = std::chrono::steady_clock::now() - loopBegin;
-    if (loopDelta > loop_intervall) {
-      // We can't keep up with the wanted loop interval
-      // We can't keep up with the wanted loop interval
-      m_console->debug(
-          "Warning GroundTelemetry cannot keep up with the wanted loop "
-          "interval. Took {}",
-          openhd::util::time_readable(loopDelta));
-    } else {
-      const auto sleepTime = loop_intervall - loopDelta;
-      // send out in X second intervals
-      std::this_thread::sleep_for(loop_intervall);
-    }
-  }
-}
-
-void GroundTelemetry::sync_adsb_component_locked() {
-  const bool enabled =
-      m_adsb_enabled_requested.load(std::memory_order_relaxed);
-  if (enabled && !m_adsb_component) {
-    m_console->info("Enabling ADS-B telemetry broadcaster");
-    m_adsb_component = std::make_shared<AdsbComponent>(_sys_id);
-    m_components.push_back(m_adsb_component);
-    return;
-  }
-  if (!enabled && m_adsb_component) {
-    m_console->info("Disabling ADS-B telemetry broadcaster");
-    m_components.erase(
-        std::remove(m_components.begin(), m_components.end(),
-                    m_adsb_component),
-        m_components.end());
-    m_adsb_component.reset();
-  }
+        });
+  });
 }
 
 std::string GroundTelemetry::create_debug() const {
@@ -396,8 +275,7 @@ std::string GroundTelemetry::create_debug() const {
 
 void GroundTelemetry::add_settings_generic(
     const std::vector<openhd::Setting>& settings) {
-  std::lock_guard<std::mutex> guard(m_components_lock);
-  m_generic_mavlink_param_provider->add_params(settings);
+  m_components.configure([&] { m_generic_mavlink_param_provider->add_params(settings); });
   m_console->debug("Added parameter component");
 }
 
@@ -644,7 +522,7 @@ std::vector<openhd::Setting> GroundTelemetry::get_all_settings() {
     if (!openhd::validate_yes_or_no(value)) return false;
     m_gnd_settings->unsafe_get_settings().adsb_enable = value == 1;
     m_gnd_settings->persist();
-    m_adsb_enabled_requested.store(value == 1, std::memory_order_relaxed);
+    m_components.request_adsb(value == 1);
     return true;
   };
   auto c_openhd_logging = [](std::string, int value) {

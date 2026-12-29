@@ -26,6 +26,7 @@
 
 #include <memory>
 #include <optional>
+#include "routing/PeriodicLoop.h"
 #include <thread>
 #include <utility>
 
@@ -88,7 +89,7 @@ class OHDTelemetry {
   // Main telemetry thread. Note that the endpoints also might have their own
   // Receive threads
   std::unique_ptr<std::thread> m_loop_thread;
-  bool m_loop_thread_terminate = false;
+  openhd::telemetry::PeriodicLoop m_loop;
   const OHDProfile m_profile;
   const bool m_enableExtendedLogging;
   const bool m_ignoreSerial;
