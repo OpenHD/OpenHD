@@ -28,6 +28,7 @@
 
 #include "air_recording_helper.hpp"
 #include "openhd_spdlog.h"
+#include "openhd_spdlog_include.h"
 #include "openhd_util.h"
 #include "openhd_util_filesystem.h"
 
@@ -78,7 +79,7 @@ static void demux_mkv(const std::string& in_file) {
 // Returns all files ending in .mkv in the video recordings directory
 static std::vector<std::string> get_all_mkv_video_files() {
   const auto files = OHDFilesystemUtil::getAllEntriesFullPathInDirectory(
-      openhd::video::RECORDINGS_PATH);
+      OHDPlatform::instance().is_zero3w() ? "/Video/" : getVideoPath());
   std::vector<std::string> files_to_convert{};
   for (const auto& file : files) {
     if (OHDUtil::endsWith(file, ".mkv")) {
@@ -115,10 +116,10 @@ GstRecordingDemuxer& GstRecordingDemuxer::instance() {
 }
 
 void GstRecordingDemuxer::demux_mkv_file_async_threadsafe(
-    std::string filename) {
+    std::filesystem::path filename) {
   auto console = openhd::log::create_or_get("gst_demuxer");
-  if (!OHDUtil::endsWith(filename, ".mkv")) {
-    console->debug("{} not a .mkv file", filename);
+  if (filename.extension() != ".mkv") {
+    console->debug("{} not a .mkv file", filename.string());
     return;
   }
   // Check if we are already demuxing file X
@@ -129,10 +130,10 @@ void GstRecordingDemuxer::demux_mkv_file_async_threadsafe(
   if (already_demuxing == m_demux_ops.end()) {
     // not yet demuxed
     auto demux_thread = std::make_shared<std::thread>(
-        [this, filename]() { demux_mkv(filename); });
+        [source = filename.string()] { demux_mkv(source); });
     m_demux_ops.push_back({filename, demux_thread});
   } else {
     // aldrady demuxed / currently demuxing
-    console->debug("Already demuxed {}", filename);
+    console->debug("Already demuxed {}", filename.string());
   }
 }

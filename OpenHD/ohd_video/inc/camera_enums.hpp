@@ -27,26 +27,17 @@
 #include <sstream>
 #include <string>
 
-enum class VideoCodec { H264 = 0, H265 };
-
-static std::string video_codec_to_string(VideoCodec codec) {
-  switch (codec) {
-    case VideoCodec::H264:
-      return "h264";
-    case VideoCodec::H265:
-      return "h265";
-  }
-  return "h264";
+// Wire values are also stored in camera settings.
+enum class VideoCodec { H264 = 0, H265 = 1 };
+constexpr int video_codec_to_int(VideoCodec codec) {
+  return static_cast<int>(codec);
 }
-static VideoCodec video_codec_from_int(const int video_codec) {
-  if (video_codec == 0) return VideoCodec::H264;
-  if (video_codec == 1) return VideoCodec::H265;
-  return VideoCodec::H264;  // default to h264 here
+constexpr VideoCodec video_codec_from_int(int value) {
+  return value == video_codec_to_int(VideoCodec::H265) ? VideoCodec::H265
+                                                       : VideoCodec::H264;
 }
-static_assert(static_cast<int>(VideoCodec::H264) == 0);
-static_assert(static_cast<int>(VideoCodec::H265) == 1);
-static int video_codec_to_int(const VideoCodec video_codec) {
-  return static_cast<int>(video_codec);
+inline std::string video_codec_to_string(VideoCodec codec) {
+  return codec == VideoCodec::H265 ? "h265" : "h264";
 }
 
 // A video format refers to a selected configuration supported by OpenHD.

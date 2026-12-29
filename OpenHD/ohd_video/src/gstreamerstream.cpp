@@ -56,6 +56,22 @@
 #include "x20_cam_helper.h"
 
 namespace {
+std::string createRockchipCaptureStream(int node, const CameraSettings& config,
+                                          bool constrain_size = false) {
+  const auto& input = config.streamed_video_format;
+  const auto dimensions = constrain_size && input.width > 0 && input.height > 0
+      ? fmt::format("width={},height={},", input.width, input.height)
+      : std::string{};
+  auto output = config;
+  output.streamed_video_format = scaled_video_format(input, config.video_scale);
+  return fmt::format(
+      "v4l2src device=/dev/video{} io-mode=auto do-timestamp=true ! "
+      "video/x-raw,format=NV12, {}framerate={}/1 ! {}{}",
+      node, dimensions, input.framerate, OHDGstHelper::create_video_scale(config),
+      OHDGstHelper::createRockchipEncoderPipeline(output));
+}
+
+
 static constexpr auto kSkipDynamicBitrateLogInterval = std::chrono::seconds(5);
 static constexpr int64_t kPerfFirstMessageTimeoutMs = 5000;
 static constexpr int64_t kPerfMissingWarningIntervalMs = 10000;
@@ -1039,25 +1055,25 @@ std::string GStreamerStream::create_source_encode_pipeline(
         m_console->error("No unique Rockchip ISP mainpath for IMX708");
         return {};
       }
-      pipeline << OHDGstHelper::createRockchipCSIStream(
+      pipeline << createRockchipCaptureStream(
           std::stoi(device->substr(sizeof("/dev/video") - 1)), setting, true);
     } else {
       const auto device = openhd::v4l2::find_rockchip_isp_mainpath();
       const int video_number = device
           ? std::stoi(device->substr(sizeof("/dev/video") - 1)) : 0;
-      pipeline << OHDGstHelper::createRockchipCSIStream(video_number, setting);
+      pipeline << createRockchipCaptureStream(video_number, setting);
     }
   } else if (camera.requires_rockchip5_mpp_pipeline()) {
     openhd::log::get_default()->debug(
         "Camera requires Rockchip5 MPP pipeline.");
     if (camera.camera_type == X_CAM_TYPE_ROCK_5_HDMI_IN) {
       openhd::log::get_default()->warn("Using Rockchip HDMI stream.");
-      pipeline << OHDGstHelper::createRockchipHDMIStream(setting);
+      pipeline << createRockchipCaptureStream(0, setting);
     } else {
       const int v4l2_filenumber = 11;
       openhd::log::get_default()->warn(
           "Using V4l2 file number: 11 for Rockchip CSI stream.");
-      pipeline << OHDGstHelper::createRockchipCSIStream(v4l2_filenumber,
+      pipeline << createRockchipCaptureStream(v4l2_filenumber,
                                                         setting);
     }
   } else if (camera.requires_x20_cedar_pipeline()) {

@@ -26,7 +26,7 @@
 
 #include <memory>
 #include <mutex>
-#include <string>
+#include <filesystem>
 #include <thread>
 #include <vector>
 
@@ -41,12 +41,12 @@ class GstRecordingDemuxer {
   void demux_all_remaining_mkv_files_async();
   // demux a specific .mkv file (async) unless it is already being demuxed
   // thread-safe
-  void demux_mkv_file_async_threadsafe(std::string filename);
+  void demux_mkv_file_async_threadsafe(std::filesystem::path filename);
   static GstRecordingDemuxer& instance();
 
  private:
   struct DeMuxOperation {
-    std::string filename;
+    std::filesystem::path filename;
     std::shared_ptr<std::thread> thread;
   };
   std::vector<DeMuxOperation> m_demux_ops{};

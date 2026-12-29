@@ -613,89 +613,21 @@ static int calculateRockchipMppEncoderKbits(int bitrate_kbits) {
       calculateRockchipMppEncoderBps(bitrate_kbits));
 }
 
-static std::string createRockchipEncoderPipeline(
-    const CameraSettings& settings) {
-  std::stringstream ss;
-
-  const int bps_actual =
-      calculateRockchipMppEncoderBps(settings.h26x_bitrate_kbits);
-  const int bps_min = (bps_actual * 90) / 100;
-  const int bps_max = std::min(
-      (bps_actual * 110) / 100,
-      openhd::kbits_to_bits_per_second(ROCKCHIP_MPP_MAX_BITRATE_KBITS));
-
-  if (settings.streamed_video_format.videoCodec == VideoCodec::H264) {
-    ss << " mpph264enc name=mpp_encoder";
-  } else {
-    ss << " mpph265enc name=mpp_encoder";
-  }
-
-  ss << " rc-mode=cbr";
-  ss << " bps=" << bps_actual;
-  ss << " bps-max=" << bps_max;
-  ss << " bps-min=" << bps_min;
-  ss << " qp-min=" << settings.qp_min;
-  ss << " qp-max=" << settings.qp_max;
-  ss << " width=" << settings.streamed_video_format.width;
-  ss << " height=" << settings.streamed_video_format.height;
-
-  if (openhd::validate_camera_rotation(settings.camera_rotation_degree)) {
-    ss << " rotation=" << settings.camera_rotation_degree;
-  }
-
-  ss << " gop=5";
-
-  if (settings.streamed_video_format.videoCodec == VideoCodec::H264 &&
-      h264_needs_level_4_2(settings.streamed_video_format,
-                           settings.h26x_bitrate_kbits)) {
-    ss << " level=42";
-  }
-
-  const int rotation = get_rotation_degree_0_90_180_270(settings);
-  ss << " rotation=" << rotation;
-
-  ss << " ! ";
-  return ss.str();
-}
-
-static std::string createRockchipV4L2Pipeline(const int video_dev,
-                                              const int framerate,
-                                              int width = 0, int height = 0) {
-  std::stringstream ss;
-  ss << "v4l2src device=/dev/video" << video_dev
-     << " io-mode=auto do-timestamp=true ! video/x-raw,format=NV12, ";
-  if (width > 0 && height > 0) {
-    ss << "width=" << width << ",height=" << height << ",";
-  }
-  ss << "framerate=" << framerate << "/1 ! ";
-  return ss.str();
-}
-
-static std::string createRockchipHDMIStream(const CameraSettings& settings) {
-  std::stringstream ss;
-  ss << createRockchipV4L2Pipeline(0, settings.streamed_video_format.framerate);
-  auto encoder = settings;
-  encoder.streamed_video_format =
-      scaled_video_format(settings.streamed_video_format, settings.video_scale);
-  ss << create_video_scale(settings);
-  ss << createRockchipEncoderPipeline(encoder);
-  return ss.str();
-}
-
-static std::string createRockchipCSIStream(int v4l2_filenumber,
-                                           const CameraSettings& settings,
-                                           bool set_capture_size = false) {
-  const auto& format = settings.streamed_video_format;
-  std::stringstream ss;
-  ss << createRockchipV4L2Pipeline(v4l2_filenumber, format.framerate,
-                                   set_capture_size ? format.width : 0,
-                                   set_capture_size ? format.height : 0);
-  auto encoder = settings;
-  encoder.streamed_video_format =
-      scaled_video_format(settings.streamed_video_format, settings.video_scale);
-  ss << create_video_scale(settings);
-  ss << createRockchipEncoderPipeline(encoder);
-  return ss.str();
+inline std::string createRockchipEncoderPipeline(const CameraSettings& config) {
+  const auto& output = config.streamed_video_format;
+  const auto target = calculateRockchipMppEncoderBps(config.h26x_bitrate_kbits);
+  const auto margin = target / 10;
+  const auto limit = calculateRockchipMppEncoderBps(ROCKCHIP_MPP_MAX_BITRATE_KBITS);
+  const bool high_level = output.videoCodec == VideoCodec::H264 &&
+      h264_needs_level_4_2(output, config.h26x_bitrate_kbits);
+  // Preserve the effective (last) rotation of the previous pipeline.
+  return fmt::format(
+      " mpp{}enc name=mpp_encoder rc-mode=cbr bps={} bps-max={} bps-min={}"
+      " qp-min={} qp-max={} width={} height={} gop=5{} rotation={} ! ",
+      video_codec_to_string(output.videoCodec), target,
+      std::min(limit, target + margin), target - margin, config.qp_min,
+      config.qp_max, output.width, output.height, high_level ? " level=42" : "",
+      get_rotation_degree_0_90_180_270(config));
 }
 
 static std::string create_nxp_imx8_v4l2_stream(const CameraSettings& settings,
