@@ -38,16 +38,14 @@ PX4 and Betaflight detection remain supported.
 
 ## Reading the logs
 
-* `telemetry-source-v1`: local OpenHD statistics before encoding. Includes system,
-  role, readiness, age of the last producer update, active card/type, adapter and
-  antenna RSSI, received packet count and Devourer metadata. `age_ms=-1` means
-  no producer update has ever arrived. An increasing age points at stalled link
-  work/statistics rather than QOpenHD parsing.
+* [OpenHD 4.0 status reports](mavlink-dialect.md) use DATA96 from component 191.
+  Check the four-byte identifier before interpreting a payload. Ground
+  publishes WVR1 locally even when its radio return path is disabled.
 * `telemetry-path-v1`: endpoint parsing and send-call results grouped as
   `sys/comp/msgid:rx,tx_batch_ok,tx_batch_failed,bad_crc,bad_signature`.
   TX columns count messages in successful/failed batches; a failed batch can
   still have partially accepted messages. They do not prove remote delivery.
-  Includes the latest received card RSSI and maximum callback duration.
+  Includes maximum callback duration.
   Maps are capped at 128 distinct keys; additional keys increment `untracked`.
 * `serial-tx-v1`: current/high-water queue size, completely written frames,
   incomplete/failed frames, rejected/evicted/cleared frames, expired frames,
@@ -96,7 +94,7 @@ physical HUD verification remain separate checks.
 ## Local checks
 
 Configure `OpenHD/ohd_telemetry` with CMake and build/run `test_serial_async`,
-`test_fc_firmware_detector`, `test_legacy_radio_settings` and
+`test_fc_firmware_detector` and
 `test_statistics_contract`. The async test uses a Linux PTY and covers bounded
 congestion, priority/fairness, expiration, signed ordering, stop/restart,
 disconnect and 40 parser creations. It requires no FC or radio.
