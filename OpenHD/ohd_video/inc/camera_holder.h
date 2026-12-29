@@ -43,7 +43,7 @@
 #include "openhd_settings_persistent.h"
 #include "openhd_util.h"
 #include "openhd_sock.h"
-#include "usb_thermal_cam_helper.h"
+#include "thermal_controls.h"
 #include "veye_gx_controls.hpp"
 #include "v4l2_camera_selection.h"
 
@@ -894,13 +894,12 @@ class CameraHolder :
     return true;
   }
   bool set_infiray_custom_control_zoom_absolute_colorpalete(int value) {
-    if (!openhd::is_valid_infiray_custom_control_zoom_absolute_value(value))
+    if (!openhd::thermal::valid_palette(value))
       return false;
     unsafe_get_settings().infiray_custom_control_zoom_absolute_colorpalete =
         value;
     persist(false);  // No restart required
-    openhd::set_infiray_custom_control_zoom_absolute_async(
-        value, m_camera.usb_v4l2_device_number);
+    openhd::thermal::apply_palette(m_camera.usb_v4l2_device_number, value);
     return true;
   }
   // The CSI to HDMI adapter has an annoying bug where it actually doesn't allow

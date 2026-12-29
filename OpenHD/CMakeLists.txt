@@ -13,8 +13,7 @@ if (ENABLE_AIR)
         add_definitions(-DENABLE_AIR)
 endif ()
 
-# Allows to explicitly disable USB camera support - removes a few dependencies
-# (Libusb an libv4l2), only makes sense if air support is enabled
+# USB discovery uses the Linux V4L2 API and sysfs on air units.
 option(ENABLE_USB_CAMERAS "USB cameras support" ON)
 option(OPENHD_MPP_ONLY "Build the native Rockchip video path without GStreamer" OFF)
 if(OPENHD_MPP_ONLY)

@@ -744,88 +744,48 @@ void OHDVideoAir::update_arming_state(bool armed) {
   }
 }
 
-#ifdef ENABLE_USB_CAMERAS
-static std::vector<int> x_discover_usb_cameras(int num_usb_cameras) {
-  const auto platform = OHDPlatform::instance();
-  auto console = openhd::log::get_default();
-  const auto discovery_begin = std::chrono::steady_clock::now();
-  console->debug("Waiting for usb camera(s)");
-  std::vector<DCameras::DiscoveredUSBCamera> usb_cameras;
-  while (true) {
-    usb_cameras = DCameras::detect_usb_cameras(console, false);
-    if (usb_cameras.size() >= num_usb_cameras) {
-      break;
-    }
-    if (std::chrono::steady_clock::now() - discovery_begin >
-        std::chrono::seconds(10)) {
-      console->warn("Cannot find usb camera(s)");
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-  }
-  std::vector<int> ret;
-  for (int i = 0; i < num_usb_cameras; i++) {
-    if (i < usb_cameras.size()) {
-      ret.push_back(usb_cameras[i].v4l2_device_number);
-    } else {
-      // We didn't find the usb cam - guess it
-      const int guess_bus_name = i == 0 ? 0 : 1;
-      ret.push_back(guess_bus_name);
-    }
-  }
-  return ret;
-}
-
-static int get_num_usb_cameras(const int primary_camera_type,
-                               const int secondary_camera_type) {
-  int num_usb_cameras = 0;
-  if (is_usb_camera(primary_camera_type)) {
-    num_usb_cameras++;
-  }
-  if (is_usb_camera(secondary_camera_type)) {
-    num_usb_cameras++;
-  }
-  return num_usb_cameras;
-}
-#endif
 std::vector<XCamera> OHDVideoAir::discover_cameras() {
-  auto platform = OHDPlatform::instance();
-  auto global_settings_holder =
-      std::make_unique<AirCameraGenericSettingsHolder>();
-  auto global_settings = global_settings_holder->get_settings();
-  auto console = openhd::log::get_default();
+  using openhd::discovery::Family;
+  AirCameraGenericSettingsHolder holder;
+  const auto& settings = holder.get_settings();
+  std::vector<int> types{settings.primary_camera_type};
+  if (settings.secondary_camera_type != X_CAM_TYPE_DISABLED)
+    types.push_back(settings.secondary_camera_type);
 
-  const int num_active_cameras =
-      global_settings.secondary_camera_type == X_CAM_TYPE_DISABLED ? 1 : 2;
-#ifdef ENABLE_USB_CAMERAS
-  std::vector<int> usb_cam_bus_names;
-  const int num_usb_cameras =
-      get_num_usb_cameras(global_settings.primary_camera_type,
-                          global_settings.secondary_camera_type);
-  if (num_usb_cameras > 0) {
-    // ONLY usb cameras we need to discover
-    usb_cam_bus_names = x_discover_usb_cameras(num_usb_cameras);
+  std::vector<Family> requests;
+  for (int type : types) {
+    if (!is_usb_camera(type)) continue;
+    if (type == X_CAM_TYPE_USB_FLIR_VUE || type == X_CAM_TYPE_USB_FLIR_BOSON)
+      requests.push_back(Family::Flir);
+    else if (XCamera{type, 0, 0}.is_camera_type_usb_infiray())
+      requests.push_back(Family::InfiRay);
+    else
+      requests.push_back(Family::Generic);
   }
-  int usb_cameras_offset = 0;
-#endif
-  std::vector<XCamera> ret;
-  for (int i = 0; i < num_active_cameras; i++) {
-    auto cam_type = i == 0 ? global_settings.primary_camera_type
-                           : global_settings.secondary_camera_type;
-    if (is_usb_camera(cam_type)) {
-#ifdef ENABLE_USB_CAMERAS
-      ret.push_back(
-          XCamera{cam_type, i, usb_cam_bus_names[usb_cameras_offset]});
-      usb_cameras_offset++;
-#else
-      console->warn("USB camera type {} is unavailable in this build", cam_type);
-      ret.push_back(XCamera{X_CAM_TYPE_DUMMY_SW, i, 0});
-#endif
-    } else {
-      ret.push_back(XCamera{cam_type, i, 0});
+  const auto devices = openhd::discovery::discover(
+      requests, OHDPlatform::instance().is_rpi_or_x86());
+  std::vector<XCamera> cameras;
+  size_t next = 0;
+  for (int type : types) {
+    const int slot = static_cast<int>(cameras.size());
+    XCamera camera{type, slot, 0};
+    if (is_usb_camera(type)) {
+      const auto& device = devices.at(next++);
+      if (device) {
+        camera.usb_v4l2_device_number = device->node;
+        openhd::log::get_default()->info(
+            "Camera {} uses /dev/video{} ({} on {})", slot, device->node,
+            device->label, device->bus);
+      } else {
+        openhd::log::get_default()->warn(
+            "No USB capture for slot {} type {}, using dummy until restart",
+            slot, type);
+        camera.camera_type = X_CAM_TYPE_DUMMY_SW;
+      }
     }
+    cameras.push_back(camera);
   }
-  return ret;
+  return cameras;
 }
 
 bool OHDVideoAir::x_set_camera_type(bool primary, int cam_type) {

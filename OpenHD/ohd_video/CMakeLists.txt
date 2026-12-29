@@ -86,7 +86,7 @@ if(ENABLE_AIR)
             src/zero3w_isp_controls.cpp
             src/ohd_video_air_generic_settings.cpp
             src/validate_settings.cpp
-            src/usb_thermal_cam_helper.cpp
+            src/linux_camera_discovery.cpp
             src/libcamera_app_stream.cpp
     )
     target_compile_definitions(OHDVideoLib PUBLIC OPENHD_NXP_V4L2_PRESENT)
@@ -220,18 +220,7 @@ if (ENABLE_AIR AND ENABLE_USB_CAMERAS AND ENABLE_GSTREAMER AND NOT OPENHD_MPP_ON
             PkgConfig::gstreamer-video)
     # FUCKING GSTREAMER !! end
 
-    include(cmake/FindLibUSB.cmake)
-    if(LIBUSB_1_FOUND)
-        target_include_directories(OHDVideoLib PRIVATE ${LIBUSB_1_INCLUDE_DIRS})
-        target_link_libraries(OHDVideoLib PRIVATE ${LIBUSB_1_LIBRARIES})
-        target_compile_definitions(OHDVideoLib PUBLIC OPENHD_LIBUSB_PRESENT)
-    else()
-        message("LIBUSB not found, thermal cameras not available")
-    endif ()
-
-    include(cmake/FindV4L2.cmake)
-    target_include_directories(OHDVideoLib PRIVATE ${V4L2_INCLUDE_DIR})
-    target_link_libraries(OHDVideoLib PRIVATE ${V4L2_LIBRARY})
+    target_compile_definitions(OHDVideoLib PUBLIC ENABLE_USB_CAMERAS)
 endif ()
 
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${sources})
@@ -311,6 +300,10 @@ add_executable(test_rockchip_stream_utils test/test_rockchip_stream_utils.cpp)
 target_link_libraries(test_rockchip_stream_utils PRIVATE Threads::Threads)
 add_executable(test_ground_ae test/test_ground_ae.cpp)
 add_executable(test_v4l2_camera_selection test/test_v4l2_camera_selection.cpp)
+add_test(NAME v4l2_camera_selection COMMAND test_v4l2_camera_selection)
+add_executable(test_camera_discovery test/test_camera_discovery.cpp src/camera_discovery.cpp)
+target_include_directories(test_camera_discovery PRIVATE inc)
+add_test(NAME camera_discovery COMMAND test_camera_discovery)
 if(ENABLE_AIR)
     add_executable(test_hdmi_edid test/test_hdmi_edid.cpp)
     target_include_directories(test_hdmi_edid PRIVATE inc)

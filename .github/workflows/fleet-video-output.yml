@@ -2,14 +2,14 @@ name: Fleet video output
 on:
   workflow_dispatch:
   push:
-    branches: [dev-release]
+    branches: [dev-release, openhd-4.0]
     paths:
       - OpenHD/ohd_video/**
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
       - scripts/*fleet*
       - .github/workflows/fleet-video-output.yml
   pull_request:
-    branches: [dev-release]
+    branches: [dev-release, openhd-4.0]
     paths:
       - OpenHD/ohd_video/**
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
@@ -28,6 +28,8 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Iinc test/test_v4l2_camera_selection.cpp -o /tmp/test_v4l2_camera_selection
           /tmp/test_v4l2_camera_selection
+          g++ -std=c++17 -O2 -Iinc src/camera_discovery.cpp test/test_camera_discovery.cpp -o /tmp/test_camera_discovery
+          /tmp/test_camera_discovery
           g++ -std=c++17 -O2 -Iinc test/test_rockchip_backend_policy.cpp -o /tmp/test_rockchip_backend_policy
           /tmp/test_rockchip_backend_policy
       - name: Build and exercise independent UDP outputs

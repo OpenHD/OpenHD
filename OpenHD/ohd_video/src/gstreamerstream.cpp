@@ -288,10 +288,10 @@ GStreamerStream::GStreamerStream(std::shared_ptr<CameraHolder> camera_holder,
   });
   OHDGstHelper::initGstreamerOrThrow();
   if (m_camera_holder->get_camera().is_camera_type_usb_infiray()) {
-    openhd::set_infiray_custom_control_zoom_absolute_async(
+    openhd::thermal::apply_palette(
+        m_camera_holder->get_camera().usb_v4l2_device_number,
         m_camera_holder->get_settings()
-            .infiray_custom_control_zoom_absolute_colorpalete,
-        m_camera_holder->get_camera().usb_v4l2_device_number);
+            .infiray_custom_control_zoom_absolute_colorpalete);
   }
   // m_gst_video_recorder=std::make_unique<GstVideoRecorder>();
   m_console->debug("GStreamerStream::GStreamerStream done");
