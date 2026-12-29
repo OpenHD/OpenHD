@@ -1,9 +1,6 @@
 cmake_minimum_required(VERSION 3.16.3)
 project(OpenHD-Interface)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    include(nexmon/install.cmake)
-endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,16 +10,6 @@ set(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/modules" ${CMAKE_MODULE_PATH})
 
 # Only needed when we build this submodule manually
 add_subdirectory(../ohd_common commonlib EXCLUDE_FROM_ALL)
-
-# Linux Wave uses an independently deployed userspace radio service.
-# WBLib silently enables direct linkage whenever it sees a devourer target.
-option(OPENHD_ENABLE_DEVOURER "Legacy in-process USB driver (unsupported on Linux Wave)" OFF)
-if(OPENHD_ENABLE_DEVOURER OR TARGET devourer OR WB_DEVOURER_ONLY)
-    message(FATAL_ERROR "Use external devourerd and OPENHD_WAVE_SOCKET. Configure with -DOPENHD_ENABLE_DEVOURER=OFF and -DWB_DEVOURER_ONLY=OFF.")
-endif()
-
-# Build and include wifibroadcast
-include(lib/wifibroadcast/wifibroadcast/WBLib.cmake)
 
 # Find the Poco package (using the custom FindPoco.cmake file)
 find_package(Poco REQUIRED COMPONENTS Foundation Net) # Add other components if needed
@@ -36,20 +23,11 @@ set(ARTOSYN_SDK_DAEMON "" CACHE FILEPATH "Path to Artosyn daemon binary")
 set(ARTOSYN_SDK_TUNTAP "" CACHE FILEPATH "Path to Artosyn tuntap_bb helper binary")
 
 set(sources
-    src/wifi_card_discovery.cpp
-    src/nexmon_scout.cpp
-    src/wb_link_nexmon.cpp
     src/ohd_interface.cpp
     src/usb_tether_listener.cpp
-    src/wb_link.cpp
     src/video_crypto.cpp
     src/wifi_hotspot.cpp
-    src/wb_link_helper.cpp
-    src/wifi_command_helper.cpp
-    src/wifi_card.cpp
-    src/wb_link_manager.cpp
     src/networking_settings.cpp
-    src/wb_link_settings.cpp
     src/wifi_client.cpp
     src/microhard_link.cpp
     src/ethernet_link.cpp
@@ -328,14 +306,7 @@ target_link_libraries(OHDInterfaceLib PUBLIC Poco::Foundation Poco::Net)
 target_link_libraries(OHDInterfaceLib PUBLIC OHDCommonLib)
 target_link_libraries(OHDInterfaceLib PUBLIC ${CMAKE_DL_LIBS})
 
-# needed to set wifi cards to monitor mode and more
-# include(cmake/FindLibNL.cmake)
-# target_include_directories(OHDInterfaceLib PRIVATE ${LibNL_INCLUDE_DIR})
-# target_link_libraries(OHDInterfaceLib PRIVATE ${LibNL_LIBRARIES})
-
 target_include_directories(OHDInterfaceLib PUBLIC inc/)
-target_link_libraries(OHDInterfaceLib PUBLIC ${WB_TARGET_LINK_LIBRARIES})
-# target_include_directories(OHDInterfaceLib PUBLIC ${WB_INCLUDE_DIRECTORIES})
 
 # For some reason, otherwise pi complains about threads
 find_package(Threads REQUIRED)
@@ -355,15 +326,6 @@ target_link_libraries(test_ethernet_listener OHDInterfaceLib)
 add_executable(test_wifi_hotspot test/test_wifi_hotspot.cpp)
 target_link_libraries(test_wifi_hotspot OHDInterfaceLib)
 
-add_executable(test_wifi_commands test/test_wifi_commands.cpp)
-target_link_libraries(test_wifi_commands OHDInterfaceLib)
-
-add_executable(test_wifi_set_channel test/test_wifi_set_channel.cpp)
-target_link_libraries(test_wifi_set_channel OHDInterfaceLib)
-
-add_executable(test_wb_auto_rate EXCLUDE_FROM_ALL test/test_wb_auto_rate.cpp)
-add_executable(test_wb_link_rate_helper test/test_wb_link_rate_helper.cpp)
-target_link_libraries(test_wb_link_rate_helper OHDInterfaceLib)
 
 add_executable(test_multi_link test/test_multi_link.cpp)
 target_link_libraries(test_multi_link OHDInterfaceLib)
@@ -372,9 +334,6 @@ add_executable(test_microhard_config test/test_microhard_config.cpp)
 target_link_libraries(test_microhard_config OHDInterfaceLib)
 target_compile_options(test_microhard_config PRIVATE -UNDEBUG)
 
-add_executable(test_wifi_card_recovery test/test_wifi_card_recovery.cpp)
-target_link_libraries(test_wifi_card_recovery OHDInterfaceLib)
-target_compile_options(test_wifi_card_recovery PRIVATE -UNDEBUG)
 
 # The production OpenHD executable supplies these platform paths at its top
 # level. Standalone interface tests need the same implementation themselves.
@@ -383,12 +342,8 @@ set(OPENHD_INTERFACE_TEST_TARGETS
     test_usb_tether_listener
     test_ethernet_listener
     test_wifi_hotspot
-    test_wifi_commands
-    test_wifi_set_channel
-    test_wb_link_rate_helper
     test_multi_link
-    test_microhard_config
-    test_wifi_card_recovery)
+    test_microhard_config)
 foreach(test_target IN LISTS OPENHD_INTERFACE_TEST_TARGETS)
     target_sources(${test_target} PRIVATE ../ohd_common/src/config_paths.cpp)
 endforeach()
@@ -399,27 +354,14 @@ target_include_directories(test_ethernet_metrics PRIVATE inc ../ohd_common/inc)
 target_link_libraries(test_ethernet_metrics PRIVATE Threads::Threads)
 target_compile_options(test_ethernet_metrics PRIVATE -UNDEBUG)
 
-add_executable(test_wb_video_latency test/test_wb_video_latency.cpp)
-target_include_directories(test_wb_video_latency PRIVATE ../ohd_common/inc)
-target_link_libraries(test_wb_video_latency PRIVATE Threads::Threads)
-target_compile_options(test_wb_video_latency PRIVATE -UNDEBUG)
-add_test(NAME test_wb_video_latency COMMAND test_wb_video_latency)
+add_executable(test_video_latency test/test_video_latency.cpp)
+target_include_directories(test_video_latency PRIVATE ../ohd_common/inc)
+target_link_libraries(test_video_latency PRIVATE Threads::Threads)
+target_compile_options(test_video_latency PRIVATE -UNDEBUG)
+add_test(NAME test_video_latency COMMAND test_video_latency)
 
-add_executable(test_channel_switch_announcement_guard test/test_channel_switch_announcement_guard.cpp)
-target_include_directories(test_channel_switch_announcement_guard PRIVATE inc)
-target_compile_options(test_channel_switch_announcement_guard PRIVATE -UNDEBUG)
-add_test(NAME test_channel_switch_announcement_guard COMMAND test_channel_switch_announcement_guard)
 
-add_executable(test_rc_range_mapping test/test_rc_range_mapping.cpp)
-target_include_directories(test_rc_range_mapping PRIVATE inc)
-target_compile_options(test_rc_range_mapping PRIVATE -UNDEBUG)
-add_test(NAME test_rc_range_mapping COMMAND test_rc_range_mapping)
 
-add_executable(test_rc_profile_persistence test/test_rc_profile_persistence.cpp)
-target_link_libraries(test_rc_profile_persistence PRIVATE OHDInterfaceLib)
-target_sources(test_rc_profile_persistence PRIVATE ../ohd_common/src/config_paths.cpp)
-target_compile_options(test_rc_profile_persistence PRIVATE -UNDEBUG)
-add_test(NAME test_rc_profile_persistence COMMAND test_rc_profile_persistence)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(video_crypto_test_plugin MODULE EXCLUDE_FROM_ALL test/video_crypto_test_plugin.cpp)
@@ -456,3 +398,8 @@ if(PkgConfig_FOUND)
         target_link_libraries(wave_camera PRIVATE OHDInterfaceLib PkgConfig::WAVE_GST)
     endif()
 endif()
+
+add_executable(test_wave_profile test/test_wave_profile.cpp)
+target_include_directories(test_wave_profile PRIVATE inc)
+target_compile_options(test_wave_profile PRIVATE -UNDEBUG)
+add_test(NAME test_wave_profile COMMAND test_wave_profile)

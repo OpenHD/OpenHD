@@ -598,15 +598,8 @@ std::optional<SysutilSettings> request_sysutil_settings(
 
   settings.wifi_enable_autodetect =
       read_bool("wifi_enable_autodetect", settings.wifi_enable_autodetect);
-  settings.wifi_wb_link_cards =
-      read_string("wifi_wb_link_cards", settings.wifi_wb_link_cards);
   settings.wifi_hotspot_card =
       read_string("wifi_hotspot_card", settings.wifi_hotspot_card);
-  settings.wifi_monitor_card_emulate = read_bool(
-      "wifi_monitor_card_emulate", settings.wifi_monitor_card_emulate);
-  settings.wifi_force_no_link_but_hotspot =
-      read_bool("wifi_force_no_link_but_hotspot",
-                settings.wifi_force_no_link_but_hotspot);
   settings.wifi_local_network_enable = read_bool(
       "wifi_local_network_enable", settings.wifi_local_network_enable);
   settings.wifi_local_network_ssid =

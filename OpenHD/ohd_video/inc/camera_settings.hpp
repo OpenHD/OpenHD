@@ -162,7 +162,7 @@ struct CameraSettings {
   int h26x_bitrate_kbits = DEFAULT_BITRATE_KBITS;
   // Interval (in frames) between I frames. -1 = automatic, 0 = single-keyframe
   // , else positive values up to 2147483647 note that with 0 and/or sometimes
-  // -1, you can create issues like no decoded image at all, since wifibroadcast
+  // -1, you can create issues like no decoded image at all, since Wave
   // relies on keyframes in regular intervals. Also, some camera(s) might use a
   // different mapping in regard to the keyframe interval than what's defined
   // here, supporting them needs different setting validation methods. only

@@ -36,7 +36,7 @@ int main(int argc, char *argv[]) {
   wifiCard.mac = "e4:5f:01:b0:55:92";
 
   OHDProfile profile{true, "none"};
-  WifiHotspot wifiHotspot{profile, wifiCard, openhd::WifiSpace::G2_4};
+  WifiHotspot wifiHotspot{profile, wifiCard};
   OHDUtil::keep_alive_until_sigterm();
   openhd::log::get_default()->debug("test end");
   return 0;

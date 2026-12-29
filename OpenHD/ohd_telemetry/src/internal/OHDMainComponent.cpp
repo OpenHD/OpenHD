@@ -25,7 +25,7 @@
 #include "OHDMainComponent.h"
 #include "ohd_wire.h"
 
-#include "wb_video_latency.h"
+#include "video_latency.h"
 
 #include <array>
 #include <iostream>
@@ -44,7 +44,8 @@
 
 namespace {
 uint8_t link_usage_id(const std::string& name) {
-  if (name == "WIFIBROADCAST") return 1;
+  // Preserve the Wi-Fi slot in the MAVLink usage report.
+  if (name == "WAVE") return 1;
   if (name == "ETHERNET") return 2;
   if (name == "UART") return 3;
   if (name == "MICROHARD") return 4;
@@ -144,7 +145,7 @@ std::vector<MavlinkMessage> OHDMainComponent::generate_mavlink_messages() {
     const auto now = get_time_microseconds();
     for (int stream = 0; stream < 2; ++stream) {
       if (const auto timing =
-              openhd::wb_latency::ReceiverTiming::instance().sample(stream, now)) {
+              openhd::video_latency::ReceiverTiming::instance().sample(stream, now)) {
         char text[50]{};
         std::snprintf(text, sizeof(text), "OHDRF%d %lld %lld", stream,
                       static_cast<long long>(timing->delay_us),
@@ -179,31 +180,6 @@ std::vector<MavlinkMessage> OHDMainComponent::process_mavlink_messages(
           process_command_self(command, msg.m.sysid, msg.m.compid, ret);
         }
         // TODO have an ack response.
-      } break;
-      case MAVLINK_MSG_ID_OPENHD_WIFBROADCAST_RADIO_SETTINGS: {
-        mavlink_openhd_wifbroadcast_radio_settings_t radio_settings;
-        mavlink_msg_openhd_wifbroadcast_radio_settings_decode(
-            &msg.m, &radio_settings);
-        const bool target_matches =
-            radio_settings.target_system == m_sys_id &&
-            (radio_settings.target_component == 0 ||
-             radio_settings.target_component == m_comp_id);
-        if (target_matches &&
-            openhd::LinkActionHandler::instance()
-                .wb_cmd_apply_radio_settings) {
-          openhd::LinkActionHandler::RadioSettingsParam param{};
-          param.enable_rc_openhd_control =
-              radio_settings.enable_rc_openhd_control != 0;
-          param.mcs_via_rc_channel = radio_settings.mcs_via_rc_channel;
-          param.bw_via_rc_channel = radio_settings.bw_via_rc_channel;
-          param.tx_mode_via_rc_channel =
-              radio_settings.tx_mode_via_rc_channel;
-          const bool success =
-              openhd::LinkActionHandler::instance()
-                  .wb_cmd_apply_radio_settings(param);
-          m_console->debug("OPENHD_WIFBROADCAST_RADIO_SETTINGS result: {}",
-                           success);
-        }
       } break;
       case MAVLINK_MSG_ID_GLOBAL_POSITION_INT: {
         // Writes last known position to file(s) for crash recovery
@@ -292,14 +268,6 @@ std::vector<MavlinkMessage> OHDMainComponent::generate_mav_wb_stats() {
         openhd::LinkStatisticsHelper::
             pack_mavlink_openhd_wifbroadcast_gnd_operating_mode(
                 m_sys_id, m_comp_id, latest_stats.gnd_operating_mode));
-    if (openhd::LinkActionHandler::instance().wb_get_supported_channels !=
-        nullptr) {
-      auto channels =
-          openhd::LinkActionHandler::instance().wb_get_supported_channels();
-      ret.push_back(openhd::LinkStatisticsHelper::
-                        generate_msg_openhd_wifibroadcast_supported_channels(
-                            m_sys_id, m_comp_id, channels));
-    }
     auto progress_y =
         openhd::LinkActionHandler::instance().get_scan_channels_progress();
     for (auto& progress : progress_y) {
@@ -419,38 +387,6 @@ static mavlink_message_t create_mavlink_log_message(
   std::memcpy(&mavlink_statustext.text, msg.message, 50);
   mavlink_msg_statustext_encode(sys_id, comp_id, &ret, &mavlink_statustext);
   return ret;
-}
-
-static uint32_t parse_scan_channel_widths_param(float param2) {
-  const int raw = static_cast<int>(param2);
-  const uint32_t bit5 = openhd::LinkActionHandler::scan_channel_width_bit(5);
-  const uint32_t bit10 = openhd::LinkActionHandler::scan_channel_width_bit(10);
-  const uint32_t bit20 = openhd::LinkActionHandler::scan_channel_width_bit(20);
-  const uint32_t bit40 = openhd::LinkActionHandler::scan_channel_width_bit(40);
-  const uint32_t bit80 = openhd::LinkActionHandler::scan_channel_width_bit(80);
-  const uint32_t allowed = bit5 | bit10 | bit20 | bit40 | bit80;
-  if (raw <= 0) {
-    return bit20;
-  }
-  if (raw == 1) {
-    // Legacy: "1 bandwidth" meant 20 MHz only.
-    return bit20;
-  }
-  if (raw == 2) {
-    // Legacy: "2 bandwidths" meant 20 + 40 MHz.
-    return bit20 | bit40;
-  }
-  if (raw == 5 || raw == 10 || raw == 20 || raw == 40 || raw == 80) {
-    return openhd::LinkActionHandler::scan_channel_width_bit(raw);
-  }
-  // Allow passing an explicit bitmask (future-proof).
-  if (raw > 0 && raw <= 0x1F) {
-    const uint32_t mask = static_cast<uint32_t>(raw) & allowed;
-    if (mask != 0) {
-      return mask;
-    }
-  }
-  return bit20;
 }
 
 std::vector<MavlinkMessage> OHDMainComponent::generateLogMessages() {
@@ -865,21 +801,6 @@ void OHDMainComponent::process_command_self(
     if (requested_message_id == MAVLINK_MSG_ID_OPENHD_VERSION_MESSAGE) {
       m_console->info("Sent OpenHD version");
       message_buffer.push_back(generate_ohd_version());
-    } else if (requested_message_id ==
-               MAVLINK_MSG_ID_OPENHD_WIFBROADCAST_SUPPORTED_CHANNELS) {
-      m_console->debug("Supported channels requested");
-      if (openhd::LinkActionHandler::instance().wb_get_supported_channels !=
-          nullptr) {
-        auto channels =
-            openhd::LinkActionHandler::instance().wb_get_supported_channels();
-        message_buffer.push_back(
-            openhd::LinkStatisticsHelper::
-                generate_msg_openhd_wifibroadcast_supported_channels(
-                    m_sys_id, m_comp_id, channels));
-        m_console->info("Sent supported channels");
-      } else {
-        m_console->warn("Cannot get channels from wb (no handler");
-      }
     } else if (requested_message_id == MAVLINK_MSG_ID_STORAGE_INFORMATION &&
                RUNS_ON_AIR) {
       const auto storage = generate_storage_information();
@@ -945,47 +866,11 @@ void OHDMainComponent::process_command_self(
             MAV_RESULT_DENIED));
       }
     }
-  } else if (command.command == MAV_CMD_OPENHD_INITIATE_CHANNEL_SEARCH) {
-    if (RUNS_ON_AIR) {
-      m_console->debug("Scan channels is only a feature for ground unit");
-      return;
-    } else {
-      const auto channels_to_scan = static_cast<uint32_t>(command.param1);
-      const auto channel_widths_mask =
-          parse_scan_channel_widths_param(command.param2);
-      m_console->debug("MAV_CMD_OPENHD_INITIATE_CHANNEL_SEARCH {}",
-                       channels_to_scan);
-      bool success = false;
-      if ((channels_to_scan == 0 || channels_to_scan == 1 ||
-           channels_to_scan == 2) &&
-          (command.param3 == 0.0f || command.param3 == 1.0f)) {
-        if (openhd::LinkActionHandler::instance().wb_cmd_scan_channels) {
-          openhd::LinkActionHandler::ScanChannelsParam scanChannelsParam{};
-          scanChannelsParam.channels_to_scan = channels_to_scan;
-          scanChannelsParam.channel_widths_mask = channel_widths_mask;
-          if (command.param2 == 10.0f || command.param2 == 20.0f ||
-              command.param2 == 40.0f) {
-            scanChannelsParam.required_air_width_mhz = static_cast<int>(command.param2);
-          }
-          scanChannelsParam.use_nexmon = command.param3 == 1.0f;
-          success = openhd::LinkActionHandler::instance().wb_cmd_scan_channels(
-              scanChannelsParam);
-        }
-        m_console->debug("MAV_CMD_OPENHD_INITIATE_CHANNEL_SEARCH result: {}",
-                         success);
-      }
-      message_buffer.push_back(
-          ack_command(source_sys_id, source_comp_id, command.command, success));
-    }
-  } else if (command.command == MAV_CMD_OPENHD_INITIATE_CHANNEL_ANALYZE) {
-    const auto callback=openhd::LinkActionHandler::instance().wb_cmd_analyze_channels;
-    const bool valid=std::isfinite(command.param1) && command.param1>=0 && command.param1<=2 && std::floor(command.param1)==command.param1;
-    // param2: 0 quick (legacy default), 1 medium, 2 detailed.
-    const bool valid_profile=std::isfinite(command.param2) && command.param2>=0 && command.param2<=2 && std::floor(command.param2)==command.param2;
-    const int channels_to_scan=valid ? static_cast<int>(command.param1) : -1;
-    const int scan_profile=valid_profile ? static_cast<int>(command.param2) : -1;
-    const bool success=valid && valid_profile && callback && callback(channels_to_scan, scan_profile);
-    message_buffer.push_back(ack_command(source_sys_id,source_comp_id,command.command,success));
+  } else if (command.command == MAV_CMD_OPENHD_INITIATE_CHANNEL_SEARCH ||
+             command.command == MAV_CMD_OPENHD_INITIATE_CHANNEL_ANALYZE) {
+    // Wave radio configuration is owned by the service profile.
+    message_buffer.push_back(ack_command(source_sys_id, source_comp_id,
+                                         command.command, false));
   } else {
     m_console->debug("Unknown command {}", command.command);
   }
@@ -1019,6 +904,6 @@ void OHDMainComponent::handle_timesync_response_self(
   auto echoed = tsync.ts1;
   if (echoed <= 0 ||
       !m_last_timesync_out_ns.compare_exchange_strong(echoed, 0)) return;
-  openhd::wb_latency::ReceiverTiming::instance().clock_response(
+  openhd::video_latency::ReceiverTiming::instance().clock_response(
       tsync.ts1 / 1000, tsync.tc1 / 1000, get_time_microseconds());
 }

@@ -7,7 +7,7 @@ for changing settings.
 ### Endpoints
 An endpoint (under src/endpoints) receives and/ or transmits a continuous mavlink data stream. We have:
 1) serial - the uart connection FC<->[AIR UNIT] and [GND UNIT] -> Tracker
-2) wifibroadcast - for transmission of telemetry data via the wifibroadcast link (provided by ohd_interface)
+2) Wave - for transmission of telemetry data via the Wave link (provided by ohd_interface)
 3) udp - the connection openhd <-> qopenhd on the ground unit, preferred
 4) tcp - for creating a mavlink server on the ground / air, can also be used by GCS, not preferred but
    usefully in some networking situations.
@@ -35,7 +35,7 @@ continue to use the configured path or role alias.
   - **OpenHD telemetry UART (RX/TX):** mirror the air-side parameters (`OHD_UART_EN`, `OHD_UART_TLM`,
     `OHD_UART_BAUD`, `OHD_UART_FLW`, plus the three `UART_PRI_*` settings) so both sides can be aligned from a GCS.
 
-UART telemetry frames are de-duplicated against traffic that already arrived via wifibroadcast using
+UART telemetry frames are de-duplicated against traffic that already arrived via Wave using
 `sysid/compid/msgid/seq` so consumers do not see duplicate MAVLink messages when multiple links are active.
 
 ## OHDMainComponent (Component)
@@ -62,7 +62,7 @@ in an IDE.
 
 Transmission / receiving of telemetry data from the air/ground unit is separated from this module.
 We just forward / get the telemetry data from the telemetry data handle provided by ohd_interface (in the end, the data is sent/received
-via wifibroadcast). Note that this connection is lossy - we use the features provided by mavlink to ensure re-transmissions if needed.
+via Wave). Note that this connection is lossy - we use the features provided by mavlink to ensure re-transmissions if needed.
 
 ## Routing
 

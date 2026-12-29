@@ -114,7 +114,7 @@ static int rtp_h265_pack_fu(struct rtp_encode_h265_t *packer, const uint8_t* ptr
 	bytes -= 2;
 	assert(bytes > 0);
 
-	// WiFiBroadcast sizes each parity packet to the largest fragment in
+	// Block FEC may pad each parity packet to the largest fragment in
 	// its block. Balance the same number of FUs to avoid a short tail
 	// followed by full-MTU parity on a small picture.
 	const int capacity = packer->size - RTP_FIXED_HEADER - N_FU_HEADER;

@@ -76,7 +76,7 @@ void openhd::RTPHelper::feed_multiple_nalu(const uint8_t* data, int data_len,
   collect_nalus(data, data_len, include_recovery_point);
   if (!m_access_unit_data.empty()) {
     // All slices and repeated configuration belong to one picture: one RTP
-    // timestamp, one final marker, and one wifibroadcast queue item.
+    // timestamp, one final marker, and one Wave queue item.
     feed_nalu(m_access_unit_data.data(), static_cast<int>(m_access_unit_data.size()));
   }
 }

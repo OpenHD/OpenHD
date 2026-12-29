@@ -108,7 +108,6 @@ class BudgetRouter {
 };
 inline Transport transport_for(const std::string& name) {
   if (name == "WAVE") return Transport::Wave;
-  if (name == "WIFIBROADCAST") return Transport::WiFiBroadcast;
   if (name == "ETHERNET") return Transport::Ethernet;
   if (name == "MICROHARD") return Transport::Microhard;
   if (name == "ARTOSYN") return Transport::Artosyn;
@@ -118,7 +117,6 @@ inline Transport transport_for(const std::string& name) {
 inline const char* transport_name(Transport transport) {
   switch (transport) {
     case Transport::Wave: return "WAVE";
-    case Transport::WiFiBroadcast: return "WIFIBROADCAST";
     case Transport::Ethernet: return "ETHERNET";
     case Transport::Microhard: return "MICROHARD";
     case Transport::Artosyn: return "ARTOSYN";

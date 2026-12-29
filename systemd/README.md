@@ -3,12 +3,6 @@
     Started by openhd if custom unmanaged camera(s) are selected via sysutils hardware settings
 3) crash dump capture service: stores previous boot logs in /Config/openhd/logs for debugging
 
-On standard Linux packages, SysUtils handles the `0bda:1a2b` Realtek switch
-when its socket is listening. OpenHD's fallback helper handles other supported
-ZeroCD IDs and can also handle `0bda:1a2b` on standalone installs. If OpenHD
-sees a Realtek ZeroCD device and has no usable Wi-Fi radio, it allows up to
-100 seconds for discovery to finish, including USB re-enumeration.
-
 Optional Pi 4 ZeroCD recovery: `openhd-zerocd-recovery.timer` runs
    `scripts/openhd-zerocd-recovery.py` every 15 seconds. Install the script in
    `/usr/local/sbin/` and both recovery units in `/etc/systemd/system/`, then run
@@ -44,10 +38,14 @@ Optional Pi 4 ZeroCD recovery: `openhd-zerocd-recovery.timer` runs
    another persistent build directory. No runtime configuration or build step
    depends on `/tmp`.
 
-## Optional Linux Wave profile
+## OpenHD 4.0 Linux Wave profile
 
-On standard Linux Air and Ground images, the package stages two systemd
-services and an opt-in drop-in for openhd.service. Install compatible
+Standard armhf and arm64 packages install both units and the Wave drop-in.
+Set OPENHD_WAVE_ONLY=1 to select this package profile explicitly. It omits
+the Python Fleet setup, NPU and ZeroCD helpers. Build tooling and test
+fixtures can run on a separate machine. OPENHD_WAVE_ONLY=0 stages the units
+without enabling the drop-in for non-radio and vendor configurations.
+Neither profile includes the legacy broadcast library. Install compatible
 standalone executables in /usr/local/bin (devourerd with RAD1 support and
 openhd-wave with WAVE/2), the provider and a matching device certificate
 separately. The OpenHD package contains no provider or USB daemon binary.
@@ -61,7 +59,8 @@ single-card Ground. The example is a shielded lab configuration. Offset
 sets the bandwidth. Manual operation is the default. Set an Air ceiling
 only for SmartLink. No camera or encoder is required on Ground.
 
-After configuring both stations, enable the profile on each image.
+Provision the role and credentials before the first start. The drop-in
+installation below is only needed if the image did not install it already.
 
 ```sh
 install -D -m 0644 /usr/share/openhd/wave/40-wave.conf /etc/systemd/system/openhd.service.d/40-wave.conf
@@ -70,17 +69,18 @@ systemctl restart openhd.service
 systemctl status openhd-devourer openhd-wave openhd
 ```
 
-The startup program replaces itself with each executable. It checks Linux
-abstract listeners without opening a radio session. OpenHD and Wave run
+systemd executes all three binaries directly. Both daemons send READY=1
+on NOTIFY_SOCKET after opening their listeners. The protected peer
+handshake starts when OpenHD attaches. OpenHD and Wave run
 under the same UID. Devourer owns USB. Each service runs in its own cgroup.
 Stopping OpenHD stops both dependencies. A lost IPC session causes OpenHD
 to exit so systemd can reopen fresh rings. An absent provider, missing
 peer or incompatible service prevents protected startup. There is no
-automatic fallback. To switch back, stop openhd.service, remove only the
-40-wave.conf drop-in, reload systemd and start openhd.service.
+automatic fallback. Removing the drop-in disables Wave and permits separate
+IP or vendor transports. Images upgrading from the Python starter must
+replace the old drop-in and update both daemons together.
 
-Run `python3 systemd/test_wave_start.py` for configuration and readiness
-checks. For a shielded video test, build the optional wave_camera target
+Build and run the C++ test_wave_profile target to check profile validation. For a shielded video test, build the optional wave_camera target
 with gstreamer-app-1.0 development files. Invoke it with the Wave socket
 name, role, fixed kbit/s and duration in seconds. Air uses /dev/video0 and
 Rockchip MPP by default. The optional final --test-pattern argument uses

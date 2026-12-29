@@ -40,7 +40,7 @@ OPENHD_SUBDIR = OpenHD
 OPENHD_INSTALL_TARGET = YES
 
 # List of dependencies that must be built before OpenHD
-OPENHD_DEPENDENCIES = poco libsodium gstreamer1 gst1-plugins-base libpcap host-pkgconf
+OPENHD_DEPENDENCIES = poco gstreamer1 gst1-plugins-base host-pkgconf
 
 # Additional configuration options for the CMake build
 OPENHD_CONF_OPTS = \

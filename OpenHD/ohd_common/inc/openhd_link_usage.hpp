@@ -93,7 +93,7 @@ class Registry {
       const bool ethernet_metrics_fresh = name == "ETHERNET" &&
           counter.metrics_time != std::chrono::steady_clock::time_point{} &&
           now - counter.metrics_time < std::chrono::seconds(3);
-      if (name != "WIFIBROADCAST" && !ethernet_metrics_fresh &&
+      if (!ethernet_metrics_fresh &&
           (counter.last_activity == std::chrono::steady_clock::time_point{} ||
            now - counter.last_activity > std::chrono::seconds(3))) {
         counter.last_sample = now;

@@ -715,7 +715,7 @@ void EthernetLink::ground_discovery_loop(int socket_fd) {
 
 void EthernetLink::transmit_telemetry_data(TelemetryTxPacket packet) {
   // Send one logical telemetry datagram. n_injections is a raw-radio
-  // reliability hint for wifibroadcast; duplicating it on a healthy IP link
+  // reliability hint for Wave; duplicating it on a healthy IP link
   // would only create avoidable UDP/MAVLink duplicates.
   std::shared_ptr<openhd::UDPForwarder> telemetry_tx;
   {
@@ -920,8 +920,6 @@ void EthernetLink::update_link_stats() {
   m_last_stats_rx_tele_bytes = rx_tele_bytes;
   m_last_stats_rx_tele_packets = rx_tele_packets;
 
-  // Ethernet metrics above are independent of the WB compatibility snapshot.
-  if (openhd::LinkActionHandler::instance().wb_get_supported_channels != nullptr) return;
 
   openhd::link_statistics::StatsAirGround stats{};
   stats.is_air = m_profile.is_air;

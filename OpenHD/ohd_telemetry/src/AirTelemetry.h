@@ -39,7 +39,7 @@
 //
 #include "AirTelemetrySettings.h"
 #include "endpoints/TCPEndpoint.h"
-#include "endpoints/WBEndpoint.h"
+#include "endpoints/LinkEndpoint.h"
 #include "gpio_control/RaspberryPiGPIOControl.h"
 #include "mavsdk_temporary/XMavlinkParamProvider.h"
 #include "rc/SbusOutput.h"
@@ -121,7 +121,7 @@ class AirTelemetry : public MavlinkSystem {
   std::unique_ptr<SerialEndpointManager> m_fc_serial;
   std::unique_ptr<SerialEndpointManager> m_openhd_uart_serial;
   // send/receive data via wb
-  std::unique_ptr<WBEndpoint> m_wb_endpoint;
+  std::unique_ptr<LinkEndpoint> m_link_endpoint;
   // shared because we also push it onto our components list
   std::shared_ptr<OHDMainComponent> m_ohd_main_component;
   UartDeduplicator m_uart_deduplicator;

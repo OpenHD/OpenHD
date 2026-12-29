@@ -21,18 +21,18 @@
  * © OpenHD, All Rights Reserved.
  ******************************************************************************/
 
-#ifndef OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_WBENDPOINT_H_
-#define OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_WBENDPOINT_H_
+#ifndef OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_LINKENDPOINT_H_
+#define OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_LINKENDPOINT_H_
 
 #include "MEndpoint.h"
 #include "openhd_link.hpp"
 
 // Abstraction for sending / receiving data on/from the link between air and
 // ground unit
-class WBEndpoint : public MEndpoint {
+class LinkEndpoint : public MEndpoint {
  public:
-  explicit WBEndpoint(std::shared_ptr<OHDLink> link, std::string TAG);
-  ~WBEndpoint();
+  explicit LinkEndpoint(std::shared_ptr<OHDLink> link, std::string TAG);
+  ~LinkEndpoint();
 
  private:
   std::shared_ptr<OHDLink> m_link_handle;
@@ -40,4 +40,4 @@ class WBEndpoint : public MEndpoint {
   std::mutex m_send_messages_mutex;
 };
 
-#endif  // OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_WBENDPOINT_H_
+#endif  // OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_LINKENDPOINT_H_

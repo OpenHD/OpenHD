@@ -5,22 +5,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
-option(OPENHD_ENABLE_GUI "Build the in-process Qt touchscreen GUI" OFF)
-option(OPENHD_PORTABLE_GROUND "Build the portable Devourer ground backend" ${WIN32})
-if(OPENHD_ENABLE_GUI)
-    enable_testing()
-    add_subdirectory(wifi_test)
-    add_subdirectory(gui)
-endif()
-
-if(OPENHD_PORTABLE_GROUND)
-    enable_testing()
-    add_subdirectory(platform/ground)
-    return()
-endif()
-if(WIN32)
-    message(FATAL_ERROR "Windows requires OPENHD_PORTABLE_GROUND=ON")
-endif()
 
 # Allows to explicitly disable air support - removes a few dependencies
 option(ENABLE_AIR "Enable air support" ON)
@@ -44,9 +28,6 @@ endif ()
 # Add subdirectories for libraries
 add_subdirectory(ohd_common EXCLUDE_FROM_ALL)
 add_subdirectory(ohd_interface EXCLUDE_FROM_ALL)
-# EXCLUDE_FROM_ALL also excludes subdirectory install rules. Register the
-# on-demand Pi scout bundle here so normal installs and Debian staging include it.
-include(ohd_interface/nexmon/install.cmake)
 add_subdirectory(ohd_telemetry EXCLUDE_FROM_ALL)
 add_subdirectory(ohd_video EXCLUDE_FROM_ALL)
 
@@ -66,9 +47,6 @@ endif()
 
 # Link the libraries
 target_link_libraries(openhd PRIVATE OHDInterfaceLib OHDVideoLib OHDTelemetryLib OHDCommonLib)
-if(OPENHD_ENABLE_GUI)
-    target_link_libraries(openhd PRIVATE openhd_gui)
-endif()
 
 # Check if libatomic is needed and available
 include(CheckLibraryExists)
@@ -80,7 +58,6 @@ endif()
 
 # Install the OpenHD executable
 install(TARGETS openhd DESTINATION bin)
-install(PROGRAMS scripts/openhd-wb-ota.py DESTINATION bin RENAME openhd-wb-ota)
 install(FILES settings/generated/catalog.json
               settings/generated/platforms.json
               settings/generated/imagewriter-settings.json

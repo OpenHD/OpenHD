@@ -43,7 +43,6 @@ test -s "$output/root/usr/lib/librockit.so"
 test -s "$output/root/usr/lib/librkaiq.so"
 export SYSUTILS_COMMIT="$(git -C "$sysutils" rev-parse HEAD)"
 export OPENHD_COMMIT="$(git -C "$repo" rev-parse HEAD)"
-export DEVOURER_COMMIT="$(git -C "$repo" rev-parse HEAD:OpenHD/ohd_interface/lib/devourer)"
 /usr/bin/python3 - "$output" <<'PY'
 import hashlib,json,os,pathlib
 p=pathlib.Path(__import__('sys').argv[1]); root=p/'root'
@@ -51,7 +50,7 @@ manifest=dict(schema=1,platform='luckfox-pico',architecture='armhf',
  video_backend='native-pico-mpi',gstreamer=False,
  sdk_sha256=os.environ['LUCKFOX_SDK_SHA256'],
  sdk_buildroot_commit=os.environ['LUCKFOX_SDK_BUILDROOT_COMMIT'],
- source_commits={n:os.environ[n.upper()+'_COMMIT'] for n in ('openhd','sysutils','devourer')},
+ source_commits={n:os.environ[n.upper()+'_COMMIT'] for n in ('openhd','sysutils')},
  files={str(f.relative_to(root)):hashlib.sha256(f.read_bytes()).hexdigest()
         for f in sorted(root.rglob('*')) if f.is_file()})
 (p/'applications.json').write_text(json.dumps(manifest,indent=2)+'\n')

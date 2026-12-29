@@ -133,10 +133,10 @@ std::size_t PluginManager::load_plugins(
     const char* symbol_error = dlerror();
     if (symbol_error || !get_descriptor) {
       // Crypto providers share the plugin directory but have a dedicated ABI
-      // and are consumed directly by wifibroadcast's packet hot path.
+      // and are consumed directly by Wave's packet hot path.
       dlerror();
       if (dlsym(library, "openhd_crypto_get_provider") != nullptr) {
-        logger->debug("Leaving crypto provider {} for wifibroadcast",
+        logger->debug("Leaving crypto provider {} for Wave",
                       path.string());
         dlclose(library);
         continue;

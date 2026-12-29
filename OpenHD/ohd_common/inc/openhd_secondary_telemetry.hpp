@@ -10,7 +10,7 @@
 namespace openhd {
 
 // Process-local health registry for telemetry transports which remain usable
-// while the wifibroadcast radios are changing channel. A configured transport
+// while the Wave radios are changing channel. A configured transport
 // is not considered live until traffic has actually been received from its
 // peer recently.
 class SecondaryTelemetryStatus {

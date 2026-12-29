@@ -35,8 +35,8 @@ SET(sources
     "src/endpoints/SerialPortDiscovery.h"
     "src/endpoints/UDPEndpoint.cpp"
     "src/endpoints/UDPEndpoint.h"
-    "src/endpoints/WBEndpoint.cpp"
-    "src/endpoints/WBEndpoint.h"
+    "src/endpoints/LinkEndpoint.cpp"
+    "src/endpoints/LinkEndpoint.h"
 
     "src/internal/LogCustomOHDMessages.hpp"
     "src/internal/OHDLinkStatisticsHelper.h"

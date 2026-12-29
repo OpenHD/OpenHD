@@ -25,13 +25,12 @@
 
 #include <cctype>
 #include <iostream>
-#include <optional>
 
 #include "openhd_sock.h"
 #include "openhd_util.h"
 
 namespace {
-std::optional<bool> g_wifi_monitor_emulate_override;
+bool g_skip_sysutils = false;
 
 std::vector<std::string> split_list(std::string value) {
   if (value.empty()) {
@@ -60,7 +59,7 @@ static openhd::Config load_or_default() {
   openhd::Config ret{};
   const auto sysutil_settings = openhd::request_sysutil_settings();
   if (!sysutil_settings.has_value()) {
-    if (!g_wifi_monitor_emulate_override.value_or(false)) {
+    if (!g_skip_sysutils) {
       std::cerr << "WARN: sysutils settings unavailable, using defaults"
                 << std::endl;
     }
@@ -69,10 +68,7 @@ static openhd::Config load_or_default() {
 
   const auto& settings = sysutil_settings.value();
   ret.WIFI_ENABLE_AUTODETECT = settings.wifi_enable_autodetect;
-  ret.WIFI_WB_LINK_CARDS = split_list(settings.wifi_wb_link_cards);
   ret.WIFI_WIFI_HOTSPOT_CARD = settings.wifi_hotspot_card;
-  ret.WIFI_MONITOR_CARD_EMULATE = settings.wifi_monitor_card_emulate;
-  ret.WIFI_FORCE_NO_LINK_BUT_HOTSPOT = settings.wifi_force_no_link_but_hotspot;
   ret.WIFI_LOCAL_NETWORK_ENABLE = settings.wifi_local_network_enable;
   ret.WIFI_LOCAL_NETWORK_SSID = settings.wifi_local_network_ssid;
   ret.WIFI_LOCAL_NETWORK_PASSWORD = settings.wifi_local_network_password;
@@ -95,9 +91,6 @@ static openhd::Config load_or_default() {
   ret.MICROHARD_TELEMETRY_PORT = settings.microhard_telemetry_port;
   ret.GEN_ENABLE_LAST_KNOWN_POSITION = settings.gen_enable_last_known_position;
   ret.GEN_RF_METRICS_LEVEL = settings.gen_rf_metrics_level;
-  if (g_wifi_monitor_emulate_override.has_value()) {
-    ret.WIFI_MONITOR_CARD_EMULATE = g_wifi_monitor_emulate_override.value();
-  }
   return ret;
 }
 
@@ -106,13 +99,12 @@ openhd::Config openhd::load_config() {
   return config;
 }
 
-void openhd::set_wifi_monitor_card_emulate_override(
-    std::optional<bool> value) {
-  g_wifi_monitor_emulate_override = value;
+void openhd::set_skip_sysutils(bool value) {
+  g_skip_sysutils = value;
 }
 
-bool openhd::is_wifi_monitor_card_emulate_override_enabled() {
-  return g_wifi_monitor_emulate_override.value_or(false);
+bool openhd::skip_sysutils() {
+  return g_skip_sysutils;
 }
 
 void openhd::debug_config(const openhd::Config& config) {

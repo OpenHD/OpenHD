@@ -51,8 +51,7 @@ bash ./scripts/build_orqa_cross.sh /opt/orqa-sdk /tmp/build-openhd-orqa
 ```
 
 The builder sources `environment-setup-armv8a-poky-linux`, which sets
-`SDKTARGETSYSROOT` and the matching compiler tools. It also checks the Poco,
-libsodium, and gst-perf runtime ABIs against the controller image before
+`SDKTARGETSYSROOT` and the matching compiler tools. It also checks the Poco and gst-perf runtime ABIs against the controller image before
 producing the stripped `openhd` binary.
 
 The controller includes the modern `iw` tool but not the legacy `iwconfig`

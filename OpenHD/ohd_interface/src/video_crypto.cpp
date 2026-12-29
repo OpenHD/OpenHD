@@ -3,9 +3,6 @@
 #include <cstdlib>
 #include <string>
 
-#include <spdlog/spdlog.h>
-
-#include "openhd_spdlog.h"
 #include "openhd_util_filesystem.h"
 
 #ifdef __linux__
@@ -44,76 +41,4 @@ bool openhd::enterprise_multilink_allowed(bool is_air) {
   (void)is_air;
   return false;
 #endif
-}
-
-openhd::VideoCrypto::VideoCrypto(std::shared_ptr<spdlog::logger> logger)
-    : m_console(std::move(logger)) {}
-
-openhd::VideoCrypto::~VideoCrypto() {
-#ifdef __linux__
-  if (m_shutdown) {
-    m_shutdown();
-  }
-  if (m_handle) {
-    dlclose(m_handle);
-  }
-#endif
-}
-
-bool openhd::VideoCrypto::load(bool is_air) {
-#ifdef __linux__
-  if (m_handle != nullptr) {
-    return true;
-  }
-  const std::string path = video_crypto_path();
-  if (!OHDFilesystemUtil::exists(path)) {
-    m_console->debug("Video crypto library not found at {}", path);
-    return false;
-  }
-  void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (!handle) {
-    const char* error = dlerror();
-    m_console->error("Failed to load video crypto library: {}",
-                     error ? error : "unknown error");
-    return false;
-  }
-  const auto init =
-      reinterpret_cast<init_fn>(dlsym(handle, "openhd_video_crypto_init"));
-  const auto shutdown = reinterpret_cast<shutdown_fn>(
-      dlsym(handle, "openhd_video_crypto_shutdown"));
-  if (!init || !shutdown) {
-    m_console->error(
-        "Video crypto library missing required symbols "
-        "(openhd_video_crypto_init/openhd_video_crypto_shutdown)");
-    dlclose(handle);
-    return false;
-  }
-  const int rc = init(is_air ? 1 : 0);
-  if (rc != 0) {
-    m_console->error("Video crypto init failed with code {}", rc);
-    dlclose(handle);
-    return false;
-  }
-  m_handle = handle;
-  m_shutdown = shutdown;
-  m_get_wb_keypair = reinterpret_cast<get_wb_keypair_fn>(
-      dlsym(handle, "openhd_video_crypto_get_wb_keypair"));
-  m_loaded_path = path;
-  m_console->info("Loaded video crypto library {}", path);
-  return true;
-#else
-  (void)is_air;
-  return false;
-#endif
-}
-
-bool openhd::VideoCrypto::get_wb_keypair(uint8_t* out,
-                                         size_t out_len) const {
-  if (!m_get_wb_keypair) {
-    return false;
-  }
-  if (!out || out_len == 0) {
-    return false;
-  }
-  return m_get_wb_keypair(out, out_len) == 0;
 }

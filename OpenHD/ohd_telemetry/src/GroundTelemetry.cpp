@@ -156,12 +156,12 @@ GroundTelemetry::~GroundTelemetry() {
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
   // Each receiver may send through the other endpoints. Drain their
   // callbacks before destroying any destination, including tethered clients.
-  if (m_wb_endpoint) m_wb_endpoint->registerCallback(nullptr);
+  if (m_link_endpoint) m_link_endpoint->registerCallback(nullptr);
   if (m_gcs_endpoint) m_gcs_endpoint->registerCallback(nullptr);
   if (m_tcp_server) m_tcp_server->registerCallback(nullptr);
   if (m_openhd_uart_serial) m_openhd_uart_serial->disable();
   if (m_endpoint_tracker) m_endpoint_tracker->disable();
-  m_wb_endpoint.reset();
+  m_link_endpoint.reset();
   m_tcp_server.reset();
   m_gcs_endpoint.reset();
 }
@@ -228,7 +228,7 @@ void GroundTelemetry::on_messages_ground_station_clients(
       msg_generic.recommended_n_injections = 2;
     }
     // optimization: The telemetry link is quite lossy, here we help QOpenHD (or
-    // anybody else) on special message(s). WB link makes sure duplicates are
+    // anybody else) on special message(s). The link makes sure duplicates are
     // discarded
     if (msg_id == MAVLINK_MSG_ID_PARAM_EXT_SET  // Param protocol
         || msg_id == MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL ||
@@ -284,8 +284,8 @@ void GroundTelemetry::send_messages_air_unit(
   // transmit via wb / the abstract link we use for sending message(s) to the
   // air unit
   record_mavlink_messages(messages, "sent", "openhd_ground", "air_unit");
-  if (m_wb_endpoint) {
-    m_wb_endpoint->sendMessages(messages);
+  if (m_link_endpoint) {
+    m_link_endpoint->sendMessages(messages);
   }
   if (m_openhd_uart_serial) {
     const auto prioritized_messages = m_uart_prioritizer.sort_by_priority(
@@ -314,8 +314,8 @@ void GroundTelemetry::loop_infinite(bool& terminate,
       last_log = std::chrono::steady_clock::now();
       // m_console->debug("GroundTelemetry::loopInfinite()");
       //  for debugging, check if any of the endpoints is not alive
-      if (enableExtendedLogging && m_wb_endpoint) {
-        m_console->debug(m_wb_endpoint->createInfo());
+      if (enableExtendedLogging && m_link_endpoint) {
+        m_console->debug(m_link_endpoint->createInfo());
       }
       if (enableExtendedLogging && m_gcs_endpoint) {
         m_console->debug(m_gcs_endpoint->createInfo());
@@ -380,8 +380,8 @@ void GroundTelemetry::sync_adsb_component_locked() {
 std::string GroundTelemetry::create_debug() const {
   std::stringstream ss;
   // ss<<"GT:\n";
-  if (m_wb_endpoint) {
-    ss << m_wb_endpoint->createInfo();
+  if (m_link_endpoint) {
+    ss << m_link_endpoint->createInfo();
   }
   if (m_gcs_endpoint) {
     ss << m_gcs_endpoint->createInfo();
@@ -797,9 +797,9 @@ void GroundTelemetry::configure_openhd_uart_telemetry(
 
 void GroundTelemetry::set_link_handle(std::shared_ptr<OHDLink> link) {
   // only call this once, we do not support changing the link handle at run time
-  assert(m_wb_endpoint == nullptr);
-  m_wb_endpoint = std::make_unique<WBEndpoint>(link, "wb_tx");
-  m_wb_endpoint->registerCallback([this](std::vector<MavlinkMessage> messages) {
+  assert(m_link_endpoint == nullptr);
+  m_link_endpoint = std::make_unique<LinkEndpoint>(link, "link_tx");
+  m_link_endpoint->registerCallback([this](std::vector<MavlinkMessage> messages) {
     auto filtered = m_uart_deduplicator.filter_and_mark(messages);
     if (!filtered.empty()) {
       on_messages_air_unit(filtered);

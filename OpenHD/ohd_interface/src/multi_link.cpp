@@ -60,10 +60,8 @@ void MultiLink::clear_links() {
   for (const auto& endpoint : endpoints) {
     openhd::LinkActionHandler::instance().set_bitrate_transport_routed(endpoint->name, false);
     openhd::link_usage::Registry::instance().remove_link(endpoint->name);
-    if (endpoint->name != "WIFIBROADCAST") {
-      openhd::SecondaryTelemetryStatus::instance().set_configured(
-          endpoint->name, false);
-    }
+    openhd::SecondaryTelemetryStatus::instance().set_configured(
+        endpoint->name, false);
     endpoint->link->register_on_receive_video_data_cb(nullptr);
     endpoint->link->register_on_receive_telemetry_data_cb(nullptr);
     endpoint->link->register_on_receive_audio_data_cb(nullptr);
@@ -85,10 +83,8 @@ void MultiLink::add_link(std::string name, std::shared_ptr<OHDLink> link) {
     if (existing != m_endpoints.end()) return;
     m_endpoints.push_back(endpoint);
   }
-  if (endpoint->name != "WIFIBROADCAST") {
-    openhd::SecondaryTelemetryStatus::instance().set_configured(endpoint->name,
-                                                                true);
-  }
+  openhd::SecondaryTelemetryStatus::instance().set_configured(endpoint->name,
+                                                              true);
   openhd::link_usage::Registry::instance().add_link(endpoint->name);
   if (link->usage_supports_video(0))
     openhd::LinkActionHandler::instance().set_bitrate_transport_routed(endpoint->name, true);
@@ -104,7 +100,7 @@ void MultiLink::add_link(std::string name, std::shared_ptr<OHDLink> link) {
       });
   link->register_on_receive_telemetry_data_cb(
       [gate, endpoint](std::shared_ptr<std::vector<uint8_t>> data) {
-        if (data && !data->empty() && endpoint->name != "WIFIBROADCAST") {
+        if (data && !data->empty()) {
           openhd::SecondaryTelemetryStatus::instance().note_received(
               endpoint->name);
         }
@@ -142,10 +138,8 @@ void MultiLink::remove_link(const std::shared_ptr<OHDLink>& link) {
   removed->link->register_on_receive_video_data_cb(nullptr);
   removed->link->register_on_receive_telemetry_data_cb(nullptr);
   removed->link->register_on_receive_audio_data_cb(nullptr);
-  if (removed->name != "WIFIBROADCAST") {
-    openhd::SecondaryTelemetryStatus::instance().set_configured(removed->name,
-                                                                false);
-  }
+  openhd::SecondaryTelemetryStatus::instance().set_configured(removed->name,
+                                                              false);
   openhd::link_usage::Registry::instance().remove_link(removed->name);
   openhd::LinkActionHandler::instance().set_bitrate_transport_routed(removed->name, false);
   stop_endpoint(removed);

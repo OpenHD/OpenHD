@@ -103,8 +103,6 @@ copy_library_family() {
 copy_library_family 'libPocoFoundation.so*' 1
 copy_library_family 'libPocoNet.so*' 1
 copy_library_family 'libPocoEncodings.so*' 1
-copy_library_family 'libpcap.so*' 1
-copy_library_family 'libsodium.so*' 1
 copy_library_family 'libusb-1.0.so*' 1
 copy_library_family 'libatomic.so*' 1
 bash "${repo_root}/scripts/bundle_terminal_runtime.sh" "${staging_root}" "${stage_dir}" "${stage_dir}/usr/bin/openhd"

@@ -24,7 +24,6 @@
 #ifndef OPENHD_OPENHD_OHD_COMMON_INC_OPENHD_CONFIG_H_
 #define OPENHD_OPENHD_OHD_COMMON_INC_OPENHD_CONFIG_H_
 
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,10 +35,7 @@ static constexpr auto RPI_ETHERNET_ONLY = "RPI_ETHERNET_ONLY";
 struct Config {
   // WIFI
   bool WIFI_ENABLE_AUTODETECT = true;
-  std::vector<std::string> WIFI_WB_LINK_CARDS{};
   std::string WIFI_WIFI_HOTSPOT_CARD;
-  bool WIFI_MONITOR_CARD_EMULATE = false;
-  bool WIFI_FORCE_NO_LINK_BUT_HOTSPOT = false;
   bool WIFI_LOCAL_NETWORK_ENABLE = false;
   std::string WIFI_LOCAL_NETWORK_SSID;
   std::string WIFI_LOCAL_NETWORK_PASSWORD;
@@ -74,8 +70,8 @@ struct Config {
 };
 
 Config load_config();
-void set_wifi_monitor_card_emulate_override(std::optional<bool> value);
-bool is_wifi_monitor_card_emulate_override_enabled();
+void set_skip_sysutils(bool value);
+bool skip_sysutils();
 
 void debug_config(const Config& config);
 void debug_config();

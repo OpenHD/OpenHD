@@ -23,7 +23,6 @@ To build and use this package, ensure you have the following dependencies enable
 * `BR2_PACKAGE_EXPAT=y`
 * `BR2_PACKAGE_POCO=y`
 * `BR2_PACKAGE_POCO_NET=y`
-* `BR2_PACKAGE_LIBPCAP=y`
 
 These dependencies have been tested, but other configurations may also be possible. Make sure you are using at least these versions to ensure compatibility.
 

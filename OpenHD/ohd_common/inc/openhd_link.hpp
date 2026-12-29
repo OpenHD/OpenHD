@@ -38,7 +38,7 @@
  * ground unit and vice versa. Since we do not have a dependency between
  * ohd_interface and other modules, we loosely define a interface here (for
  * sending data and registering a callback for receiving data) It hides away the
- * underlying implementation (e.g. wifibroadcast, UDP over Ethernet/LTE, or a
+ * underlying implementation (e.g. Wave, UDP over Ethernet/LTE, or a
  * fan-out facade combining several transports). What an OpenHD link MUST
  * support to integrate is well defined:
  * 1) Send telemetry data from air to ground and vice versa
@@ -125,7 +125,7 @@ class OHDLink {
       int stream_index,
       const openhd::FragmentedVideoFrame& fragmented_video_frame) = 0;
 
-  // Called by the wifibroadcast receiver on the ground unit only
+  // Called by the Wave receiver on the ground unit only
   void on_receive_video_data(int stream_index, const uint8_t* data,
                              int data_len) {
     std::lock_guard<std::recursive_mutex> lock(m_video_mutex);

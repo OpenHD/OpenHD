@@ -26,11 +26,8 @@
 #include <charconv>
 #include <stdexcept>
 #include <cstdlib>
-#include "wifi_card_recovery.h"
-
-#include <wifi_card_discovery.h>
+#include <filesystem>
 #include <wifi_client.h>
-#include <wifi_command_helper.h>
 
 #include <algorithm>
 #include <array>
@@ -53,7 +50,6 @@
 #include "openhd_image_release.h"
 #include "openhd_util_filesystem.h"
 #include "video_crypto.h"
-#include "wb_link.h"
 // Helper function to execute a shell command and return the output
 std::string exec(const std::string& cmd) {
   std::array<char, 128> buffer;
@@ -71,8 +67,6 @@ std::string exec(const std::string& cmd) {
 // Helper function to check if a Microhard device is present
 bool is_microhard_device_present() {
   if (!OHDFilesystemUtil::exists(std::string(getConfigBasePath()) +
-                                 "wfb.txt") &&
-      !OHDFilesystemUtil::exists(std::string(getConfigBasePath()) +
                                  "ethernet.txt")) {
     std::string output = exec("lsusb");
     return output.find("Microhard") != std::string::npos;
@@ -94,7 +88,6 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
       m_disable_wifi_hotspot(disable_wifi_hotspot) {
   m_console = openhd::log::create_or_get("interface");
   assert(m_console);
-  m_monitor_mode_cards = {};
   m_opt_hotspot_card = std::nullopt;
   const auto config = openhd::load_config();
   const bool ethernet_requested =
@@ -103,7 +96,6 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
   m_enterprise_multi_link =
       m_nw_settings.get_settings().enterprise_multi_link &&
       openhd::enterprise_multilink_allowed(m_profile.is_air);
-  bool microhard_device_present = is_microhard_device_present();
   openhd::LinkActionHandler::instance().set_primary_link_type(
       openhd::LinkActionHandler::PRIMARY_LINK_NONE);
   m_multi_link = std::make_shared<MultiLink>();
@@ -178,7 +170,7 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
   }
   m_console->warn(
       "Artosyn probe did not select ArtosynLink, continuing with "
-      "ethernet/microhard/wifibroadcast discovery.");
+      "ethernet/microhard discovery.");
 #endif
 
   if (ethernet_requested) {
@@ -189,7 +181,7 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
     m_console->warn("Configured Ethernet link enabled");
   }
 
-  if (microhard_device_present) {
+  if (is_microhard_device_present()) {
     m_microhard_link = std::make_shared<MicrohardLink>(m_profile);
     m_multi_link->add_link("MICROHARD", m_microhard_link);
     openhd::LinkActionHandler::instance().set_primary_link_type(
@@ -197,51 +189,15 @@ OHDInterface::OHDInterface(OHDProfile profile1, bool disable_wifi_hotspot)
     m_console->warn("mc found");
   }
 
-  DWifiCards::main_discover_an_process_wifi_cards(
-      config, m_profile, m_console, m_monitor_mode_cards, m_opt_hotspot_card);
   refresh_discovered_wifi_cards();
-  m_console->debug("monitor_mode card(s):{}",
-                   debug_cards(m_monitor_mode_cards));
-  if (m_opt_hotspot_card.has_value()) {
-    m_console->debug("Hotspot card:{}", m_opt_hotspot_card.value().device_name);
-  } else {
-    m_console->debug("No WiFi hotspot card");
+  if (!config.WIFI_WIFI_HOTSPOT_CARD.empty()) {
+    m_opt_hotspot_card = find_card_by_name(config.WIFI_WIFI_HOTSPOT_CARD);
+  } else if (config.WIFI_ENABLE_AUTODETECT && !m_discovered_wifi_cards.empty()) {
+    m_opt_hotspot_card = m_discovered_wifi_cards.front();
   }
-  // We don't have at least one card for monitor mode, which means we cannot
-  // instantiate wb_link (no wifibroadcast connectivity at all)
-  if (m_monitor_mode_cards.empty()) {
-    if (m_ethernet_routing_enabled && !m_ethernet_link && !m_microhard_link) {
-      m_console->warn(
-          "No monitor-mode WiFi card found; starting requested Ethernet link");
-      m_ethernet_link = std::make_shared<EthernetLink>(m_profile, true);
-      m_multi_link->add_link("ETHERNET", m_ethernet_link);
-      openhd::LinkActionHandler::instance().set_primary_link_type(
-          openhd::LinkActionHandler::PRIMARY_LINK_ETHERNET);
-    }
-  } else {
-    // Set the card(s) we have into monitor mode
-    openhd::wb::takeover_cards_monitor_mode(m_monitor_mode_cards, m_console);
-    try {
-      m_wb_link = std::make_shared<WBLink>(m_profile, m_monitor_mode_cards);
-    } catch (const std::exception& ex) {
-      // Keep the explicitly configured management/video path on Pico when a
-      // USB radio disappears during initialization. Never imply RF is ready.
-      if (!OHDPlatform::instance().is_luckfox_pico() || !m_ethernet_link) throw;
-      m_console->error("WiFi initialization failed: {}; continuing with configured Ethernet link", ex.what());
-      m_monitor_mode_cards.clear();
-    }
-    if (m_wb_link) {
-      m_multi_link->add_link("WIFIBROADCAST", m_wb_link);
-      m_wb_link->set_fatal_error_callback([this]() { request_wb_recovery(); });
-      start_wb_recovery_supervisor();
-      openhd::LinkActionHandler::instance().set_primary_link_type(
-          openhd::LinkActionHandler::PRIMARY_LINK_WIFIBROADCAST);
-    }
-    // Only start Ethernet discovery when the user explicitly enabled it.
-    if (m_ethernet_routing_enabled && !m_ethernet_link) {
-      m_ethernet_link = std::make_shared<EthernetLink>(m_profile, true);
-      m_multi_link->add_link("ETHERNET", m_ethernet_link);
-    }
+  if (m_ethernet_routing_enabled && !m_ethernet_link && !m_microhard_link) {
+    m_ethernet_link = std::make_shared<EthernetLink>(m_profile, true);
+    m_multi_link->add_link("ETHERNET", m_ethernet_link);
   }
   // The USB tethering listener is always enabled on ground - it doesn't
   // interfere with anything
@@ -294,7 +250,7 @@ void OHDInterface::apply_link_policy() {
   // UART telemetry is managed separately from these video/data transports.
   std::string selected;
   if (!m_enterprise_multi_link) {
-    if (m_wb_link && m_wb_routing_enabled) selected = "WIFIBROADCAST";
+    if (m_wave_link) selected = "WAVE";
     else if (m_microhard_link) selected = "MICROHARD";
 #ifdef OHD_ENABLE_ARTOSYN
     else if (m_artosyn_link) selected = "ARTOSYN";
@@ -312,16 +268,16 @@ void OHDInterface::apply_link_policy() {
       m_multi_link->remove_link(link);
     }
   };
-  route("WIFIBROADCAST", m_wb_link, m_wb_routing_enabled);
+  route("WAVE", m_wave_link, true);
   route("MICROHARD", m_microhard_link, true);
 #ifdef OHD_ENABLE_ARTOSYN
   route("ARTOSYN", m_artosyn_link, true);
 #endif
   route("ETHERNET", m_ethernet_link, m_ethernet_routing_enabled);
   route("LTE", m_lte_link, true);
-  if (m_wb_link && m_wb_routing_enabled) {
+  if (m_wave_link) {
     openhd::LinkActionHandler::instance().set_primary_link_type(
-        openhd::LinkActionHandler::PRIMARY_LINK_WIFIBROADCAST);
+        openhd::LinkActionHandler::PRIMARY_LINK_WAVE);
   } else if (m_microhard_link) {
     openhd::LinkActionHandler::instance().set_primary_link_type(
         openhd::LinkActionHandler::PRIMARY_LINK_MICROHARD);
@@ -347,21 +303,16 @@ OHDInterface::~OHDInterface() {
   m_lan_platform_announcer.reset();
   stop_wifi_client();
   m_wifi_hotspot = nullptr;
-  if (m_wb_link) m_wb_link->set_fatal_error_callback(nullptr);
-  stop_wb_recovery_supervisor();
   // Disconnect callbacks first, then stop endpoint threads while the stable
   // facade and its callback gate are still alive.
   if (m_multi_link) m_multi_link->clear_links();
-  m_wb_link = nullptr;
+  m_wave_link.reset();
   m_ethernet_link = nullptr;
   m_microhard_link = nullptr;
 #ifdef OHD_ENABLE_ARTOSYN
   m_artosyn_link = nullptr;
 #endif
   m_multi_link = nullptr;
-  // Then give the card(s) back to the system (no monitor mode)
-  // give the monitor mode cards back to network manager
-  openhd::wb::giveback_cards_monitor_mode(m_monitor_mode_cards, m_console);
   if (m_ethernet_manager) {
     m_ethernet_manager->stop();
     m_ethernet_manager = nullptr;
@@ -369,13 +320,20 @@ OHDInterface::~OHDInterface() {
 }
 
 void OHDInterface::refresh_discovered_wifi_cards() {
-  m_discovered_wifi_cards = DWifiCards::discover_connected_wifi_cards();
-}
-
-bool OHDInterface::is_monitor_mode_card(const std::string& name) const {
-  return std::any_of(
-      m_monitor_mode_cards.begin(), m_monitor_mode_cards.end(),
-      [&name](const auto& card) { return card.device_name == name; });
+  namespace fs = std::filesystem;
+  m_discovered_wifi_cards.clear();
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator("/sys/class/net", ec)) {
+    const auto& path = entry.path();
+    if (!fs::exists(path / "phy80211", ec) && !fs::exists(path / "wireless", ec)) continue;
+    WiFiCard card{};
+    card.device_name = path.filename().string();
+    card.driver_name = fs::read_symlink(path / "device/driver", ec).filename().string();
+    std::ifstream(path / "address") >> card.mac;
+    m_discovered_wifi_cards.push_back(std::move(card));
+  }
+  std::sort(m_discovered_wifi_cards.begin(), m_discovered_wifi_cards.end(),
+            [](const auto& a, const auto& b) { return a.device_name < b.device_name; });
 }
 
 std::optional<WiFiCard> OHDInterface::find_card_by_name(
@@ -405,13 +363,6 @@ std::optional<WiFiCard> OHDInterface::get_configured_hotspot_card() {
     m_console->warn("Requested hotspot interface {} not present", target);
     return std::nullopt;
   }
-  if (is_monitor_mode_card(target)) {
-    m_console->warn(
-        "Interface {} is used for wifibroadcast, cannot use it for "
-        "hotspot/client",
-        target);
-    return std::nullopt;
-  }
   if (OHDPlatform::instance().is_luckfox_pico() && card_opt->driver_name != "aicwf_sdio") {
     m_console->warn("Pico hotspot is reserved for the Ultra onboard SDIO radio");
     return std::nullopt;
@@ -432,13 +383,6 @@ std::optional<WiFiCard> OHDInterface::get_configured_client_card() {
   auto card_opt = find_card_by_name(target);
   if (!card_opt.has_value()) {
     m_console->warn("Requested client interface {} not present", target);
-    return std::nullopt;
-  }
-  if (is_monitor_mode_card(target)) {
-    m_console->warn(
-        "Interface {} is used for wifibroadcast, cannot use it for "
-        "wifi client mode",
-        target);
     return std::nullopt;
   }
   return card_opt;
@@ -468,11 +412,8 @@ void OHDInterface::recreate_wifi_hotspot_if_needed() {
       hotspot_card->device_name == m_current_hotspot_card_name) {
     return;
   }
-  const openhd::WifiSpace wb_frequency_space =
-      (m_wb_link != nullptr) ? m_wb_link->get_current_frequency_channel_space()
-                             : openhd::WifiSpace::G5_8;
   m_wifi_hotspot = std::make_unique<WifiHotspot>(
-      m_profile, hotspot_card.value(), wb_frequency_space,
+      m_profile, hotspot_card.value(),
       settings.wifi_hotspot_ssid, settings.wifi_hotspot_password);
   m_current_hotspot_card_name = hotspot_card->device_name;
   m_current_hotspot_ssid = settings.wifi_hotspot_ssid;
@@ -510,113 +451,16 @@ std::string OHDInterface::describe_wifi_interfaces() {
   for (size_t i = 0; i < m_discovered_wifi_cards.size(); ++i) {
     const auto& card = m_discovered_wifi_cards.at(i);
     std::string role = "idle";
-    if (is_monitor_mode_card(card.device_name)) {
-      role = "wb";
-    } else if (card.device_name == m_current_hotspot_card_name) {
+    if (card.device_name == m_current_hotspot_card_name) {
       role = "hotspot";
     } else if (card.device_name == m_active_wifi_client_card) {
       role = "client";
     }
     if (i > 0) ss << ",";
     ss << fmt::format("{}({},{})", card.device_name,
-                      wifi_card_type_to_string(card.type), role);
+                      card.driver_name, role);
   }
   return ss.str();
-}
-
-std::string OHDInterface::describe_discovered_wifi_cards_with_drivers() {
-  refresh_discovered_wifi_cards();
-  if (m_discovered_wifi_cards.empty()) return "none";
-  std::stringstream ss;
-  for (size_t i = 0; i < m_discovered_wifi_cards.size(); ++i) {
-    const auto& card = m_discovered_wifi_cards.at(i);
-    if (i > 0) ss << ", ";
-    const std::string driver =
-        card.driver_name.empty() ? "unknown" : card.driver_name;
-    ss << fmt::format("{}(driver={})", card.device_name, driver);
-  }
-  return ss.str();
-}
-
-std::string OHDInterface::describe_wifibroadcast_cards_for_gui() const {
-  std::stringstream details;
-  for (const auto& card : m_discovered_wifi_cards) {
-    if (!card.supports_openhd_wifibroadcast() || card.type == WiFiCardType::OPENHD_EMULATED) continue;
-    details << card.device_name << "  driver=" << card.driver_name
-            << "  chipset=" << card.chipset_name << "  MAC=" << card.mac
-            << "  backend=" << (card.devourer_wb_enabled ? "Devourer" : "kernel monitor")
-            << "  generation=" << card.devourer_generation
-            << "  chip_id=" << int(card.devourer_chip_id) << '\n';
-  }
-  return details.str().empty() ? "No compatible wifibroadcast adapters detected." : details.str();
-}
-
-bool OHDInterface::apply_link_control(const LinkControlRequest& request,
-                                      std::string* error) {
-  if (!m_wb_link) {
-    if (error) {
-      *error = "Wifibroadcast link not active.";
-    }
-    return false;
-  }
-
-  bool ok = true;
-  if (request.frequency_mhz.has_value()) {
-    ok = m_wb_link->request_set_frequency(*request.frequency_mhz) && ok;
-  }
-  if (request.channel_width_mhz.has_value()) {
-    ok = m_wb_link->request_set_air_tx_channel_width(
-             *request.channel_width_mhz) &&
-         ok;
-  }
-  if (request.mcs_index.has_value()) {
-    ok = m_wb_link->request_set_air_mcs_index(*request.mcs_index) && ok;
-  }
-  if (request.tx_power_level.has_value()) {
-    ok = m_wb_link->request_set_tx_power_level(*request.tx_power_level) && ok;
-  }
-
-  if (request.tx_power_mw.has_value() || request.tx_power_index.has_value()) {
-    if (m_monitor_mode_cards.empty()) {
-      if (error) {
-        *error = "No monitor mode cards available.";
-      }
-      return false;
-    }
-
-    int card_index = 0;
-    if (request.interface_name.has_value() &&
-        !request.interface_name->empty()) {
-      auto it =
-          std::find_if(m_monitor_mode_cards.begin(), m_monitor_mode_cards.end(),
-                       [&request](const auto& card) {
-                         return card.device_name == *request.interface_name;
-                       });
-      if (it == m_monitor_mode_cards.end()) {
-        if (error) {
-          *error = "Requested interface is not a monitor mode card.";
-        }
-        return false;
-      }
-      card_index =
-          static_cast<int>(std::distance(m_monitor_mode_cards.begin(), it));
-    }
-
-    if (request.tx_power_index.has_value()) {
-      ok = m_wb_link->request_set_tx_power_rtl8812au(
-               card_index, *request.tx_power_index, false) &&
-           ok;
-    } else if (request.tx_power_mw.has_value()) {
-      ok = m_wb_link->request_set_tx_power_mw(card_index, *request.tx_power_mw,
-                                              false) &&
-           ok;
-    }
-  }
-
-  if (!ok && error && error->empty()) {
-    *error = "OpenHD rejected one or more values.";
-  }
-  return ok;
 }
 
 void OHDInterface::apply_wifi_operating_mode() {
@@ -650,19 +494,6 @@ void OHDInterface::apply_wifi_operating_mode() {
 std::vector<openhd::Setting> OHDInterface::get_all_settings() {
   std::vector<openhd::Setting> ret;
   m_console->debug("get all settings");
-  if (m_wb_link) {
-    auto settings = m_wb_link->get_all_settings();
-    OHDUtil::vec_append(ret, settings);
-  } else if (m_profile.is_air) {
-    if (!m_wb_settings_without_radio) {
-      m_wb_settings_without_radio =
-          std::make_unique<openhd::WBLinkSettingsHolder>(m_profile, std::vector<WiFiCard>{});
-    }
-    OHDUtil::vec_append(ret, m_wb_settings_without_radio->get_rc_profile_settings());
-  }
-  if (m_profile.is_air) {
-    ret.push_back(openhd::create_read_only_int("RC_RANGE_MAX", openhd::rc::max_ranges));
-  }
   if (m_microhard_link) {
     auto settings = m_microhard_link->get_all_settings();
     OHDUtil::vec_append(ret, settings);
@@ -683,9 +514,6 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
     if (value == 1 &&
         !openhd::enterprise_multilink_allowed(m_profile.is_air)) return false;
     m_enterprise_multi_link = value == 1;
-    if (!m_enterprise_multi_link && m_wb_link) {
-      m_wb_routing_enabled = true;
-    }
     m_nw_settings.unsafe_get_settings().enterprise_multi_link =
         m_enterprise_multi_link;
     m_nw_settings.persist();
@@ -714,9 +542,7 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
       return "ARTOSYN";
     }
 #endif
-    if (m_wb_link) {
-      return "WIFIBROADCAST";
-    }
+    if (m_wave_link) return "WAVE";
     if (m_microhard_link) {
       return "MICROHARD";
     }
@@ -812,29 +638,10 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
       "WIFI_CL_PW",
       openhd::StringSetting{settings.wifi_client_password, cb_client_pw}});
   if (m_profile.is_ground()) {
-    auto cb_wb_routing = [this](std::string, int value) {
-      if (value != 0 && value != 1) return false;
-      if (!m_wb_link || !m_multi_link) return false;
-      if (value == 0 && !m_enterprise_multi_link) return false;
-      if (m_wb_routing_enabled == (value != 0)) return true;
-      if (value == 0) {
-        m_multi_link->remove_link(m_wb_link);
-      } else {
-        m_multi_link->add_link("WIFIBROADCAST", m_wb_link);
-      }
-      m_wb_routing_enabled = value != 0;
-      apply_link_policy();
-      return true;
-    };
-    if (m_wb_link) {
-      ret.push_back(openhd::Setting{
-          "WFB_LINK_EN", openhd::IntSetting{1, cb_wb_routing}});
-    }
     auto cb_ethernet_routing = [this](std::string, int value) {
       if (value != 0 && value != 1) return false;
       if (!m_multi_link) return false;
-      if (value == 1 && !m_enterprise_multi_link && m_wb_link &&
-          m_wb_routing_enabled) return false;
+      if (value == 1 && !m_enterprise_multi_link && m_wave_link) return false;
       if (m_ethernet_routing_enabled == (value != 0)) return true;
       if (value == 1 && !m_ethernet_link) {
         m_ethernet_link = std::make_shared<EthernetLink>(m_profile, true);
@@ -861,121 +668,13 @@ std::vector<openhd::Setting> OHDInterface::get_all_settings() {
         "ETHERNET",
         openhd::IntSetting{settings.ethernet_operating_mode, cb_ethernet}});
   }
-  /* if(m_opt_hotspot_card){
-     auto setting=openhd::create_read_only_string(fmt::format("HOTSPOT_CARD"),
-   wifi_card_type_to_string(m_opt_hotspot_card.value().type));
-     ret.emplace_back(setting);
-   }*/
   openhd::validate_provided_ids(ret);
   return ret;
-}
-
-void OHDInterface::print_internal_fec_optimization_method() {
-  fec_stream_print_fec_optimization_method();
 }
 
 std::shared_ptr<OHDLink> OHDInterface::get_link_handle() {
   return m_multi_link && m_multi_link->link_count() > 0 ? m_multi_link
                                                         : nullptr;
-}
-
-void OHDInterface::start_wb_recovery_supervisor() {
-  if (m_wb_recovery_thread.joinable()) return;
-  {
-    std::lock_guard<std::mutex> lock(m_wb_recovery_mutex);
-    m_wb_recovery_shutdown = false;
-    m_wb_recovery_requested = false;
-  }
-  m_wb_recovery_thread =
-      std::thread(&OHDInterface::wb_recovery_loop, this);
-}
-
-void OHDInterface::stop_wb_recovery_supervisor() {
-  {
-    std::lock_guard<std::mutex> lock(m_wb_recovery_mutex);
-    m_wb_recovery_shutdown = true;
-  }
-  m_wb_recovery_changed.notify_all();
-  if (m_wb_recovery_thread.joinable()) m_wb_recovery_thread.join();
-}
-
-void OHDInterface::request_wb_recovery() {
-  // Quarantine WFB immediately. MultiLink's independent Ethernet/IP transport
-  // continues carrying video and telemetry while the supervisor re-probes.
-  if (m_multi_link && m_wb_link) m_multi_link->remove_link(m_wb_link);
-  {
-    std::lock_guard<std::mutex> lock(m_wb_recovery_mutex);
-    if (m_wb_recovery_shutdown) return;
-    m_wb_recovery_requested = true;
-  }
-  m_wb_recovery_changed.notify_all();
-}
-
-std::optional<std::vector<WiFiCard>>
-OHDInterface::find_replugged_wb_cards() {
-  DWifiCards::recover_zerocd_adapters();
-  const auto discovered = DWifiCards::discover_connected_wifi_cards();
-  std::vector<WiFiCard> recovered;
-  recovered.reserve(m_monitor_mode_cards.size());
-  std::vector<bool> used(discovered.size(), false);
-  for (const auto& expected : m_monitor_mode_cards) {
-    const auto found = std::find_if(
-        discovered.begin(), discovered.end(),
-        [&expected, &discovered, &used](const WiFiCard& candidate) {
-          const auto index = static_cast<size_t>(&candidate - discovered.data());
-          if (used[index]) return false;
-          return wifi_card_matches_recovery(expected, candidate);
-        });
-    if (found == discovered.end()) return std::nullopt;
-    used[static_cast<size_t>(found - discovered.begin())] = true;
-    auto recovered_card = *found;
-    if (recovered_card.device_name != expected.device_name &&
-        !expected.devourer_wb_enabled) {
-      m_console->warn("WFB card {} reappeared as {}; restoring its name",
-                      expected.mac, recovered_card.device_name);
-      if (!wifi::commandhelper::ip_link_rename(recovered_card.device_name,
-                                               expected.device_name)) {
-        return std::nullopt;
-      }
-      recovered_card.device_name = expected.device_name;
-    }
-    recovered.push_back(std::move(recovered_card));
-  }
-  return recovered;
-}
-
-void OHDInterface::wb_recovery_loop() {
-  std::unique_lock<std::mutex> lock(m_wb_recovery_mutex);
-  while (true) {
-    m_wb_recovery_changed.wait(lock, [this]() {
-      return m_wb_recovery_shutdown || m_wb_recovery_requested;
-    });
-    if (m_wb_recovery_shutdown) return;
-    lock.unlock();
-
-    const auto recovered_cards = find_replugged_wb_cards();
-    bool recovered = false;
-    if (recovered_cards) {
-      m_console->debug("Live WFB card(s) found; attempting radio restart");
-      openhd::wb::takeover_cards_monitor_mode(*recovered_cards, m_console);
-      recovered = m_wb_link &&
-                  m_wb_link->restart_after_card_replug(*recovered_cards);
-      if (recovered && m_multi_link && m_wb_routing_enabled) {
-        m_multi_link->add_link("WIFIBROADCAST", m_wb_link);
-        apply_link_policy();
-        m_console->info(
-            "Wifibroadcast automatically rejoined the multi-link router");
-      }
-    }
-
-    lock.lock();
-    if (recovered) m_wb_recovery_requested = false;
-    if (!m_wb_recovery_requested) continue;
-    m_wb_recovery_changed.wait_for(
-        lock, std::chrono::seconds(2),
-        [this]() { return m_wb_recovery_shutdown; });
-    if (m_wb_recovery_shutdown) return;
-  }
 }
 
 bool OHDInterface::has_primary_link() const {
@@ -984,7 +683,7 @@ bool OHDInterface::has_primary_link() const {
 
 void OHDInterface::populate_dashboard_status(openhd::ui::DashboardStatus& status) const {
   // Startup inventory only: configured transports are not proof of a live peer.
-  status.links[0] = m_wb_link ? "Configured" : "Not found";
+  status.links[0] = m_wave_link ? "Configured" : "Not found";
 #ifdef OHD_ENABLE_ARTOSYN
   status.links[1] = m_artosyn_link ? "Configured" : "Not found";
 #else
@@ -993,39 +692,10 @@ void OHDInterface::populate_dashboard_status(openhd::ui::DashboardStatus& status
   status.links[2] = m_microhard_link ? "Configured" : "Not found";
   status.links[3] = m_ethernet_link ? "Configured" : "Disabled";
   status.links[4] = m_lte_link ? "Configured" : "Disabled";
-  status.wifi.clear();
-  for (const auto& card : m_monitor_mode_cards) {
-    if (!status.wifi.empty()) status.wifi += ", ";
-    status.wifi += card.driver_name.empty() ? card.device_name : card.driver_name;
-  }
-  if (status.wifi.empty()) status.wifi = "Not found";
-}
-
-bool OHDInterface::has_real_monitor_mode_cards() const {
-  return std::any_of(m_monitor_mode_cards.begin(), m_monitor_mode_cards.end(),
-                     [](const WiFiCard& card) {
-                       return card.type != WiFiCardType::OPENHD_EMULATED;
-                     });
-}
-
-void OHDInterface::generate_keys_from_pw_if_exists_and_delete() {
-  // Make sure this stupid sodium init has been called
-  if (sodium_init() == -1) {
-    std::cerr << "Cannot init libsodium" << std::endl;
-    exit(EXIT_FAILURE);
-  }
-  auto console = openhd::log::get_default();
-
-  const auto password_path = std::string(getConfigBasePath()) + "password.txt";
-  if (OHDFilesystemUtil::exists(password_path)) {
-    console->debug("password.txt ignored.");
-  }
+  status.wifi = m_wave_link ? "Devourer" : "Not configured";
 }
 
 void OHDInterface::update_wifi_hotspot_enable() {
-  // A requested Nexmon survey temporarily owns the internal interface. Its
-  // helper restores the saved NetworkManager state before releasing this file.
-  if (OHDFilesystemUtil::exists("/run/openhd-nexmon-scout.json")) return;
   auto& action_handler = openhd::LinkActionHandler::instance();
   const auto& settings = m_nw_settings.get_settings();
   if (m_disable_wifi_hotspot &&

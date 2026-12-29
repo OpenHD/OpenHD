@@ -94,8 +94,6 @@ copy_library_family() {
 copy_library_family 'libPocoFoundation.so*'
 copy_library_family 'libPocoNet.so*'
 copy_library_family 'libPocoEncodings.so*' 1
-copy_library_family 'libpcap.so*'
-copy_library_family 'libsodium.so*'
 copy_library_family 'libusb-1.0.so*' 1
 copy_library_family 'librockchip_mpp.so*' 1
 copy_library_family 'librga.so*' 1

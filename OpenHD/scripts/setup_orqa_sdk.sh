@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <sdk-root> [poco-archive] [libsodium-archive] [gst-perf-archive]" >&2
+  echo "Usage: $0 <sdk-root> [poco-archive] [gst-perf-archive]" >&2
   exit 1
 fi
 
@@ -28,15 +28,6 @@ else
 fi
 
 output_archive="$(make_absolute_path "$output_archive")"
-
-libsodium_archive="${1:-}"
-if [[ -n "$libsodium_archive" ]]; then
-  shift || true
-else
-  libsodium_archive="$sdk_root/libsodium-libraries.zip"
-fi
-
-libsodium_archive="$(make_absolute_path "$libsodium_archive")"
 
 gst_perf_archive="${1:-}"
 if [[ -n "$gst_perf_archive" ]]; then
@@ -125,43 +116,6 @@ package_poco_libs() {
   echo "Packaged Poco libraries into $archive"
 }
 
-package_libsodium_libs() {
-  ensure_zip_available
-
-  local archive="$1"
-  local lib_dir="$SDKTARGETSYSROOT/usr/lib"
-  if [[ ! -d "$lib_dir" ]]; then
-    echo "libsodium library directory '$lib_dir' does not exist" >&2
-    exit 1
-  fi
-
-  local libs=()
-  while IFS= read -r -d '' lib; do
-    libs+=("$lib")
-  done < <(find "$lib_dir" -maxdepth 1 \
-    \( -name 'libsodium*.so*' -o -name 'libsodium*.a' \) -print0)
-
-  if [[ ${#libs[@]} -eq 0 ]]; then
-    echo "No libsodium libraries were found in '$lib_dir'" >&2
-    exit 1
-  fi
-
-  local staging_dir="$work_dir/libsodium_libs"
-  rm -rf "$staging_dir"
-  mkdir -p "$staging_dir"
-
-  for lib in "${libs[@]}"; do
-    cp -a "$lib" "$staging_dir/"
-  done
-
-  mkdir -p "$(dirname "$archive")"
-  rm -f "$archive"
-  pushd "$staging_dir" >/dev/null
-  zip -9 -r "$archive" ./* >/dev/null
-  popd >/dev/null
-  echo "Packaged libsodium libraries into $archive"
-}
-
 package_gst_perf_plugin() {
   ensure_zip_available
 
@@ -183,27 +137,6 @@ package_gst_perf_plugin() {
   zip -9 -r "$archive" ./usr >/dev/null
   popd >/dev/null
   echo "Packaged gst-perf plugin into $archive"
-}
-
-build_libsodium() {
-  local version="1.0.19"
-  local tarball="libsodium-${version}.tar.gz"
-  local url="https://github.com/jedisct1/libsodium/releases/download/${version}-RELEASE/${tarball}"
-  local archive="$work_dir/$tarball"
-
-  download "$url" "$archive"
-  tar -xf "$archive" -C "$work_dir"
-  local src_dir
-  if [[ -d "$work_dir/libsodium-${version}" ]]; then
-    src_dir="$work_dir/libsodium-${version}"
-  else
-    src_dir="$work_dir/libsodium-stable"
-  fi
-  pushd "$src_dir" >/dev/null
-  ./configure --host="${OECORE_TARGET_ARCH}-poky-linux" --prefix="$SDKTARGETSYSROOT/usr"
-  make -j"$jobs"
-  make install
-  popd >/dev/null
 }
 
 build_gst_perf() {
@@ -309,10 +242,8 @@ build_poco() {
   popd >/dev/null
 }
 
-build_libsodium
 build_gst_perf
 build_librtlsdr
 build_poco
 package_poco_libs "$output_archive"
-package_libsodium_libs "$libsodium_archive"
 package_gst_perf_plugin "$gst_perf_archive"

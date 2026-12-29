@@ -54,7 +54,7 @@
 // component does: (might be more if someone forgets to update the documentation
 // here) 1) Send Heartbeats 2) Sends out onboard computer status statistics (CPU
 // usage, ...) 3) accumulate and send out log messages 4) accumulate and send
-// out wifibroadcast stats 5) send out OpenHD version (version of this OpenHD
+// out Wave stats 5) send out OpenHD version (version of this OpenHD
 // release / build ) Note: Sending in this context means they are returned by
 // generate_mavlink_messages() and then send out in the upper level.
 class OHDMainComponent : public MavlinkComponent {

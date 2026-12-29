@@ -108,8 +108,5 @@ set(CMAKE_INCLUDE_PATH
     "${SYSROOT_PATH}/usr/local/include"
 )
 
-# ── Pre-set results for checks that cannot run on the host ───────────────────
-set(PCAP_LINKS_SOLO FALSE CACHE BOOL "" FORCE)
-set(PCAP_NEEDS_THREADS TRUE CACHE BOOL "" FORCE)
 
 set(CMAKE_CROSSCOMPILING TRUE)

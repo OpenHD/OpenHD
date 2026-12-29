@@ -32,6 +32,15 @@ PACKAGE_ARCH="${2:-}"
 OS="${3:-}"
 TARGET_RELEASE="${4:-}"
 
+# Standard Linux radio images use Wave. Keep non-radio and vendor builds explicit.
+if [[ -z "${OPENHD_WAVE_ONLY:-}" ]]; then
+  OPENHD_WAVE_ONLY=0
+  if [[ "${CUSTOM}" == standard && "${PACKAGE_ARCH}" =~ ^(armhf|arm64|aarch64)$ ]]; then
+    OPENHD_WAVE_ONLY=1
+  fi
+fi
+[[ "$OPENHD_WAVE_ONLY" == 0 || "$OPENHD_WAVE_ONLY" == 1 ]] || exit 2
+
 PKGDIR="/out/openhd-installdir/"
 version_header="OpenHD/ohd_common/inc/openhd_global_constants.hpp"
 rc="$(awk '/RC_VERSION =/{gsub(/;/, "", $NF); print $NF}' "${version_header}")"
@@ -305,24 +314,30 @@ create_package_directory() {
     "${PKGDIR}settings" \
     "${PKGDIR}etc/systemd/system"
 
-  install -m 0755 scripts/openhd-fleet-setup "${PKGDIR}usr/local/bin/openhd-fleet-setup"
-  if [[ "${CUSTOM}" == "standard" ]]; then
-    install -m 0755 scripts/openhd-zerocd-switch.py "${PKGDIR}usr/local/bin/openhd-zerocd-switch"
+  if [[ "$OPENHD_WAVE_ONLY" != 1 ]]; then
+    install -m 0755 scripts/openhd-fleet-setup "${PKGDIR}usr/local/bin/openhd-fleet-setup"
+    if [[ "${CUSTOM}" == "standard" ]]; then
+      install -m 0755 scripts/openhd-zerocd-switch.py "${PKGDIR}usr/local/bin/openhd-zerocd-switch"
+    fi
   fi
-  # Stage the opt-in profile separately. Legacy images keep their ExecStart.
-  install -Dm 0755 systemd/openhd-wave-start "${PKGDIR}usr/local/libexec/openhd-wave-start"
+  # The Wave image starts the protected radio profile by default.
   install -m 0644 systemd/openhd-{devourer,wave}.service "${PKGDIR}etc/systemd/system/"
   install -d "${PKGDIR}usr/share/openhd/wave"
   install -m 0644 systemd/{40-wave.conf,wave.conf.example} "${PKGDIR}usr/share/openhd/wave/"
+  if [[ "$OPENHD_WAVE_ONLY" == 1 ]]; then
+    install -Dm 0644 systemd/40-wave.conf "${PKGDIR}etc/systemd/system/openhd.service.d/40-wave.conf"
+  fi
 
-  install -m 0644 systemd/openhd-fleet-setup.service "${PKGDIR}etc/systemd/system/openhd-fleet-setup.service"
-  if [[ "${PACKAGE_ARCH}" == "arm64" || "${PACKAGE_ARCH}" == "aarch64" ]]; then
-    install -d "${PKGDIR}usr/local/share/openhd/npu"
-    install -m 0644 scripts/openhd-npu-detection.py \
-      OpenHD/ohd_video/assets/{yolov5n,yolov5n-640,nanodet-plus-416}.rknn \
-      OpenHD/ohd_video/assets/nanodet-LICENSE.txt \
-      "${PKGDIR}usr/local/share/openhd/npu/"
-    install -m 0644 systemd/openhd-npu-detection.{socket,service} "${PKGDIR}etc/systemd/system/"
+  if [[ "$OPENHD_WAVE_ONLY" != 1 ]]; then
+    install -m 0644 systemd/openhd-fleet-setup.service "${PKGDIR}etc/systemd/system/openhd-fleet-setup.service"
+    if [[ "${PACKAGE_ARCH}" == "arm64" || "${PACKAGE_ARCH}" == "aarch64" ]]; then
+      install -d "${PKGDIR}usr/local/share/openhd/npu"
+      install -m 0644 scripts/openhd-npu-detection.py \
+        OpenHD/ohd_video/assets/{yolov5n,yolov5n-640,nanodet-plus-416}.rknn \
+        OpenHD/ohd_video/assets/nanodet-LICENSE.txt \
+        "${PKGDIR}usr/local/share/openhd/npu/"
+      install -m 0644 systemd/openhd-npu-detection.{socket,service} "${PKGDIR}etc/systemd/system/"
+    fi
   fi
   install -d "${PKGDIR}usr/share/openhd/settings"
   install -m 0644 OpenHD/settings/generated/catalog.json \
@@ -435,8 +450,13 @@ build_package() {
   echo "Building package..."
   local package_name=""
   local debian_arch=""
-  local packages=(python3 python3-cryptography openssl wireguard-tools gstreamer1.0-libav gstreamer1.0-plugins-ugly libncurses6 libncursesw6 libtinfo6 ncurses-base)
+  local packages=(openssl wireguard-tools gstreamer1.0-libav gstreamer1.0-plugins-ugly libncurses6 libncursesw6 libtinfo6 ncurses-base)
 
+  if [[ "$OPENHD_WAVE_ONLY" == 1 ]]; then
+    packages+=(systemd)
+  else
+    packages+=(python3 python3-cryptography)
+  fi
   package_name="$(resolve_package_name "${PACKAGE_ARCH}" "${CUSTOM}")"
   debian_arch="$(normalize_debian_arch "${PACKAGE_ARCH}")"
   if [[ "${CUSTOM}" == "standard" ]]; then
@@ -445,24 +465,23 @@ build_package() {
 
   if [[ "${PACKAGE_ARCH}" == "armhf" && "${CUSTOM}" != "standard" ]]; then
     packages+=(
-      iw i2c-tools libv4l-dev libusb-1.0-0 libpcap-dev
-      libnl-3-dev libnl-genl-3-dev libsdl2-2.0-0 libsodium-dev
+      iw i2c-tools libv4l-dev libusb-1.0-0
+      libsdl2-2.0-0
       gstreamer1.0-plugins-{base,good,bad} gstreamer1.0-tools
     )
   elif [[ "${PACKAGE_ARCH}" == "armhf" ||
           "${PACKAGE_ARCH}" == "arm64" ]]; then
       packages+=(
-        iw nmap aircrack-ng i2c-tools libv4l-dev libusb-1.0-0
-        libpcap-dev libnl-3-dev libnl-genl-3-dev
-        libsdl2-2.0-0 libsodium-dev gstreamer1.0-plugins-{base,good,bad,ugly}
+        iw i2c-tools libv4l-dev libusb-1.0-0
+        libsdl2-2.0-0 gstreamer1.0-plugins-{base,good,bad,ugly}
         gstreamer1.0-{tools,alsa,pulseaudio}
       )
   elif [[ "${PACKAGE_ARCH}" == "x86_64" ||
           "${PACKAGE_ARCH}" == "amd64" ]]; then
     packages+=(
-      dkms qopenhd git iw nmap aircrack-ng i2c-tools libv4l-dev
-      libusb-1.0-0 libpcap-dev libnl-3-dev libnl-genl-3-dev libsdl2-2.0-0
-      libsodium-dev gstreamer1.0-plugins-{base,good,bad,ugly}
+      qopenhd git iw i2c-tools libv4l-dev
+      libusb-1.0-0 libsdl2-2.0-0
+      gstreamer1.0-plugins-{base,good,bad,ugly}
       gstreamer1.0-{tools,alsa,pulseaudio}
     )
   fi
@@ -490,7 +509,6 @@ build_package() {
   rm -f ./openhd*.deb
   local build_dir="/out/openhd-build"
   local build_tmp="/out/openhd-build-tmp"
-  local install_build_dir="${build_dir}"
   rm -rf "${build_dir}" "${build_tmp}"
   mkdir -p "${build_dir}" "${build_tmp}"
   export TMPDIR="${build_tmp}"
@@ -504,10 +522,6 @@ build_package() {
     test -f "${OPENHD_PREBUILT_BINARY}"
     cp "${OPENHD_PREBUILT_BINARY}" "${build_dir}/openhd"
     echo "Using prebuilt ${PACKAGE_ARCH} OpenHD binary: ${OPENHD_PREBUILT_BINARY}"
-    if [[ -n "${OPENHD_PREBUILT_BUILD_DIR:-}" ]]; then
-      test -f "${OPENHD_PREBUILT_BUILD_DIR}/cmake_install.cmake"
-      install_build_dir="${OPENHD_PREBUILT_BUILD_DIR}"
-    fi
   else
     local poco_dir=""
     poco_dir="$(resolve_system_poco_dir)"
@@ -545,13 +559,6 @@ build_package() {
   mkdir -p "${PKGDIR}usr/local/share/openhd/audio/"
   cp OpenHD/ohd_video/assets/example.mp3 \
     "${PKGDIR}usr/local/share/openhd/audio/example.mp3"
-  DESTDIR="${PKGDIR}" cmake --install "${install_build_dir}" \
-    --prefix /usr/local --component Nexmon
-  if [[ -f "${PKGDIR}usr/local/lib/openhd/nexmon/manifest.json" ]]; then
-    packages+=(network-manager systemd iw iproute2 kmod coreutils)
-  fi
-  install -m 0755 OpenHD/scripts/openhd-wb-ota.py "${PKGDIR}usr/local/bin/openhd-wb-ota"
-  install -m 0644 systemd/openhd-wb-ota.service "${PKGDIR}etc/systemd/system/openhd-wb-ota.service"
   bundle_poco_runtime "${PKGDIR}usr/local/bin/openhd"
   verify_packaged_poco_abi "${PKGDIR}usr/local/bin/openhd"
   build_and_stage_gst_perf

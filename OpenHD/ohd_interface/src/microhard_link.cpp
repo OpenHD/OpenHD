@@ -469,11 +469,6 @@ void MicrohardLink::stats_loop() {
 }
 
 void MicrohardLink::update_link_stats() {
-  // WB publishes its own detailed video stats. Never overwrite if WB is active.
-  if (openhd::LinkActionHandler::instance().wb_get_supported_channels !=
-      nullptr) {
-    return;
-  }
   const int64_t now_ms = openhd::util::steady_clock_time_epoch_ms();
   if (m_profile.is_air && m_capacity_probe) {
     openhd::ethernet::Metrics metrics;

@@ -23,15 +23,13 @@
  ******************************************************************************/
 
 #include "openhd_ncurses_ui.h"
-#ifdef OPENHD_ENABLE_GUI
-#include "openhd_gui.h"
-#endif
 #include "openhd_reboot_util.h"
 
 #include <OHDTelemetry.h>
 #include "mavsdk_temporary/SettingsMavlinkServer.h"
 #include <getopt.h>
 #include <ohd_interface.h>
+#include <wave_profile.h>
 #ifdef ENABLE_AIR
 #include <camera.hpp>
 #include <ohd_video_air.h>
@@ -78,7 +76,6 @@
 #include "openhd_image_release.h"
 #include "config_paths.h"
 #include "include_json.hpp"
-#include "wb_link_settings.h"
 
 // |-------------------------------------------------------------------------------|
 // |                         OpenHD core executable | | Weather you run as air
@@ -97,10 +94,11 @@ static const struct option long_options[] = {
     {"ground", no_argument, nullptr, 'g'},
     {"clean-start", no_argument, nullptr, 'c'},
     {"no-hotspot", no_argument, nullptr, 'o'},
-    {"emulate-monitor-card", no_argument, nullptr, 'e'},
+    {"skip-sysutils", no_argument, nullptr, 'e'},
     {"record-only", no_argument, nullptr, 'r'},
     {"run-time-seconds", required_argument, nullptr, 't'},
     {"openhd_uart_telemetry", optional_argument, nullptr, 0},
+    {"wave-profile", no_argument, nullptr, 0},
     {"ignore-serial", no_argument, nullptr, 0},
     {nullptr, 0, nullptr, 0},
 };
@@ -110,16 +108,13 @@ static const struct option long_options[] = {
     const std::string reset = "\033[0m";
 
 namespace {
-constexpr std::string_view kControlSocketDir = "/run/openhd";
-constexpr std::string_view kControlSocketPath = "/run/openhd/openhd_ctrl.sock";
-constexpr std::size_t kControlMaxLineLength = 4096;
-constexpr const char* kEmulateMonitorLong = "--emulate-monitor-card";
-constexpr const char* kEmulateMonitorShort = "-e";
+constexpr const char* kSkipSysutilsLong = "--skip-sysutils";
+constexpr const char* kSkipSysutilsShort = "-e";
 
-bool argv_has_emulate_monitor_card(int argc, char* argv[]) {
+bool argv_has_skip_sysutils(int argc, char* argv[]) {
   for (int i = 1; i < argc; ++i) {
-    if (std::strcmp(argv[i], kEmulateMonitorLong) == 0 ||
-        std::strcmp(argv[i], kEmulateMonitorShort) == 0) {
+    if (std::strcmp(argv[i], kSkipSysutilsLong) == 0 ||
+        std::strcmp(argv[i], kSkipSysutilsShort) == 0) {
       return true;
     }
   }
@@ -137,206 +132,6 @@ std::string default_openhd_uart_telemetry_device_for_platform() {
   return "/dev/serial1";
 }
 
-std::string trim_copy(std::string value) {
-  auto not_space = [](unsigned char ch) { return !std::isspace(ch); };
-  value.erase(value.begin(),
-              std::find_if(value.begin(), value.end(), not_space));
-  value.erase(std::find_if(value.rbegin(), value.rend(), not_space).base(),
-              value.end());
-  return value;
-}
-
-std::string to_upper(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(),
-                 [](unsigned char c) { return std::toupper(c); });
-  return value;
-}
-
-class OpenhdControlServer {
- public:
-  explicit OpenhdControlServer(std::shared_ptr<OHDInterface> iface)
-      : m_iface(std::move(iface)) {
-    m_thread = std::thread([this]() { run(); });
-  }
-
-  ~OpenhdControlServer() {
-    m_stop = true;
-    if (m_server_fd >= 0) {
-      ::close(m_server_fd);
-      m_server_fd = -1;
-    }
-    if (m_thread.joinable()) {
-      m_thread.join();
-    }
-    ::unlink(std::string(kControlSocketPath).c_str());
-  }
-
- private:
-  void run() {
-    std::error_code ec;
-    std::filesystem::create_directories(kControlSocketDir, ec);
-    if (ec) {
-      return;
-    }
-
-    ::unlink(std::string(kControlSocketPath).c_str());
-
-    const int server_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (server_fd < 0) {
-      return;
-    }
-    m_server_fd = server_fd;
-
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, std::string(kControlSocketPath).c_str(),
-                 sizeof(addr.sun_path) - 1);
-
-    if (::bind(server_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-      ::close(server_fd);
-      m_server_fd = -1;
-      return;
-    }
-
-    if (::listen(server_fd, 4) < 0) {
-      ::close(server_fd);
-      m_server_fd = -1;
-      return;
-    }
-
-    while (!m_stop) {
-      pollfd pfd{};
-      pfd.fd = server_fd;
-      pfd.events = POLLIN;
-      const int ready = ::poll(&pfd, 1, 500);
-      if (ready < 0) {
-        if (errno == EINTR) {
-          continue;
-        }
-        break;
-      }
-      if (ready == 0) {
-        continue;
-      }
-      if (pfd.revents & POLLIN) {
-        int client_fd = ::accept(server_fd, nullptr, nullptr);
-        if (client_fd < 0) {
-          continue;
-        }
-        handle_client(client_fd);
-        ::close(client_fd);
-      }
-    }
-  }
-
-  void handle_client(int fd) {
-    std::string buffer;
-    buffer.reserve(256);
-    char tmp[256];
-    while (buffer.size() < kControlMaxLineLength) {
-      const ssize_t count = ::recv(fd, tmp, sizeof(tmp), 0);
-      if (count > 0) {
-        buffer.append(tmp, static_cast<std::size_t>(count));
-        const auto pos = buffer.find('\n');
-        if (pos != std::string::npos) {
-          buffer = buffer.substr(0, pos);
-          break;
-        }
-        continue;
-      }
-      return;
-    }
-
-    if (buffer.empty()) {
-      return;
-    }
-
-    auto parsed = nlohmann::json::parse(buffer, nullptr, false);
-    if (parsed.is_discarded()) {
-      send_response(fd, false, "Invalid JSON payload.");
-      return;
-    }
-    if (!parsed.contains("type") ||
-        parsed.value("type", "") != "openhd.link.control") {
-      send_response(fd, false, "Unsupported control request.");
-      return;
-    }
-
-    LinkControlRequest request{};
-    if (parsed.contains("interface") && parsed["interface"].is_string()) {
-      request.interface_name = parsed["interface"].get<std::string>();
-    }
-    if (parsed.contains("frequency_mhz") && parsed["frequency_mhz"].is_number_integer()) {
-      request.frequency_mhz = parsed["frequency_mhz"].get<int>();
-    }
-    if (parsed.contains("channel_width_mhz") && parsed["channel_width_mhz"].is_number_integer()) {
-      request.channel_width_mhz = parsed["channel_width_mhz"].get<int>();
-    }
-    if (parsed.contains("mcs_index") && parsed["mcs_index"].is_number_integer()) {
-      request.mcs_index = parsed["mcs_index"].get<int>();
-    }
-    if (parsed.contains("tx_power_mw") && parsed["tx_power_mw"].is_number_integer()) {
-      request.tx_power_mw = parsed["tx_power_mw"].get<int>();
-    }
-    if (parsed.contains("tx_power_index") && parsed["tx_power_index"].is_number_integer()) {
-      request.tx_power_index = parsed["tx_power_index"].get<int>();
-    }
-    if (parsed.contains("power_level") && parsed["power_level"].is_string()) {
-      const auto raw_level = trim_copy(parsed["power_level"].get<std::string>());
-      if (!raw_level.empty()) {
-        auto numeric = raw_level;
-        if (!numeric.empty() && numeric.back() == '%') numeric.pop_back();
-        char* end = nullptr;
-        const long level = std::strtol(numeric.c_str(), &end, 10);
-        if (!end || *end != '\0' ||
-            level < openhd::WB_TX_POWER_LEVEL_MIN ||
-            level > openhd::WB_TX_POWER_LEVEL_MAX_OVERDRIVE ||
-            level % openhd::WB_TX_POWER_LEVEL_STEP != 0) {
-          send_response(fd, false, "Invalid power level value.");
-          return;
-        }
-        request.tx_power_level = static_cast<int>(level);
-      }
-    }
-
-    const bool has_values = request.frequency_mhz.has_value() ||
-                            request.channel_width_mhz.has_value() ||
-                            request.mcs_index.has_value() ||
-                            request.tx_power_mw.has_value() ||
-                            request.tx_power_index.has_value() ||
-                            request.tx_power_level.has_value();
-    if (!has_values) {
-      send_response(fd, false, "No RF values provided.");
-      return;
-    }
-
-    std::string error;
-    bool ok = false;
-    if (!m_iface) {
-      error = "OpenHD interface not ready.";
-    } else {
-      ok = m_iface->apply_link_control(request, &error);
-    }
-    send_response(fd, ok, error);
-  }
-
-  void send_response(int fd, bool ok, const std::string& message) {
-    nlohmann::json payload;
-    payload["type"] = "openhd.link.control.response";
-    payload["ok"] = ok;
-    if (!message.empty()) {
-      payload["message"] = message;
-    }
-    auto serialized = payload.dump();
-    serialized.push_back('\n');
-    (void)::send(fd, serialized.data(), serialized.size(), MSG_NOSIGNAL);
-  }
-
-  std::shared_ptr<OHDInterface> m_iface;
-  std::thread m_thread;
-  std::atomic<bool> m_stop{false};
-  int m_server_fd = -1;
-};
 }  // namespace
 
 struct OHDRunOptions {
@@ -345,7 +140,6 @@ struct OHDRunOptions {
   bool reset_from_sysutil = false;
   bool record_only = false;
   bool no_hotspot=false;
-  bool emulate_monitor_card = false;
   bool ignore_serial = false;
   int run_time_seconds = -1;  //-1= infinite, only usefully for debugging
   std::optional<std::string> openhd_uart_telemetry_device;
@@ -366,13 +160,14 @@ static void print_usage() {
     ss << " (disabled)";
   }
   ss << "] \n";
-  ss << "--emulate-monitor-card -e [Use a simulated monitor-mode WiFi card] \n";
+  ss << "--skip-sysutils -e [Lab only, skip SysUtils discovery] \n";
   ss << "--run-time-seconds -t [Manually specify run time (default "
         "infinite),for debugging] \n";
   // Static text: resolving the platform default here would run platform
   // discovery, which needs root and sysutils.
   ss << "--openhd_uart_telemetry [optional serial device, default "
         "/dev/OpenHD if present, /dev/ttymxc1 on ORQA, else /dev/serial1] \n";
+  ss << "--wave-profile    [Use Wave service environment and role] \n";
   ss << "--ignore-serial [Do not set up any serial telemetry endpoints] \n";
   std::cout << ss.str() << std::flush;
 }
@@ -396,6 +191,19 @@ static OHDRunOptions parse_run_parameters(int argc, char *argv[]) {
           } else {
             ret.openhd_uart_telemetry_device =
                 default_openhd_uart_telemetry_device_for_platform();
+          }
+        } else if (option_name == "wave-profile") {
+          try {
+            if (commandline_air.has_value())
+              throw std::invalid_argument("conflicting Wave role");
+            const auto profile = openhd::wave::service_profile();
+            commandline_air = profile.air;
+            if (setenv("OPENHD_WAVE_SOCKET", "openhd-wave", 1) ||
+                setenv("OPENHD_WAVE_BW", profile.bandwidth, 1))
+              throw std::runtime_error("cannot set Wave environment");
+          } catch (const std::exception& e) {
+            std::cerr << "Invalid Wave profile: " << e.what() << std::endl;
+            exit(EXIT_FAILURE);
           }
         } else if (option_name == "ignore-serial") {
           ret.ignore_serial = true;
@@ -425,8 +233,6 @@ static OHDRunOptions parse_run_parameters(int argc, char *argv[]) {
         ret.no_hotspot = true;
         break;
       case 'e':
-        ret.emulate_monitor_card = true;
-        openhd::set_wifi_monitor_card_emulate_override(true);
         break;
       case 'r':
         if (commandline_air != std::nullopt && commandline_air.value() == false) {
@@ -516,17 +322,10 @@ int main(int argc, char *argv[]) {
   const int worker_result = run_camera_worker_if_requested(argc, argv);
   if (worker_result >= 0) return worker_result;
 #endif
-#ifdef OPENHD_ENABLE_GUI
-  // The lab controller exclusively owns the selected radio. Do not start the
-  // normal interface/video workers against the same USB device.
-  return openhd::ui::run_wifi_test_gui();
-#endif
   openhd::ui::DashboardAction dashboard_action = openhd::ui::DashboardAction::None;
   // Curses changes the terminal's stdio state. Initialize it before OpenHD
   // starts any worker threads that can concurrently log to stdout.
-#ifndef OPENHD_ENABLE_GUI
   openhd::ui::init_ncurses();
-#endif
   if (openhd::ui::ncurses_active()) {
     openhd::log::enable_debug_logging_for_dashboard();
   }
@@ -537,10 +336,9 @@ int main(int argc, char *argv[]) {
   }
   auto& reporter = openhd::Reporter::instance();
   reporter.report(openhd::State::Booting);
-  const bool emulate_monitor_card = argv_has_emulate_monitor_card(argc, argv);
-  if (emulate_monitor_card) {
-    openhd::set_wifi_monitor_card_emulate_override(true);
-  } else {
+  const bool skip_sysutils = argv_has_skip_sysutils(argc, argv);
+  openhd::set_skip_sysutils(skip_sysutils);
+  if (!skip_sysutils) {
     if (!openhd::wait_for_sysutils()) {
       const auto compatible =
           OHDFilesystemUtil::opt_read_file("/proc/device-tree/compatible", false);
@@ -558,8 +356,6 @@ int main(int argc, char *argv[]) {
   openhd::generateSettingsDirectoryIfNonExists();
   const auto platform = OHDPlatform::instance();
   reporter.report(openhd::State::Starting);
-  // Generate the keys and delete pw if needed
-  OHDInterface::generate_keys_from_pw_if_exists_and_delete();
   // Parse the program arguments
   // This is the console we use inside main, in general different openhd
   // modules/classes have their own loggers with different tags
@@ -660,7 +456,6 @@ int main(int argc, char *argv[]) {
       // << " Dirty:" << OHDUtil::yes_or_no(git_AnyUncommittedChanges()) << "\n";
       std::cout << ss.str() << std::flush;
       // openhd::debug_config();
-      // OHDInterface::print_internal_fec_optimization_method();
     }
 
     // Intentionally do not manage qopenhd via systemctl from OpenHD.
@@ -686,21 +481,8 @@ int main(int argc, char *argv[]) {
 
     // Then start ohdInterface, which discovers detected wifi cards and more.
     std::shared_ptr<OHDInterface> ohdInterface = nullptr;
-    std::unique_ptr<OpenhdControlServer> controlServer = nullptr;
     if (!options.record_only) {
       ohdInterface = std::make_shared<OHDInterface>(profile, options.no_hotspot);
-      controlServer = std::make_unique<OpenhdControlServer>(ohdInterface);
-      if (!ohdInterface->has_real_monitor_mode_cards() &&
-          !ohdInterface->has_primary_link()) {
-        const std::string detected_cards =
-            ohdInterface->describe_discovered_wifi_cards_with_drivers();
-        const std::string no_wifi_card_message =
-            detected_cards == "none"
-                ? "No openhd wifibroadcast card found (no WiFi cards detected)"
-                : "No openhd wifibroadcast card found (detected WiFi cards: " +
-                      detected_cards + ")";
-        startup_errors.push_back(no_wifi_card_message);
-      }
       if (!ohdInterface->has_primary_link()) {
         const std::string no_link_message =
             "No functional link detected (WiFi/Microhard/Ethernet)";
@@ -763,7 +545,7 @@ int main(int argc, char *argv[]) {
     if (ohdTelemetry) {
       ohdTelemetry->settings_generic_ready();
       // The camera and generic parameter providers have read the initial plan.
-      if (!emulate_monitor_card && !std::getenv("OPENHD_INITIAL_SETTINGS_FILE")) {
+      if (!skip_sysutils && !std::getenv("OPENHD_INITIAL_SETTINGS_FILE")) {
         std::error_code error;
         std::filesystem::remove(openhd::INITIAL_PARAMETER_SETTINGS_PATH, error);
         if (error) {
@@ -771,7 +553,7 @@ int main(int argc, char *argv[]) {
                           error.message());
         }
       }
-      // now telemetry can send / receive data via wifibroadcast
+      // now telemetry can send / receive data via the active link
       if (ohdInterface) {
         ohdTelemetry->set_link_handle(ohdInterface->get_link_handle());
       }

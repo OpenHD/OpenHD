@@ -68,16 +68,12 @@ OHDVideoAir::OHDVideoAir(std::vector<XCamera> cameras,
   }
   m_generic_settings = std::make_unique<AirCameraGenericSettingsHolder>();
   auto& bitrate_actions = openhd::LinkActionHandler::instance();
-  const bool automatic = m_generic_settings->get_settings().auto_link_bitrate < 0
-      ? (!bitrate_actions.wb_legacy_auto_bitrate || bitrate_actions.wb_legacy_auto_bitrate())
-      : m_generic_settings->get_settings().auto_link_bitrate != 0;
+  const bool automatic = m_generic_settings->get_settings().auto_link_bitrate != 0;
   bitrate_actions.register_auto_bitrate_setting([this](bool enabled) {
     if (m_generic_settings->get_settings().auto_link_bitrate != int(enabled)) {
       m_generic_settings->unsafe_get_settings().auto_link_bitrate = int(enabled);
       m_generic_settings->persist();
     }
-    auto& actions = openhd::LinkActionHandler::instance();
-    if (actions.wb_sync_auto_bitrate) actions.wb_sync_auto_bitrate(enabled);
   });
   bitrate_actions.set_video_auto_bitrate(automatic);
   if (m_generic_settings->get_settings().switch_primary_and_secondary &&

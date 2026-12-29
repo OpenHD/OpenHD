@@ -50,7 +50,7 @@ static constexpr auto ETHERNET_OPERATING_MODE_HOTSPOT = 1;
 // provides internet. a bit complicated :/
 static constexpr auto ETHERNET_OPERATING_MODE_EXTERNAL_DEVICE = 2;
 
-// Networking related settings, separate from wb_link
+// Networking related settings, separate from Wave
 struct NetworkingSettings {
   // wifi mode exposed via mavlink (OFF / HOTSPOT / CONNECT)
   int wifi_operating_mode = WIFI_MODE_HOTSPOT;

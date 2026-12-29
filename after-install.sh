@@ -24,7 +24,9 @@
 ################################################################################
 
 systemctl daemon-reload
-systemctl enable --now openhd-fleet-setup.service
+if [[ -f /etc/systemd/system/openhd-fleet-setup.service ]]; then
+    systemctl enable --now openhd-fleet-setup.service
+fi
 systemctl enable openhd.service
 if [[ -f /etc/systemd/system/openhd-npu-detection.socket ]]; then
     systemctl enable --now openhd-npu-detection.socket || true

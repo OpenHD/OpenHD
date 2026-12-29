@@ -33,7 +33,7 @@
 
 /**
  * Keeps track of recently forwarded mavlink messages and drops duplicates
- * regardless of which link they arrive on (wifibroadcast or UART). This lets
+ * regardless of which link they arrive on (Wave or UART). This lets
  * us transmit on multiple paths while only forwarding a single copy to
  * consumers.
  */

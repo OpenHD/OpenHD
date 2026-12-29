@@ -109,10 +109,7 @@ struct SysutilSettings {
   bool run_as_air = false;
   bool run_record_only = false;
   bool wifi_enable_autodetect = true;
-  std::string wifi_wb_link_cards;
   std::string wifi_hotspot_card;
-  bool wifi_monitor_card_emulate = false;
-  bool wifi_force_no_link_but_hotspot = false;
   bool wifi_local_network_enable = false;
   std::string wifi_local_network_ssid;
   std::string wifi_local_network_password;

@@ -11,7 +11,7 @@
 #include <optional>
 #include <vector>
 
-namespace openhd::wb_latency {
+namespace openhd::video_latency {
 
 inline int64_t monotonic_us() {
   return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -141,4 +141,4 @@ class ReceiverTiming {
   std::array<std::deque<Picture>, 2> m_pictures;
 };
 
-}  // namespace openhd::wb_latency
+}  // namespace openhd::video_latency

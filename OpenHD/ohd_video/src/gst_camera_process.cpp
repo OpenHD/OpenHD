@@ -234,7 +234,7 @@ void CameraProcess::run() {
         external_plugin() ? "1" : "0",
         getConfigBasePath(),
         getVideoPath(),
-        openhd::is_wifi_monitor_card_emulate_override_enabled() ? "1" : "0",
+        openhd::skip_sysutils() ? "1" : "0",
         std::to_string(getpid())};
     const bool start_subframe = try_subframe;
     try_subframe = false;
@@ -417,7 +417,7 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
   setsockopt(3, SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity));
   setConfigBasePath(argv[7]);
   setVideoPath(argv[8]);
-  openhd::set_wifi_monitor_card_emulate_override(std::atoi(argv[9]) != 0);
+  openhd::set_skip_sysutils(std::atoi(argv[9]) != 0);
   XCamera camera{};
   camera.camera_type = std::stoi(argv[2]);
   camera.index = std::stoi(argv[3]);

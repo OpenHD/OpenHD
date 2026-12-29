@@ -216,11 +216,11 @@ AirTelemetry::AirTelemetry(bool ignoreSerial)
 AirTelemetry::~AirTelemetry() {
   // Ground requests can still arrive while the tethered TCP server is being
   // shut down. Drain all senders while their destinations are still alive.
-  if (m_wb_endpoint) m_wb_endpoint->registerCallback(nullptr);
+  if (m_link_endpoint) m_link_endpoint->registerCallback(nullptr);
   if (m_tcp_server) m_tcp_server->registerCallback(nullptr);
   if (m_openhd_uart_serial) m_openhd_uart_serial->disable();
   if (m_fc_serial) m_fc_serial->disable();
-  m_wb_endpoint.reset();
+  m_link_endpoint.reset();
   m_tcp_server.reset();
   openhd::SecondaryTelemetryStatus::instance().set_configured("UART", false);
 }
@@ -238,7 +238,7 @@ void AirTelemetry::send_messages_fc(std::vector<MavlinkMessage>& messages) {
 void AirTelemetry::send_messages_ground_unit(
     std::vector<MavlinkMessage>& messages) {
   record_mavlink_messages(messages, "sent", "openhd_air", "ground_unit");
-  if (m_wb_endpoint) {
+  if (m_link_endpoint) {
     // Optimization: Increase reliability of responding to mavlink (extended)
     // parameter set responses
     for (auto& msg : messages) {
@@ -249,7 +249,7 @@ void AirTelemetry::send_messages_ground_unit(
         msg.recommended_n_injections = 2;
       }
     }
-    m_wb_endpoint->sendMessages(messages);
+    m_link_endpoint->sendMessages(messages);
   }
   // Not technically correct, but works
   if (m_tcp_server) {
@@ -547,8 +547,8 @@ void AirTelemetry::loop_infinite(bool& terminate,
       last_log = std::chrono::steady_clock::now();
       // m_console->debug("AirTelemetry::loopInfinite()");
       //  for debugging, check if any of the endpoints is not alive
-      if (enableExtendedLogging && m_wb_endpoint) {
-        m_console->debug(m_wb_endpoint->createInfo());
+      if (enableExtendedLogging && m_link_endpoint) {
+        m_console->debug(m_link_endpoint->createInfo());
       }
     }
     auto fc_requests = m_ohd_main_component->poll_fc_firmware();
@@ -616,8 +616,8 @@ void AirTelemetry::sync_adsb_component_locked() {
 std::string AirTelemetry::create_debug() {
   std::stringstream ss;
   // ss<<"AT:\n";
-  if (m_wb_endpoint) {
-    ss << m_wb_endpoint->createInfo();
+  if (m_link_endpoint) {
+    ss << m_link_endpoint->createInfo();
   }
   return ss.str();
 }
@@ -1064,8 +1064,8 @@ void AirTelemetry::configure_openhd_uart_telemetry(
 }
 
 void AirTelemetry::set_link_handle(std::shared_ptr<OHDLink> link) {
-  m_wb_endpoint = std::make_unique<WBEndpoint>(link, "wb_tx");
-  m_wb_endpoint->registerCallback([this](std::vector<MavlinkMessage> messages) {
+  m_link_endpoint = std::make_unique<LinkEndpoint>(link, "link_tx");
+  m_link_endpoint->registerCallback([this](std::vector<MavlinkMessage> messages) {
     auto filtered = m_uart_deduplicator.filter_and_mark(messages);
     if (!filtered.empty()) {
       on_messages_ground_unit(filtered);

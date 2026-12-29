@@ -6,12 +6,8 @@ the lowest available budget wins; independent link capacities are never added.
 Removed links stop constraining the encoders. A late update from a removed link
 is ignored.
 
-WiFiBroadcast supplies its existing MCS/FEC-derived payload budget. It reserves
-10% of that budget for headroom, in addition to fixed/essential reservations.
-Camera targets are held between MCS/FEC, camera-share, camera-availability or
-encoder-limit changes. Live telemetry/audio traffic updates the measurements
-without continually retuning the encoders; reservations refresh on the next
-configuration change. Artosyn
+Wave supplies the SmartLink encoder budget. The allocator applies its shared
+headroom policy without an extra fixed radio reservation. Artosyn
 supplies its existing modem estimate. Ethernet uses negotiated port speed and
 peer probes without substituting an encoder ceiling for reported link capacity.
 The shared allocator limits the adjustable encoder pool to **50,000 kbit/s total**
@@ -29,9 +25,7 @@ capacity. These estimates are congestion signals, not a WAN speed test.
 The common allocator reserves essential traffic, fixed camera traffic, audio
 and overhead before splitting the remaining pool using `V_PRIMARY_PERC`. Encoder
 hardware limits still apply. `V_AUTO_BITRATE` controls automatic allocation for
-all transports. Turning it off restores saved per-camera bitrates. Existing
-WiFiBroadcast manual/automatic choice is migrated on first use, and its legacy
-`VARIABLE_BITRATE` control remains an alias. Automatic updates do not overwrite
+all transports. Turning it off restores saved per-camera bitrates. Automatic updates do not overwrite
 the saved manual bitrate.
 
 LTE now carries the original primary and secondary RTP streams. It does not

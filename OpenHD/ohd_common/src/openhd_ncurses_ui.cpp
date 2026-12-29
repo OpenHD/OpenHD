@@ -1,8 +1,5 @@
 #include "openhd_ncurses_ui.h"
 #include "openhd_spdlog.h"
-#ifdef OPENHD_PORTABLE_GROUND
-#include "ground_config.h"
-#endif
 
 #include <atomic>
 #include <mutex>
@@ -112,7 +109,7 @@ LogCategory categorize(const std::string& name, const std::string& message) {
       text.find("serial") != std::string::npos || text.find("adsb") != std::string::npos ||
       text.find("sbus") != std::string::npos || text.find("joystick") != std::string::npos)
     return LogCategory::Telemetry;
-  if (text.find("wifi") != std::string::npos || text.find("wifibroadcast") != std::string::npos ||
+  if (text.find("wifi") != std::string::npos || text.find("wave") != std::string::npos ||
       text.find("wb_") != std::string::npos || text.find("wbtx") != std::string::npos ||
       text.find("wbrx") != std::string::npos || text.find("radio") != std::string::npos ||
       text.find("artosyn") != std::string::npos || text.find("microhard") != std::string::npos ||
@@ -459,9 +456,6 @@ void ncurses_log(const std::string& name, int level, const std::string& message)
   while (std::getline(stream,line)) {
     const auto text = prefix.str()+clean(line);
     state.logs.push_back({text, level, categorize(name, line)});
-#ifdef OPENHD_PORTABLE_GROUND
-    openhd::ground::record_console_line(text);
-#endif
     if (state.session_log) {
       std::fwrite(text.data(), 1, text.size(), state.session_log);
       std::fputc('\n', state.session_log);
@@ -578,7 +572,7 @@ void update_ncurses() {
     panel(header,0,7,third,"Link Status");
     panel(header,third,7,third,"Devices");
     panel(header,third*2,7,COLS-third*2,"Network");
-    const char* names[] = {"WiFiBroadcast", "Artosyn", "Microhard", "Ethernet", "LTE"};
+    const char* names[] = {"Wave", "Artosyn", "Microhard", "Ethernet", "LTE"};
     const char* short_names[] = {"WiFi", "Art", "MH", "Eth", "LTE"};
     for (int i=0;i<5;++i) {
       put(header+i+1,2,third < 29 ? short_names[i] : names[i],0,third-4);
@@ -632,7 +626,7 @@ void update_ncurses() {
       if (state.network.empty()) put(5,left+2,"No IPv4 address assigned.");
     } else if (state.page == 2) {
       const char* entries[] = {
-          "Devourer / USB radio", "Camera / video pipelines", "WiFiBroadcast / radio link",
+          "Devourer / USB radio", "Camera / video pipelines", "Wave / radio link",
           "Telemetry / MAVLink / serial", "System / plugins / other",
           "Enable all debug sources", "Clear all selections", "Runtime OpenHD logs",
           state.status.portable_controls ? "Save all logs to profile folder" : "Save all logs to SD card"};

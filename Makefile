@@ -22,7 +22,7 @@ VENV_PYTHON := .venv/bin/python3
 PYTHON      ?= $(if $(wildcard $(VENV_PYTHON)),$(VENV_PYTHON),python3)
 KCONFIG      = $(PYTHON) scripts/kconfig.py --config $(CONFIG_FILE)
 
-UNIT_TESTS  := test_openhd_util test_config test_logging test_image_release test_bandwidth_allocation test_wb_auto_rate
+UNIT_TESTS  := test_openhd_util test_config test_logging test_image_release test_bandwidth_allocation test_wave_smartlink test_wave_profile
 
 .PHONY: help setup menuconfig config build air ground debug test \
         install clean distclean orqa portable rk3588 x21 luckfox lyra
@@ -95,7 +95,8 @@ debug: debug_defconfig
 test: build
 	@cmake --build "$(BUILD_DIR)" --parallel $(NPROC) --target $(UNIT_TESTS)
 	@set -e; for t in test_openhd_util test_config test_image_release test_bandwidth_allocation; do echo "== $$t"; "$(BUILD_DIR)/ohd_common/$$t"; done
-	@"$(BUILD_DIR)/ohd_interface/test_wb_auto_rate"
+	@"$(BUILD_DIR)/ohd_interface/test_wave_smartlink"
+	@"$(BUILD_DIR)/ohd_interface/test_wave_profile"
 	@# Isolated directories and forced logging, so a failed initialisation
 	@# fails the test instead of silently skipping its checks.
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; echo "== test_logging"; \

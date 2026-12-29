@@ -100,7 +100,6 @@ jobs:
           submodules: true
           token: ${{ secrets.OPENHD_SUBMODULE_TOKEN }}
 
-      - uses: ./.github/actions/fetch-devourer
 
       - name: Install build tools
         run: |

@@ -5,7 +5,7 @@
 OpenHD:
 - ohd_common/inc/openhd_bandwidth_allocation.hpp: per-link-instance budgeting and snapshots.
 - ohd_common/inc/openhd_link_usage.hpp: non-consuming sampled traffic lookup.
-- ohd_common/inc/openhd_action_handler.h and ohd_interface/src/wb_link.cpp: existing controller integration and disable restoration.
+- ohd_common/inc/openhd_action_handler.h and ohd_interface/src/wave_link.cpp: Wave controller integration.
 - ohd_video/src/ohd_video_air.cpp and its header: consumer discovery, liveness and target application.
 - CameraStream, GStreamerStream, CameraProcess and LibcameraAppStream headers: existing minimum bitrate constraints.
 - ohd_telemetry/src/internal/OHDMainComponent.cpp: optional BWA1 snapshot telemetry.
@@ -23,8 +23,8 @@ QOpenHD:
 
 ## Integration and persistence
 
-`VARIABLE_BITRATE` remains the persistent Air WiFi controller switch. The single
-WBLink MCS/FEC recommendation feeds the allocator in OHDVideoAir; no additional
+`V_AUTO_BITRATE` remains the persistent Air WiFi controller switch. The single
+Wave SmartLink recommendation feeds the allocator in OHDVideoAir; no additional
 rate-control thread, TX-drop reduction, or loss-based controller is introduced.
 Disabling restores each controllable encoder's saved manual rate as a temporary
 capacity-limit request. It never rewrites BITRATE_MBITS, camera type, or stream settings.
@@ -41,7 +41,7 @@ while dynamic allocation is enabled.
 
 `openhd_bandwidth_allocation.hpp` defines Transport, Consumer, Priority, Control,
 Allocator and a synchronized snapshot Store. Each transport type and instance has separate history;
-no capacities are added. Current integration allocates WiFiBroadcast only. UART
+no capacities are added. Wave supplies a separate encoder budget. UART
 offloading, link aggregation and automatic consumer migration are not implemented.
 The existing usage registry provides a non-consuming, three-second-fresh view of
 its sampled per-category counters, so the telemetry sender remains the only sampler.

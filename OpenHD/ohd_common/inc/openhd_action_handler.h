@@ -41,7 +41,7 @@
 #include "openhd_util.h"
 
 // This class exists to handle the rare case(s) when one openhd module needs to
-// talk to another. For example, the wb link (ohd_interface) might request a
+// talk to another. For example, the active link (ohd_interface) might request a
 // lower encoder bitrate (ohd_video) Since we do not have any code dependencies
 // between the subbmodules directly (other than that they all depend on
 // ohd_common) we solve this issue by exposing action handlers as singletons
@@ -141,7 +141,6 @@ class LinkActionHandler {
  public:
   enum PrimaryLinkType : int {
     PRIMARY_LINK_NONE = 0,
-    PRIMARY_LINK_WIFIBROADCAST = 1,
     PRIMARY_LINK_ETHERNET = 2,
     PRIMARY_LINK_MICROHARD = 3,
     PRIMARY_LINK_ARTOSYN = 4,
@@ -187,7 +186,7 @@ class LinkActionHandler {
     m_action_request_bitrate_change =
         std::make_shared<ACTION_REQUEST_BITRATE_CHANGE>(cb);
   }
-  // called by ohd_interface / wb
+  // called by ohd_interface
   void action_request_bitrate_change_handle(
       LinkBitrateInformation link_bitrate_info) {
     if (link_bitrate_info.transport != openhd::bandwidth::Transport::Unknown) {
@@ -218,8 +217,6 @@ class LinkActionHandler {
     std::lock_guard<std::mutex> lock(m_bitrate_router_mutex);
     m_bitrate_router.routed(openhd::bandwidth::transport_for(name), enabled);
   }
-  std::function<bool()> wb_legacy_auto_bitrate;
-  std::function<void(bool)> wb_sync_auto_bitrate;
   bool video_auto_bitrate_enabled() const { return m_video_auto_bitrate.load(); }
   void register_auto_bitrate_setting(std::function<void(bool)> cb) {
     std::lock_guard<std::mutex> lock(m_auto_bitrate_mutex);
@@ -254,53 +251,9 @@ class LinkActionHandler {
   std::function<void(bool)> m_auto_bitrate_setting;
   std::atomic_bool m_video_auto_bitrate{true};
  public:
-  // checking both 2G and 5G channels takes really long, but in rare cases might
-  // be wanted by the user checking both 20Mhz and 40Mhz (instead of only either
-  // of them both) also duplicates the scan time
-  struct ScanChannelsParam {
-    uint32_t channels_to_scan = 0;
-    // Bitmask of channel widths to scan for (5/10/20/40/80).
-    // Use scan_channel_width_bit(width_mhz) to construct.
-    uint32_t channel_widths_mask = 0;
-    // A literal 10, 20 or 40 MHz request must match Air's advertised width.
-    // Legacy requests may discover Air on any supported width.
-    int required_air_width_mhz = 0;
-
-    bool accepts_air_width(int width_mhz) const {
-      return (width_mhz == 10 || width_mhz == 20 || width_mhz == 40) &&
-             (required_air_width_mhz == 0 || width_mhz == required_air_width_mhz);
-    }
-
-    // COMMAND_LONG param3: 0 = primary radio, 1 = passive Nexmon scout.
-    bool use_nexmon = false;
-  };
-  std::function<bool(ScanChannelsParam)> wb_cmd_scan_channels = nullptr;
-
-  static constexpr uint32_t scan_channel_width_bit(int width_mhz) {
-    switch (width_mhz) {
-      case 5:
-        return 1u << 4;
-      case 10:
-        return 1u << 0;
-      case 20:
-        return 1u << 1;
-      case 40:
-        return 1u << 2;
-      case 80:
-        return 1u << 3;
-      default:
-        return 0;
-    }
-  }
-
- public:
   // Cleanup, set all lambdas that handle things to nullptr
   void disable_all_callables() {
     action_request_bitrate_change_register(nullptr);
-    wb_cmd_scan_channels = nullptr;
-    wb_cmd_analyze_channels = nullptr;
-    wb_cmd_apply_radio_settings = nullptr;
-    wb_get_supported_channels = nullptr;
   }
 
  private:
@@ -439,7 +392,7 @@ class LinkActionHandler {
   std::mutex m_cam_info_cam1_mutex;
   std::mutex m_cam_info_cam2_mutex;
   // LINK STATISTICS
-  // Written by wb_link, published via mavlink by telemetry OHDMainComponent
+  // Written by the active link, published via mavlink by telemetry OHDMainComponent
  private:
   std::mutex m_last_link_stats_mutex;
   openhd::link_statistics::StatsAirGround m_last_link_stats{};
@@ -474,18 +427,6 @@ class LinkActionHandler {
       stats.ready = false;
     return stats;
   }
-
- public:
-  std::function<std::vector<uint16_t>()> wb_get_supported_channels = nullptr;
-  // Analysis profile: 0 quick, 1 medium (2x), 2 detailed (two medium sweeps).
-  std::function<bool(int, int)> wb_cmd_analyze_channels = nullptr;
-  struct RadioSettingsParam {
-    bool enable_rc_openhd_control = false;
-    uint8_t mcs_via_rc_channel = 0;
-    uint8_t bw_via_rc_channel = 0;
-    uint8_t tx_mode_via_rc_channel = 0;
-  };
-  std::function<bool(RadioSettingsParam)> wb_cmd_apply_radio_settings = nullptr;
 
  public:
   std::atomic<int> scan_channels_air_unit_progress = -1;

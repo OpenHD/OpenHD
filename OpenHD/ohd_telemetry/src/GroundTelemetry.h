@@ -31,7 +31,7 @@
 #include "endpoints/SerialEndpoint.h"
 #include "endpoints/TCPEndpoint.h"
 #include "endpoints/UDPEndpoint.h"
-#include "endpoints/WBEndpoint.h"
+#include "endpoints/LinkEndpoint.h"
 #include "internal/OHDMainComponent.h"
 #include "internal/UartDeduplicator.h"
 #include "internal/UartPrioritizer.h"
@@ -129,7 +129,7 @@ class GroundTelemetry : public MavlinkSystem {
   // EXP - always on TCP mavlink server
   std::unique_ptr<TCPEndpoint> m_tcp_server = nullptr;
   // send/receive data via wb
-  std::unique_ptr<WBEndpoint> m_wb_endpoint;
+  std::unique_ptr<LinkEndpoint> m_link_endpoint;
   UartDeduplicator m_uart_deduplicator;
   UartPrioritizer m_uart_prioritizer;
   std::shared_ptr<OHDMainComponent> m_ohd_main_component;

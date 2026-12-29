@@ -9,7 +9,6 @@ output_dir="$(realpath -m "${2:?${usage}}")"
 test -x "${sdk_dir}/relocate-sdk.sh"
 test -f "${sdk_dir}/environment-setup"
 test -f "${sdk_dir}/share/buildroot/toolchainfile.cmake"
-test -f "${repo_root}/OpenHD/ohd_interface/lib/wifibroadcast/wifibroadcast/WBLib.cmake"
 
 "${sdk_dir}/relocate-sdk.sh"
 # shellcheck disable=SC1091
@@ -56,9 +55,7 @@ cmake -S "${repo_root}/OpenHD" -B "${build_dir}" \
   -DROCKCHIP_MPP_LIBRARY="${mpp_prefix}/lib/librockchip_mpp.so" \
   -DOPENHD_MPP_ONLY=OFF \
   -DENABLE_GSTREAMER=ON \
-  -DOPENHD_ENABLE_DEVOURER=OFF \
   -DBUILD_SHARED_LIBS=OFF
-grep -qx 'OPENHD_ENABLE_DEVOURER:BOOL=OFF' "${build_dir}/CMakeCache.txt"
 cmake --build "${build_dir}" --parallel "$(nproc)" --target openhd
 
 # The radio daemon and Wave are deployed separately. Reject a static
@@ -91,8 +88,6 @@ copy_library_family() {
 copy_library_family 'libPocoFoundation.so*'
 copy_library_family 'libPocoNet.so*'
 copy_library_family 'libPocoEncodings.so*'
-copy_library_family 'libpcap.so*'
-copy_library_family 'libsodium.so*'
 copy_library_family 'libusb-1.0.so*'
 copy_library_family 'librtlsdr.so*'
 cp -a "${mpp_prefix}"/lib/librockchip_mpp.so* "${stage_dir}/usr/lib/"

@@ -59,7 +59,6 @@ jobs:
           submodules: true
           token: ${{ secrets.OPENHD_SUBMODULE_TOKEN }}
 
-      - uses: ./.github/actions/fetch-devourer
 
       - name: Install native package dependencies
         if: matrix.architecture == 'amd64'
@@ -67,10 +66,6 @@ jobs:
         with:
           make-setup: "false"
           extra-packages: python3-cryptography
-
-      - name: Verify signed OTA and lossy transfer
-        if: matrix.architecture == 'amd64'
-        run: /usr/bin/python3 -m unittest discover -s OpenHD/tests -p test_wb_ota.py -v
 
       - name: Build native AMD64 package
         if: matrix.architecture == 'amd64'
@@ -160,10 +155,13 @@ jobs:
           dpkg-deb -x "${package}" "${RUNNER_TEMP}/package-root"
           package_root="${RUNNER_TEMP}/package-root"
           openhd_binary="${package_root}/usr/local/bin/openhd"
-          test -x "${package_root}/usr/local/bin/openhd-wb-ota"
-          test -f "${package_root}/etc/systemd/system/openhd-wb-ota.service"
-          dpkg-deb -f "${package}" Depends | grep -qw python3-cryptography
+          test -f "${package_root}/etc/systemd/system/openhd-devourer.service"
+          test -f "${package_root}/etc/systemd/system/openhd-wave.service"
           readelf -d "${openhd_binary}" | tee openhd-needed.txt
+          if grep -Ei 'wifibroadcast|libdevourer' openhd-needed.txt; then
+            echo "Radio backends must run as separate services."
+            exit 1
+          fi
           if grep -qi libcamera openhd-needed.txt; then
             echo "Portable package must not link libcamera directly."
             exit 1
@@ -275,8 +273,6 @@ jobs:
           git clone "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" -b "${GITHUB_REF_NAME}" \
             /opt/OpenHD-ChrootCompiler/additionalFiles
           git -C /opt/OpenHD-ChrootCompiler/additionalFiles submodule update --init
-          git -C /opt/OpenHD-ChrootCompiler/additionalFiles submodule update \
-            --init --checkout OpenHD/ohd_interface/lib/devourer
           git clone --recurse-submodules \
             https://github.com/OpenHD-Technologies/OpenHD-ArtLink.git \
             /opt/OpenHD-ChrootCompiler/additionalFiles/OpenHD-ArtLink
@@ -351,7 +347,6 @@ jobs:
         with:
           submodules: true
           token: ${{ secrets.OPENHD_SUBMODULE_TOKEN }}
-      - uses: ./.github/actions/fetch-devourer
       - name: Checkout OpenHD SysUtils
         uses: actions/checkout@v7
         with:
@@ -383,7 +378,6 @@ jobs:
           OpenHD/scripts/setup_orqa_sdk.sh \
             "${RUNNER_TEMP}/orqa-sdk" \
             "${RUNNER_TEMP}/poco-libraries.zip" \
-            "${RUNNER_TEMP}/libsodium-libraries.zip" \
             "${RUNNER_TEMP}/gst-perf-plugin.zip"
       - name: Build native QOpenHD and GL compositor for Orqa
         run: |
@@ -461,8 +455,6 @@ jobs:
           # Poco shared libraries  → /usr/lib
           unzip -o "${RUNNER_TEMP}/poco-libraries.zip"    -d "${deploy}/usr/lib/"
 
-          # libsodium shared library → /usr/lib
-          unzip -o "${RUNNER_TEMP}/libsodium-libraries.zip" -d "${deploy}/usr/lib/"
 
           # RTL-SDR shared library used by the built-in ADS-B receiver
           source "${RUNNER_TEMP}/orqa-sdk/environment-setup-armv8a-poky-linux"

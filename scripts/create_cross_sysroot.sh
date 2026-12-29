@@ -39,11 +39,6 @@ packages=(
   libncurses-dev
   libusb-1.0-0-dev
   librtlsdr-dev
-  libpcap-dev
-  libsodium-dev
-  libnl-3-dev
-  libnl-genl-3-dev
-  libnl-route-3-dev
   libsdl2-dev
   libgstreamer1.0-dev
   libgstreamer-plugins-base1.0-dev
@@ -55,9 +50,6 @@ packages=(
   libfreetype6-dev
   zlib1g-dev
 )
-if [[ "${OPENHD_ENABLE_GUI:-OFF}" == "ON" ]]; then
-  packages+=(qtbase5-dev)
-fi
 package_csv="$(IFS=,; echo "${packages[*]}")"
 
 rm -rf "${output_dir}"

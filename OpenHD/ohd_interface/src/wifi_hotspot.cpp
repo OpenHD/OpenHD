@@ -130,15 +130,12 @@ bool WifiHotspot::util_delete_nm_file() {
 }
 
 WifiHotspot::WifiHotspot(OHDProfile profile, WiFiCard wifiCard,
-                         const openhd::WifiSpace& wifibroadcast_frequency_space,
                          std::string hotspot_ssid_override,
                          std::string hotspot_password_override)
     : m_profile(std::move(profile)),
       m_wifi_card(std::move(wifiCard)),
       m_hotspot_ssid_override(std::move(hotspot_ssid_override)),
       m_hotspot_password_override(std::move(hotspot_password_override)) {
-  m_use_5G_channel = WifiHotspot::get_use_5g_channel(
-      m_wifi_card, wifibroadcast_frequency_space);
   m_console = openhd::log::create_or_get("wifi_hs");
   // create the connection (no matter if hotspot is enabled) such that we can
   // just enable / disable it by running connection up / down.
@@ -215,23 +212,6 @@ void WifiHotspot::set_enabled_async(bool enable) {
   } else {
     stop_async();
   }
-}
-
-bool WifiHotspot::get_use_5g_channel(
-    const WiFiCard& wifiCard,
-    const openhd::WifiSpace& wifibroadcast_frequency_space) {
-  const bool wifibroadcast_uses_5G =
-      wifibroadcast_frequency_space == openhd::WifiSpace::G5_8;
-  bool should_use_5G = !wifibroadcast_uses_5G;
-  if (should_use_5G && !wifiCard.supports_5GHz()) {
-    openhd::log::get_default()->debug(
-        "openhd needs 5G hotspot but hotspot card only supports 2G,you'l get "
-        "really bad interference");
-    openhd::log::get_default()->debug("Using 2.4G hotspot");
-    should_use_5G = false;
-  }
-  // Not seen a 5G only card yet
-  return should_use_5G;
 }
 
 uint16_t WifiHotspot::get_frequency() {

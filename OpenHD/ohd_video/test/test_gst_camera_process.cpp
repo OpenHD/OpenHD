@@ -433,7 +433,7 @@ int main(int argc, char* argv[]) {
     const auto path = directory.path.string() + "/";
     setConfigBasePath(path.c_str());
     setVideoPath(path.c_str());
-    openhd::set_wifi_monitor_card_emulate_override(true);
+    openhd::set_skip_sysutils(true);
     if (argc == 2 && std::string(argv[1]) == "--disabled-only") {
       test_disabled_lifecycle();
       return 0;

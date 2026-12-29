@@ -201,7 +201,7 @@ stored inside the existing `settings.json`:
 ```
 
 The backend owner opts into initial seeding by setting `Setting::seed_allowed`
-from `PersistentSettings::created_defaults()`. Camera and wifibroadcast settings implement this
+from `PersistentSettings::created_defaults()`. Camera settings implement this
 binding. Existing persistent settings are never overwritten by this plan.
 Owners of additional provisionable settings must add the same ownership binding;
 merely advertising a field does not authorize overwriting persistent data.

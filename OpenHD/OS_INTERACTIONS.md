@@ -10,6 +10,6 @@ list of those things:
     /usr/local/share/openhd/. This directory needs to be write / readable
 3) To change CSI cameras on rpi, /usr/local/bin/ohd_camera_setup.sh is called
 4) For all wifi hotspot / client functionalities, network manager needs to be installed.
-    The wifibroadcast card(s) are taken from nw at start and given back on proper termination
+    Devourer owns the USB radio adapters separately.
 5) For wifi card discovery, iw needs to be installed
 6) For usb camera(s), some v4l2 commands might be called

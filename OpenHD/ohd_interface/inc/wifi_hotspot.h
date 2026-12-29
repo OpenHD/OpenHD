@@ -53,16 +53,11 @@ class WifiHotspot {
    * connect/disconnect events.
    */
   explicit WifiHotspot(OHDProfile profile, WiFiCard wifiCard,
-                       const openhd::WifiSpace& wifibroadcast_frequency_space,
                        std::string hotspot_ssid_override = {},
                        std::string hotspot_password_override = {});
   WifiHotspot(const WifiHotspot&) = delete;
   WifiHotspot(const WifiHotspot&&) = delete;
   ~WifiHotspot();
-  // Use opposite frequency band to wfb if possible
-  static bool get_use_5g_channel(
-      const WiFiCard& wifiCard,
-      const openhd::WifiSpace& wifibroadcast_frequency_space);
   //
   void set_enabled_async(bool enable);
   uint16_t get_frequency();
@@ -86,7 +81,7 @@ class WifiHotspot {
   bool m_use_buildroot = false;
   std::future<void> m_operation;
   std::shared_ptr<spdlog::logger> m_console;
-  bool m_use_5G_channel;
+  bool m_use_5G_channel = false;
   bool m_is_enabled = false;
   std::string m_hotspot_ssid_override;
   std::string m_hotspot_password_override;

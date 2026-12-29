@@ -29,32 +29,7 @@
 // module.
 
 namespace openhd {
-// The radio_ports for telemetry in wifibroadcast. These variables are from the
-// perspective of the air pi aka for the ground pi, tx and rx radio ports are
-// the opposite.
-static constexpr auto TELEMETRY_WIFIBROADCAST_RX_RADIO_PORT = 3;
-static constexpr auto TELEMETRY_WIFIBROADCAST_TX_RADIO_PORT = 4;
-static_assert(TELEMETRY_WIFIBROADCAST_RX_RADIO_PORT !=
-                  TELEMETRY_WIFIBROADCAST_TX_RADIO_PORT,
-              "Must be different");
-
-// Video is unidirectional from air to ground
-static constexpr auto VIDEO_PRIMARY_RADIO_PORT = 10;
-static constexpr auto VIDEO_SECONDARY_RADIO_PORT = 11;
-static_assert(VIDEO_PRIMARY_RADIO_PORT != VIDEO_SECONDARY_RADIO_PORT,
-              "Must be different");
-
-// management - air to ground and ground to air
-static constexpr auto MANAGEMENT_RADIO_PORT_AIR_TX = 20;
-static constexpr auto MANAGEMENT_RADIO_PORT_GND_TX = 21;
-
-// Audio is unidirectional from air to ground
-static constexpr auto AUDIO_WIFIBROADCAST_PORT = 30;
-// Optional generic UDP datalink. Kept separate from telemetry, video and audio.
-static constexpr auto UDP_DATA_WIFIBROADCAST_PORT = 31;
-
-// Where the video stream transmitted via wifibroadcast is made available to
-// QOpenHD to be picked up.
+// Local video ports consumed by QOpenHD.
 static constexpr auto VIDEO_GROUND_VIDEO_STREAM_1_UDP = 5600;
 static constexpr auto VIDEO_GROUND_VIDEO_STREAM_2_UDP = 5601;
 static_assert(VIDEO_GROUND_VIDEO_STREAM_1_UDP !=

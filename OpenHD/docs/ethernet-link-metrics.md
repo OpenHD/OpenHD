@@ -30,8 +30,8 @@ The message is emitted by Air: TX is Air to Ground; RX is Ground to Air.
 - Send errors: cumulative failed UDP send calls during the EthernetLink lifetime.
   Failed datagrams are excluded from TX throughput and category accounting.
 
-Ethernet metrics publish even with WiFiBroadcast active. The existing legacy
-WiFi-shaped compatibility snapshot is still left to WiFiBroadcast in that case.
+Ethernet metrics publish even with Wave active. The existing legacy
+WiFi-shaped compatibility snapshot is still left to Wave in that case.
 Additional useful values are the per-category traffic breakdown and TX utilization
 against port speed (already available in Link Usage). Measuring video packet loss
 would require sequence tracking per stream; a general MAVLink ping is unsuitable

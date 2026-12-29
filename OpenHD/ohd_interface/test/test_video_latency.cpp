@@ -1,8 +1,8 @@
-#include "wb_video_latency.h"
+#include "video_latency.h"
 
 #include <cassert>
 
-namespace timing = openhd::wb_latency;
+namespace timing = openhd::video_latency;
 
 int main() {
   // A marker with one CSRC, plus two payload bytes.

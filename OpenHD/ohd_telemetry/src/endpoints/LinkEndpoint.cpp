@@ -21,18 +21,18 @@
  * © OpenHD, All Rights Reserved.
  ******************************************************************************/
 
-#include "WBEndpoint.h"
+#include "LinkEndpoint.h"
 
 #include <utility>
 
 #include "openhd_spdlog_include.h"
 
-WBEndpoint::WBEndpoint(std::shared_ptr<OHDLink> link, std::string TAG)
+LinkEndpoint::LinkEndpoint(std::shared_ptr<OHDLink> link, std::string TAG)
     : MEndpoint(std::move(TAG)), m_link_handle(std::move(link)) {
   // assert(m_tx_rx_handle);
   if (!m_link_handle) {
     openhd::log::get_default()->warn(
-        "WBEndpoint-tx rx handle is missing (no telemetry connection between "
+        "LinkEndpoint-tx rx handle is missing (no telemetry connection between "
         "air and ground)");
   } else {
     auto cb = [this](std::shared_ptr<std::vector<uint8_t>> data) {
@@ -42,13 +42,13 @@ WBEndpoint::WBEndpoint(std::shared_ptr<OHDLink> link, std::string TAG)
   }
 }
 
-WBEndpoint::~WBEndpoint() {
+LinkEndpoint::~LinkEndpoint() {
   if (m_link_handle) {
     m_link_handle->register_on_receive_telemetry_data_cb(nullptr);
   }
 }
 
-bool WBEndpoint::sendMessagesImpl(const std::vector<MavlinkMessage>& messages) {
+bool LinkEndpoint::sendMessagesImpl(const std::vector<MavlinkMessage>& messages) {
   std::vector<MavlinkMessage> rc_messages;
   std::vector<MavlinkMessage> telemetry_messages;
   rc_messages.reserve(messages.size());
