@@ -76,7 +76,7 @@ void openhd::RTPHelper::feed_multiple_nalu(const uint8_t* data, int data_len,
   collect_nalus(data, data_len, include_recovery_point);
   if (!m_access_unit_data.empty()) {
     // All slices and repeated configuration belong to one picture: one RTP
-    // timestamp, one final marker, and one Wave queue item.
+    // timestamp and one final marker, even across batches.
     feed_nalu(m_access_unit_data.data(), static_cast<int>(m_access_unit_data.size()));
   }
 }
@@ -152,21 +152,25 @@ void openhd::RTPHelper::feed_nalu(const uint8_t* data, int data_len) {
   const uint32_t timestamp = static_cast<uint32_t>(
       static_cast<uint64_t>(microseconds) * 9 / 100);  // H.264/H.265: 90 kHz.
   rtp_payload_encode_input(encoder, data, data_len, timestamp);
-  // all frames processed
-  // m_console->debug("Done, got {} fragments", m_frame_fragments.size());
-  if (m_out_cb) {
-    m_out_cb(m_frame_fragments);
+  if (m_out_cb && !m_frame_fragments.empty()) {
+    m_out_cb(std::move(m_frame_fragments));
   }
   m_frame_fragments.clear();
+  m_batches_sent = 0;
 }
 
 void openhd::RTPHelper::on_new_rtp_fragment(const uint8_t* data, int data_len,
                                             uint32_t timestamp, int last) {
-  // m_console->debug("on_new_rtp_fragment {} ts:{} last:{}", data_len,
-  // timestamp,
-  //                  last);
+  // Look ahead one packet so a 32-packet picture remains a single callback.
+  // Limit each picture to MultiLink's four queued batches, including the tail.
+  if (m_early_batches && !m_partial_access_unit_timestamp && m_out_cb &&
+      m_frame_fragments.size() == 32 && m_batches_sent < 3) {
+    ++m_batches_sent;
+    m_out_cb(std::move(m_frame_fragments));
+    m_frame_fragments.clear();
+  }
   auto shared = std::make_shared<std::vector<uint8_t>>(data, data + data_len);
-  m_frame_fragments.emplace_back(shared);
+  m_frame_fragments.emplace_back(std::move(shared));
 }
 
 void openhd::RTPHelper::set_out_cb(openhd::RTPHelper::OUT_CB cb) {

@@ -109,13 +109,14 @@ bool pump(GstAppSink* sink, WaveLink& link, Counters& c) {
 int main(int argc, char** argv) {
   const bool pattern = argc == 6 && std::string(argv[5]) == "--test-pattern";
   const bool smart = argc == 6 && std::string(argv[5]) == "--smart";
-  if (argc != 5 && !pattern && !smart) return 2;
+  const bool mpp_decode = argc == 6 && std::string(argv[5]) == "--mpp-decode";
+  if (argc != 5 && !pattern && !smart && !mpp_decode) return 2;
   const bool air = std::string(argv[2]) == "air";
   const auto kbps = std::stoul(argv[3]), seconds = std::stoul(argv[4]);
   if ((!air && std::string(argv[2]) != "ground") || !kbps || kbps > 30000 ||
       !seconds || seconds > 120)
     return 2;
-  if ((pattern && !air) || (smart && (!air || kbps < 1000))) return 2;
+  if ((mpp_decode && air) || (pattern && !air) || (smart && (!air || kbps < 1000))) return 2;
   const auto initial = smart ? std::min(kbps, 13000ul) : kbps;
   const auto* test_gop = std::getenv("WAVE_TEST_GOP");
   const std::string gop = test_gop ? test_gop : "30";
@@ -134,6 +135,7 @@ int main(int argc, char** argv) {
                 "name=encoder "
                 "header-mode=1 gop=" +
                     gop + " bps=" + std::to_string(initial * 1000);
+  const std::string decoder_name = mpp_decode ? "mppvideodec" : "v4l2h264dec";
   std::string pipeline =
       air ? encoder +
                 " ! h264parse ! rtph264pay pt=96 mtu=1300 ! appsink name=rtp "
@@ -144,7 +146,7 @@ int main(int argc, char** argv) {
             "x-rtp,media=video,encoding-name=H264,clock-rate=90000,payload=96 "
             "! rtph264depay ! video/x-h264,alignment=au ! h264parse ! "
             "video/x-h264,stream-format=byte-stream,alignment=au "
-            "! v4l2h264dec name=decoder ! fakesink name=output "
+            "! " + decoder_name + " name=decoder ! fakesink name=output "
             "signal-handoffs=true "
             "sync=false";
   GError* error = nullptr;
@@ -179,7 +181,7 @@ int main(int argc, char** argv) {
       link.register_on_receive_video_data_cb([&](int i, auto data, int n) {
         if (i) return;
         auto src = GST_APP_SRC(rtp);
-        if (n < 12 || n > 1300 ||
+        if (n < 12 || n > (mpp_decode ? 1496 : 1300) ||
             gst_app_src_get_current_level_bytes(src) + n >
                 gst_app_src_get_max_bytes(src)) {
           ++c.rejected;

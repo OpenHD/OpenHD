@@ -29,6 +29,7 @@ class LibcameraAppStream final : public CameraStream {
 
  private:
   void run();
+  bool m_keyframe = false;
 
   std::atomic<bool> m_run{false};
   std::atomic<int> m_recording_setting{AIR_RECORDING_OFF};

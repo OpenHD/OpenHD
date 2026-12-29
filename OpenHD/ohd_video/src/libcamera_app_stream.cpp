@@ -1,4 +1,6 @@
 #include "libcamera_app_stream.h"
+#include "rpicam_frames.h"
+#include "nalu/nalu_helper.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -33,13 +35,14 @@ LibcameraAppStream::LibcameraAppStream(
       m_camera_holder->get_settings().streamed_video_format.videoCodec ==
       VideoCodec::H265;
   m_rtp = std::make_shared<openhd::RTPHelper>(is_h265);
+  m_rtp->enable_early_batches();
   m_rtp->set_out_cb([this](auto fragments) {
     if (!this->m_output_cb || fragments.empty()) return;
     const auto& s = this->m_camera_holder->get_settings();
     openhd::FragmentedVideoFrame frame{
         std::move(fragments), std::chrono::steady_clock::now(),
         s.enable_ultra_secure_encryption, nullptr,
-        false, false};
+        false, m_keyframe, m_rtp->split_picture()};
     this->m_output_cb(this->m_camera_holder->get_camera().index, frame);
   });
   m_requested_bitrate_kbits = m_camera_holder->get_settings().h26x_bitrate_kbits;
@@ -119,9 +122,15 @@ void LibcameraAppStream::run() {
   m_thread_running = true;
   auto log = openhd::log::get_default();
   const char* camera_app = nullptr;
+  bool framed = false;
   const char* override_app = std::getenv("OPENHD_LIBCAMERA_APP");
   if (override_app && override_app[0] == '/' && access(override_app, X_OK) == 0) {
     camera_app = override_app;
+#ifdef OPENHD_RPICAM_FRAMES
+  } else if (access(OPENHD_RPICAM_FRAMES, X_OK) == 0) {
+    camera_app = OPENHD_RPICAM_FRAMES;
+    framed = true;
+#endif
   } else if (access("/usr/bin/rpicam-vid", X_OK) == 0) {
     camera_app = "/usr/bin/rpicam-vid";
   } else if (access("/usr/bin/libcamera-vid", X_OK) == 0) {
@@ -332,127 +341,165 @@ void LibcameraAppStream::run() {
     const int fd = pipe_fds[0];
     uint8_t buffer[65536];
     std::vector<uint8_t> nalu_buffer;
+    openhd::CameraFrames frames;
     uint64_t perf_bytes = 0;
     uint64_t perf_frames = 0;
     auto perf_started = std::chrono::steady_clock::now();
     bool received_video = false;
     bool child_ended = false;
+    bool encoder_failed = false;
     auto last_video_data = std::chrono::steady_clock::now();
 
-    while (m_run && !m_restart_requested) {
-    if (m_bitrate_update_requested.exchange(false)) {
-      const int updated_bitrate_kbits = m_requested_bitrate_kbits.load();
-      const std::string control_message =
-          "b" + std::to_string(updated_bitrate_kbits * 1000) + "\n";
-      if (send(control_fds[1], control_message.data(),
-                control_message.size(), MSG_NOSIGNAL) !=
-          static_cast<ssize_t>(control_message.size())) {
-        log->warn("Cannot send live bitrate update to rpicam-vid: {}",
-                  strerror(errno));
-        // Never block on a full control pipe or silently lose the update.
-        m_restart_requested = true;
-        break;
+    auto consume_frame = [&](const uint8_t* data, size_t size, bool key) {
+      bool picture = false;
+      for (size_t pos = 0; pos < size;) {
+        const auto* nal = data + pos;
+        const int length = find_next_nal(nal, static_cast<int>(size - pos));
+        if (length <= 0 || length > static_cast<int>(size - pos)) return;
+        const int offset = length >= 4 && nal[2] == 0 ? 4 : 3;
+        if (length < offset + (is_h265 ? 2 : 1) || nal[0] || nal[1] ||
+            nal[offset - 1] != 1)
+          return;
+        const int type = is_h265 ? (nal[offset] >> 1) & 63 : nal[offset] & 31;
+        picture |= is_h265 ? type <= 31 : type == 1 || type == 5;
+        key |= is_h265 ? type >= 16 && type <= 21 : type == 5;
+        if (recording.is_open()) recording.feed_nalu(nal, length);
+        pos += length;
       }
-    }
-    struct timeval tv;
-    tv.tv_sec = 0;
-    tv.tv_usec = 100000; // 100ms timeout
-    
-    fd_set read_fds;
-    FD_ZERO(&read_fds);
-    FD_SET(fd, &read_fds);
-
-    int ret = select(fd + 1, &read_fds, NULL, NULL, &tv);
-    if (ret > 0 && FD_ISSET(fd, &read_fds)) {
-      const ssize_t count = read(fd, buffer, sizeof(buffer));
-      if (count > 0) {
-        last_video_data = std::chrono::steady_clock::now();
+      if (!m_run || m_restart_requested) return;
+      perf_bytes += size;
+      if (picture) {
+        ++perf_frames;
         if (!received_video) {
           received_video = true;
           openhd::LinkActionHandler::instance().set_cam_info_status(
               cam_index, CAM_STATUS_STREAMING);
         }
-        perf_bytes += static_cast<uint64_t>(count);
-        nalu_buffer.insert(nalu_buffer.end(), buffer, buffer + count);
-        
-        // Extract all complete NALUs
-        while (nalu_buffer.size() > 4) {
-          // find first start code
-          size_t start_idx = 0;
-          bool found_start = false;
-          for (size_t i = 0; i < nalu_buffer.size() - 2; i++) {
-            if (nalu_buffer[i] == 0 && nalu_buffer[i+1] == 0) {
-              if (nalu_buffer[i+2] == 1) {
-                start_idx = i; found_start = true; break;
-              } else if (i + 3 < nalu_buffer.size() && nalu_buffer[i+2] == 0 && nalu_buffer[i+3] == 1) {
-                start_idx = i; found_start = true; break;
-              }
-            }
-          }
-          
-          if (!found_start) {
-            // no start code at all, discard all but last 3 bytes (might be part of split start code)
-            nalu_buffer.erase(nalu_buffer.begin(), nalu_buffer.end() - 3);
-            break;
-          }
-          
-          if (start_idx > 0) {
-            // discard junk before first start code
-            nalu_buffer.erase(nalu_buffer.begin(), nalu_buffer.begin() + start_idx);
-            continue;
-          }
-          
-          // now nalu_buffer starts with a start code. Find the NEXT start code.
-          size_t next_start = 0;
-          bool found_next = false;
-          for (size_t i = 3; i < nalu_buffer.size() - 2; i++) {
-            if (nalu_buffer[i] == 0 && nalu_buffer[i+1] == 0) {
-              if (nalu_buffer[i+2] == 1) {
-                next_start = i; found_next = true; break;
-              } else if (i + 3 < nalu_buffer.size() && nalu_buffer[i+2] == 0 && nalu_buffer[i+3] == 1) {
-                next_start = i; found_next = true; break;
-              }
-            }
-          }
-          
-          if (found_next) {
-            // we have a full NALU from 0 to next_start
-            const size_t start_code_size =
-                nalu_buffer.size() >= 4 && nalu_buffer[2] == 0 ? 4 : 3;
-            if (next_start > start_code_size) {
-              const uint8_t header = nalu_buffer[start_code_size];
-              const int nal_type = is_h265 ? ((header >> 1) & 0x3f)
-                                           : (header & 0x1f);
-              if ((!is_h265 && (nal_type == 1 || nal_type == 5)) ||
-                  (is_h265 && nal_type <= 31)) {
-                ++perf_frames;
-              }
-            }
-            if (recording.is_open()) {
-              recording.feed_nalu(nalu_buffer.data(), next_start);
-            }
-            m_rtp->feed_multiple_nalu(nalu_buffer.data(), next_start);
-            nalu_buffer.erase(nalu_buffer.begin(), nalu_buffer.begin() + next_start);
-          } else {
-            // wait for more data
-            break;
-          }
+      }
+      m_keyframe = key;
+      m_rtp->feed_multiple_nalu(data, static_cast<int>(size));
+    };
+
+    while (m_run && !m_restart_requested) {
+      if (m_bitrate_update_requested.exchange(false)) {
+        const int updated_bitrate_kbits = m_requested_bitrate_kbits.load();
+        const std::string control_message =
+            "b" + std::to_string(updated_bitrate_kbits * 1000) + "\n";
+        if (send(control_fds[1], control_message.data(), control_message.size(),
+                 MSG_NOSIGNAL) !=
+            static_cast<ssize_t>(control_message.size())) {
+          log->warn("Cannot send live bitrate update to rpicam-vid: {}",
+                    strerror(errno));
+          // Never block on a full control pipe or silently lose the update.
+          m_restart_requested = true;
+          break;
         }
-      } else {
-        log->error("LibcameraAppStream pipe ended or error");
-        child_ended = true;
-        break;
       }
-    } else if (ret < 0) {
-      if (errno != EINTR) {
-        log->error("LibcameraAppStream select error: {}", strerror(errno));
-        break;
+      struct timeval tv;
+      tv.tv_sec = 0;
+      tv.tv_usec = 100000;  // 100ms timeout
+
+      fd_set read_fds;
+      FD_ZERO(&read_fds);
+      FD_SET(fd, &read_fds);
+
+      int ret = select(fd + 1, &read_fds, NULL, NULL, &tv);
+      if (ret > 0 && FD_ISSET(fd, &read_fds)) {
+        const ssize_t count = read(fd, buffer, sizeof(buffer));
+        if (count > 0) {
+          last_video_data = std::chrono::steady_clock::now();
+          if (framed) {
+            if (!frames.push(buffer, count, consume_frame)) {
+              log->error("Invalid encoder record length");
+              encoder_failed = true;
+              m_restart_requested = true;
+              break;
+            }
+          } else {
+            nalu_buffer.insert(nalu_buffer.end(), buffer, buffer + count);
+
+            // Extract all complete NALUs
+            while (nalu_buffer.size() > 4) {
+              // find first start code
+              size_t start_idx = 0;
+              bool found_start = false;
+              for (size_t i = 0; i < nalu_buffer.size() - 2; i++) {
+                if (nalu_buffer[i] == 0 && nalu_buffer[i + 1] == 0) {
+                  if (nalu_buffer[i + 2] == 1) {
+                    start_idx = i;
+                    found_start = true;
+                    break;
+                  } else if (i + 3 < nalu_buffer.size() &&
+                             nalu_buffer[i + 2] == 0 &&
+                             nalu_buffer[i + 3] == 1) {
+                    start_idx = i;
+                    found_start = true;
+                    break;
+                  }
+                }
+              }
+
+              if (!found_start) {
+                // no start code at all, discard all but last 3 bytes (might be
+                // part of split start code)
+                nalu_buffer.erase(nalu_buffer.begin(), nalu_buffer.end() - 3);
+                break;
+              }
+
+              if (start_idx > 0) {
+                // discard junk before first start code
+                nalu_buffer.erase(nalu_buffer.begin(),
+                                  nalu_buffer.begin() + start_idx);
+                continue;
+              }
+
+              // now nalu_buffer starts with a start code. Find the NEXT start
+              // code.
+              size_t next_start = 0;
+              bool found_next = false;
+              for (size_t i = 3; i < nalu_buffer.size() - 2; i++) {
+                if (nalu_buffer[i] == 0 && nalu_buffer[i + 1] == 0) {
+                  if (nalu_buffer[i + 2] == 1) {
+                    next_start = i;
+                    found_next = true;
+                    break;
+                  } else if (i + 3 < nalu_buffer.size() &&
+                             nalu_buffer[i + 2] == 0 &&
+                             nalu_buffer[i + 3] == 1) {
+                    next_start = i;
+                    found_next = true;
+                    break;
+                  }
+                }
+              }
+
+              if (found_next) {
+                // we have a full NALU from 0 to next_start
+                consume_frame(nalu_buffer.data(), next_start, false);
+                nalu_buffer.erase(nalu_buffer.begin(),
+                                  nalu_buffer.begin() + next_start);
+              } else {
+                // wait for more data
+                break;
+              }
+            }
+          }
+        } else {
+          log->error("LibcameraAppStream pipe ended or error");
+          child_ended = true;
+          break;
+        }
+      } else if (ret < 0) {
+        if (errno != EINTR) {
+          log->error("LibcameraAppStream select error: {}", strerror(errno));
+          break;
+        }
       }
-    }
 
       const auto now = std::chrono::steady_clock::now();
       if (now - last_video_data > std::chrono::seconds(10)) {
         log->warn("Libcamera encoder produced no data for 10 seconds; restarting");
+        encoder_failed = true;
         m_restart_requested = true;
         break;
       }
@@ -526,8 +573,12 @@ void LibcameraAppStream::run() {
       if (drain_result > 0 && FD_ISSET(fd, &drain_fds)) {
         const ssize_t count = read(fd, drain_buffer, sizeof(drain_buffer));
         if (count > 0 && recording.is_open()) {
-          nalu_buffer.insert(nalu_buffer.end(), drain_buffer,
-                             drain_buffer + count);
+          if (framed) {
+            if (!frames.push(drain_buffer, count, consume_frame))
+              recording.close();
+          } else
+            nalu_buffer.insert(nalu_buffer.end(), drain_buffer,
+                               drain_buffer + count);
         }
         if (count <= 0) {
           std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -584,6 +635,15 @@ void LibcameraAppStream::run() {
                 recording_filename);
     }
     if (!m_run) break;
+    if (framed && !received_video && (child_ended || encoder_failed)) {
+      for (auto fallback : {"/usr/bin/rpicam-vid", "/usr/bin/libcamera-vid"}) {
+        if (access(fallback, X_OK) != 0) continue;
+        log->warn("Framed camera failed at startup, trying {}", fallback);
+        camera_app = fallback;
+        framed = false;
+        break;
+      }
+    }
     if (!m_restart_requested && child_ended) {
       log->warn("LibcameraAppStream encoder exited; restarting");
       std::this_thread::sleep_for(std::chrono::milliseconds(500));

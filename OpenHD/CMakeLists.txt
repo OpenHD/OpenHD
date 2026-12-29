@@ -29,6 +29,10 @@ add_subdirectory(ohd_common EXCLUDE_FROM_ALL)
 add_subdirectory(ohd_interface EXCLUDE_FROM_ALL)
 add_subdirectory(ohd_telemetry EXCLUDE_FROM_ALL)
 add_subdirectory(ohd_video EXCLUDE_FROM_ALL)
+if(ENABLE_AIR AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(wave_rpicam EXCLUDE_FROM_ALL ohd_interface/test/wave_rpicam.cpp)
+    target_link_libraries(wave_rpicam PRIVATE OHDInterfaceLib OHDVideoLib)
+endif()
 
 # Suppress specific warnings
 add_compile_options(-Wno-address-of-packed-member -Wno-cast-align)
@@ -57,6 +61,10 @@ endif()
 
 # Install the OpenHD executable
 install(TARGETS openhd DESTINATION bin)
+if(TARGET openhd-rpicam-frames)
+    include(GNUInstallDirs)
+    install(TARGETS openhd-rpicam-frames DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(FILES settings/generated/catalog.json
               settings/generated/platforms.json
               settings/generated/imagewriter-settings.json

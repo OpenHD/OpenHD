@@ -155,7 +155,49 @@ static bool check_hevc_fragments() {
   return true;
 }
 
+static bool check_early_batches(bool hevc) {
+  openhd::RTPHelper helper(hevc);
+  std::vector<uint8_t> slice(250000, 0x8a);
+  slice[0] = slice[1] = slice[2] = 0;
+  slice[3] = 1;
+  slice[4] = hevc ? 0x26 : 0x65;
+  slice[5] = 1;
+  std::vector<std::vector<uint8_t>> reference;
+  helper.set_out_cb([&](const auto& packets) {
+    for (auto& p : packets) reference.push_back(*p);
+  });
+  helper.feed_nalu(slice.data(), slice.size());
+  helper.enable_early_batches();
+  size_t count = 0, batches = 0;
+  bool valid = true;
+  uint8_t timestamp[4]{};
+  helper.set_out_cb([&](const auto& packets) {
+    ++batches;
+    valid &= helper.split_picture() && (batches == 4 || packets.size() == 32);
+    for (const auto& p : packets) {
+      if (!count) std::copy_n(p->data() + 4, 4, timestamp);
+      const auto& original = reference.at(count);
+      valid &= p->size() == original.size() &&
+               std::equal(p->begin() + 8, p->end(), original.begin() + 8);
+      valid &= std::equal(timestamp, timestamp + 4, p->data() + 4);
+      valid &= (((*p)[1] & 128) != 0) == (count + 1 == reference.size());
+      valid &= ((*p)[2] * 256 + (*p)[3]) ==
+               uint16_t(original[2] * 256 + original[3] + reference.size());
+      ++count;
+    }
+  });
+  helper.feed_nalu(slice.data(), slice.size());
+  helper.set_out_cb([&](const auto& packets) {
+    valid &= !helper.split_picture() && packets.size() == 1 &&
+             (packets[0]->at(1) & 128);
+    ++batches;
+  });
+  helper.feed_nalu(slice.data(), 100);
+  return valid && batches == 5 && count == reference.size();
+}
+
 int main() {
+  if (!check_early_batches(false) || !check_early_batches(true)) return 2;
   std::atomic<unsigned> corrupt{0};
   std::atomic<unsigned> ready{0};
   auto stream = [&](uint8_t value, bool h265) {

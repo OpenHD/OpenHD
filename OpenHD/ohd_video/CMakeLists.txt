@@ -239,6 +239,17 @@ target_link_libraries(OHDVideoLib PUBLIC Threads::Threads)
 
 add_dependencies(OHDVideoLib generate_camera_registry)
 
+# Detect the isolated encoder even in portable packages. The OpenHD binary
+# itself does not need to link against the Pi libcamera ABI.
+option(ENABLE_RPICAM_FRAMES "Build framed Pi encoder when available" ON)
+if(ENABLE_AIR AND ENABLE_RPICAM_FRAMES)
+    include(rpicam_frames.cmake)
+endif()
+
+add_executable(test_rpicam_frames test/test_rpicam_frames.cpp)
+target_include_directories(test_rpicam_frames PRIVATE inc)
+add_test(NAME rpicam_frames COMMAND test_rpicam_frames)
+
 # Executables for testing manually, note that some might need to run after discovery
 add_executable(test_video test/test_video.cpp)
 target_link_libraries(test_video OHDVideoLib)

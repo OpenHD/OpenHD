@@ -58,7 +58,7 @@ if grep -Eq 'VERSION_CODENAME=bookworm|VERSION_ID="?12"?' /etc/os-release; then
     PLATFORM_PACKAGES="libcamera-dev gstreamer1.0-libcamera gstreamer1.0-plugins-ugly"
     PLATFORM_PACKAGES_REMOVE=""
 else
-    PLATFORM_PACKAGES="libcamera-openhd gstreamer1.0-plugins-ugly"
+    PLATFORM_PACKAGES="libcamera-openhd libboost-program-options-dev gstreamer1.0-plugins-ugly"
     PLATFORM_PACKAGES_REMOVE="python3-libcamera libcamera0"
 fi
 }

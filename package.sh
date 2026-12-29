@@ -537,6 +537,9 @@ build_package() {
 
   mkdir -p "${PKGDIR}usr/local/bin/"
   cp "${build_dir}/openhd" "${PKGDIR}usr/local/bin/"
+  if [[ -z "${OPENHD_PREBUILT_BINARY:-}" && -x "${build_dir}/ohd_video/openhd-rpicam-frames" ]]; then
+    install -m 0755 "${build_dir}/ohd_video/openhd-rpicam-frames" "${PKGDIR}usr/local/bin/"
+  fi
   if [[ -n "${OPENHD_ZERO3W_BINARY:-}" ]]; then
     test "${debian_arch}" = arm64
     local needed

@@ -67,6 +67,10 @@ class RTPHelper {
                             bool include_recovery_point = false);
   void abort_access_unit();
 
+  // Enable only for consumers that understand picture boundaries via RTP.
+  void enable_early_batches() { m_early_batches = true; }
+  bool split_picture() const { return m_batches_sent != 0; }
+
   // Feeds one complete access unit (one or more Annex B NALUs).
   void feed_nalu(const uint8_t* data, int data_len);
 
@@ -90,6 +94,8 @@ class RTPHelper {
   // Packetizer callbacks from different cameras run concurrently.
   std::vector<uint8_t> m_packet_buffer = std::vector<uint8_t>(2 * 1024 * 1024 + 4);
   std::vector<uint8_t> m_access_unit_data;
+  bool m_early_batches = false;
+  unsigned m_batches_sent = 0;
   bool m_collect_access_unit = false;
   std::optional<uint32_t> m_partial_access_unit_timestamp;
   bool m_partial_access_unit_output = false;

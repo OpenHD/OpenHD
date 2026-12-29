@@ -278,6 +278,7 @@ class RockchipMppStream::Impl {
     update_debug_snapshot();
     rtp = std::make_shared<openhd::RTPHelper>(
         settings.streamed_video_format.videoCodec == VideoCodec::H265);
+    if (!subframe_enabled) rtp->enable_early_batches();
     rtp->set_out_cb([this](auto fragments) {
       if (!this->owner.m_output_cb || fragments.empty()) return;
       const int loss_percent = debug_packet_loss_percent.load();
@@ -316,7 +317,7 @@ class RockchipMppStream::Impl {
                                          nullptr,
                                          intra_refresh_enabled,
                                          transmitting_keyframe.load(),
-                                         subframe_enabled};
+                                         subframe_enabled || rtp->split_picture()};
       frame.first_encoded_output = pending_handoff_timestamp;
       pending_handoff_timestamp = {};
       const auto output_begin = Clock::now();
