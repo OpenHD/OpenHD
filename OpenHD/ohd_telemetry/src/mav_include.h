@@ -77,26 +77,40 @@ struct AggregatedMavlinkPacket {
   int n_aggregated_mavlink_packets = 0;
 };
 // Keep whole MAVLink frames together. A single oversized frame travels alone.
-inline std::vector<AggregatedMavlinkPacket> aggregate_pack_messages(
-    const std::vector<MavlinkMessage>& messages, uint32_t max_mtu = 1024) {
-  std::vector<AggregatedMavlinkPacket> packets;
-  std::array<uint8_t, MAVLINK_MAX_PACKET_LEN> frame;
-  for (const auto& message : messages) {
+class MavlinkPacketBuilder {
+ public:
+  explicit MavlinkPacketBuilder(uint32_t mtu = 1024) : mtu_(mtu) {}
+  void append(const MavlinkMessage& message) {
+    std::array<uint8_t, MAVLINK_MAX_PACKET_LEN> frame;
     const auto bytes = mavlink_msg_to_send_buffer(frame.data(), &message.m);
-    if (!bytes) continue;
-    if (packets.empty() || packets.back().aggregated_data->size() + bytes > max_mtu) {
+    if (!bytes) return;
+    if (packets_.empty() ||
+        packets_.back().aggregated_data->size() + bytes > mtu_) {
       auto data = std::make_shared<std::vector<uint8_t>>();
-      data->reserve(std::max<size_t>(bytes, max_mtu));
-      packets.push_back({std::move(data), 1, 0});
+      data->reserve(std::max<size_t>(bytes, mtu_));
+      packets_.push_back({std::move(data), 1, 0});
     }
-    auto& packet = packets.back();
+    auto& packet = packets_.back();
     auto& data = *packet.aggregated_data;
     data.insert(data.end(), frame.data(), frame.data() + bytes);
     ++packet.n_aggregated_mavlink_packets;
     packet.recommended_n_retransmissions = std::max(
         packet.recommended_n_retransmissions, message.recommended_n_injections);
   }
-  return packets;
+  std::vector<AggregatedMavlinkPacket> finish() && {
+    return std::move(packets_);
+  }
+
+ private:
+  uint32_t mtu_;
+  std::vector<AggregatedMavlinkPacket> packets_;
+};
+
+inline std::vector<AggregatedMavlinkPacket> aggregate_pack_messages(
+    const std::vector<MavlinkMessage>& messages, uint32_t max_mtu = 1024) {
+  MavlinkPacketBuilder builder(max_mtu);
+  for (const auto& message : messages) builder.append(message);
+  return std::move(builder).finish();
 }
 
 // The dialect's size helper includes signature and extended addressing.

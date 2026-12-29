@@ -96,9 +96,11 @@ SET(sources
     "src/routing/MavlinkSystem.hpp"
 
     "src/AirTelemetry.cpp"
+    "src/AirTelemetryParameters.cpp"
     "src/AirTelemetry.h"
     "src/AirTelemetrySettings.h"
     "src/GroundTelemetry.cpp"
+    "src/GroundTelemetryParameters.cpp"
     "src/GroundTelemetry.h"
     "src/mav_helper.h"
     "src/mav_include.h"

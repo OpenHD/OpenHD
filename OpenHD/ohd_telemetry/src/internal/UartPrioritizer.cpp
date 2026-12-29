@@ -59,10 +59,12 @@ std::vector<MavlinkMessage> UartPrioritizer::sort_by_priority(
     if (!valid_priority_value(priority)) {
       // Preserve priority values from older, unvalidated settings.
       auto result = messages;
-      for (auto& item : result) item.uart_priority = determine_priority(item, profile);
-      std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-        return a.uart_priority > b.uart_priority;
-      });
+      for (auto& item : result)
+        item.uart_priority = determine_priority(item, profile);
+      std::stable_sort(result.begin(), result.end(),
+                       [](const auto& a, const auto& b) {
+                         return a.uart_priority > b.uart_priority;
+                       });
       return result;
     }
     ordered &= priority <= previous;
@@ -71,7 +73,8 @@ std::vector<MavlinkMessage> UartPrioritizer::sort_by_priority(
   }
   if (ordered) {
     auto result = messages;
-    for (auto& item : result) item.uart_priority = determine_priority(item, profile);
+    for (auto& item : result)
+      item.uart_priority = determine_priority(item, profile);
     return result;
   }
   size_t next = 0;
