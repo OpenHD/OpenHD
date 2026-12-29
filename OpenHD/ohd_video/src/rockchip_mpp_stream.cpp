@@ -567,6 +567,13 @@ class RockchipMppStream::Impl {
                 "recovery point every {} frames",
                 refresh.units, columns ? "columns" : "rows", refresh.sweep_frames, gop);
     }
+    // Avoid concentrating a short GOP's bit budget in one IDR burst.
+    // Leave the recording encoder and the user's QP limits untouched.
+    if (!intra_refresh_enabled && gop >= 3 && gop <= 5 &&
+        coding == MPP_VIDEO_CodingAVC && std::getenv("OPENHD_WAVE_SOCKET")) {
+      if (mpp_enc_cfg_set_s32(cfg, "rc:qp_ip", 0) != MPP_OK)
+        log->warn("MPP cannot disable the short-GOP I-frame QP offset");
+    }
     return mpp_enc_cfg_set_s32(cfg, "rc:gop", gop) == MPP_OK;
   }
 

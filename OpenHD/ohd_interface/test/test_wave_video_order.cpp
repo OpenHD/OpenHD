@@ -23,7 +23,7 @@ int main() {
   send(3, 10);
   send(3, 11);
   send(2, 12);
-  assert(seen.size() == 1 && order.deadline() == 2000010);
+  assert(seen.size() == 1 && order.deadline() == 4000010);
   send(1, 13);
   assert((seen == std::vector<unsigned>{0, 1, 2, 3}));
   assert(!order.deadline());
@@ -32,21 +32,45 @@ int main() {
   send(5, 20);
   send(7, 1000000);
   send(4, 1500000);
-  assert(order.deadline() == 2000020 && seen.back() == 5);
-  order.expire(2000020, emit);
+  assert(order.deadline() == 4000020 && seen.back() == 5);
+  order.expire(4000020, emit);
   assert(!order.deadline() && seen.back() == 7);
-  send(6, 2000030);
+  send(6, 4000030);
   assert(seen.back() == 7);
 
-  send(9, 3000000);
-  send(10, 3000001, 2);
+  send(9, 4100000);
+  send(10, 4100001, 2);
   assert(seen.back() == 10 && !order.deadline());
-  send(12, 4000000, 2, 50);
-  order.expire(4000050, emit);
+  send(12, 4200000, 2, 50);
+  order.expire(4200050, emit);
   assert(seen.back() == 10 && !order.deadline());
-  send(32, 5000000);
-  send(40, 5000001);
-  send(41, 5000002);
+  send(64, 5000000);
+  send(96, 5000001);
+  send(97, 5000002);
   assert(
-      (seen == std::vector<unsigned>{0, 1, 2, 3, 4, 5, 7, 9, 10, 32, 40, 41}));
+      (seen == std::vector<unsigned>{0, 1, 2, 3, 4, 5, 7, 9, 10, 64, 96, 97}));
+
+  assert(order.stats.timed_out == 2 && order.stats.boundary == 1);
+  assert(order.stats.duplicate == 1 && order.stats.late == 1);
+  assert(order.stats.expired == 1 && order.stats.emitted == seen.size());
+
+  // A delayed original can arrive after more than one 8-packet FEC group.
+  for (unsigned seq = 99; seq < 130; ++seq) send(seq, 6000000 + seq);
+  assert(seen.back() == 97 && order.deadline() == 10000099);
+  send(98, 6100000);
+  assert(!order.deadline() && seen.back() == 129);
+  for (unsigned i = 0; i < 32; ++i)
+    assert(seen[seen.size() - 32 + i] == 98 + i);
+
+  // A parity repair just past the old 2 ms limit still completes this
+  // picture. A continuous stream never incurs a frame of buffering.
+  send(131, 7000000, 3);
+  send(130, 9900000, 3);
+  assert(!order.deadline() && seen.back() == 131);
+  send(132, 9900001, 4);
+  assert(!order.deadline() && seen.back() == 132);
+  assert(order.stats.emitted == seen.size());
+  assert(order.stats.received == order.stats.emitted + order.stats.late +
+                                     order.stats.duplicate +
+                                     order.stats.expired);
 }

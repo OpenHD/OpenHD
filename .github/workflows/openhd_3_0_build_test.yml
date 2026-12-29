@@ -46,7 +46,8 @@ jobs:
           timeout 30s ./OpenHD/build/ohd_interface/test_microhard_config
       - name: Check camera framing and RTP picture boundaries
         run: |
-          cmake --build OpenHD/build --target test_rpicam_frames test_rtp_stream_isolation --parallel 2
+          cmake --build OpenHD/build --target test_wave_video_order test_rpicam_frames test_rtp_stream_isolation --parallel 2
+          ./OpenHD/build/ohd_interface/test_wave_video_order
           ./OpenHD/build/ohd_video/test_rpicam_frames
           ./OpenHD/build/ohd_video/test_rtp_stream_isolation
       - name: Exercise camera worker isolation and libcamera recovery

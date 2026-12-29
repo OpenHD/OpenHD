@@ -69,6 +69,8 @@ class WaveLink final : public OHDLink {
   // Protected by the same per-stream locks as sequences.
   std::array<uint64_t, 2> video_full{}, video_idr{};
   std::array<uint64_t, 2> burst_until{};
+  std::array<unsigned, 2> tx_pictures{}, tx_incomplete{}, rx_markers{};
+  std::array<bool, 2> tx_damaged{};
   std::mutex update_lock;
   std::function<void(const uint8_t*, size_t)> update;
   std::thread worker, controller;

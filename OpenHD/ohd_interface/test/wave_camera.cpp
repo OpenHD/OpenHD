@@ -7,17 +7,24 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <mutex>
 #include <thread>
 #include <vector>
 
 #include "wave_link.h"
+#include "wave_rx_stats.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
 struct Counters {
   std::atomic<unsigned> packets{0}, markers{0}, decoded{0}, rejected{0};
+  std::atomic<unsigned> decoder_inputs{0}, discontinuities{0};
+  uint16_t expected = 0;
+  uint32_t timestamp = 0;
+  unsigned missing = 0, backwards = 0, pictures = 0, damaged = 0;
+  bool gap = false;
   std::atomic<uint64_t> bytes{0};
   std::vector<uint64_t> output_age_us, assembly_us, decode_us;
   std::vector<uint64_t> sync_us, delta_us;
@@ -30,6 +37,24 @@ struct Counters {
   std::mutex lock;
   size_t next = 0;
   void count(const uint8_t* p, size_t n) {
+    const uint16_t seq = (p[2] << 8) | p[3];
+    uint32_t ts;
+    std::memcpy(&ts, p + 4, sizeof ts);
+    if (!packets || ts != timestamp) {
+      timestamp = ts;
+      ++pictures;
+      gap = false;
+    }
+    if (packets && seq != expected) {
+      const uint16_t distance = seq - expected;
+      if (distance < 32768)
+        missing += distance;
+      else
+        ++backwards;
+      if (!gap) ++damaged;
+      gap = true;
+    }
+    expected = seq + 1;
     ++packets;
     bytes += n;
     if (p[1] & 0x80) ++markers;
@@ -37,6 +62,10 @@ struct Counters {
 };
 GstPadProbeReturn decoder_input(GstPad*, GstPadProbeInfo* info, gpointer data) {
   auto& stats = *static_cast<Counters*>(data);
+  ++stats.decoder_inputs;
+  if (GST_BUFFER_FLAG_IS_SET(GST_PAD_PROBE_INFO_BUFFER(info),
+                             GST_BUFFER_FLAG_DISCONT))
+    ++stats.discontinuities;
   const auto pts = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(info));
   if (GST_CLOCK_TIME_IS_VALID(pts)) {
     std::lock_guard<std::mutex> guard(stats.lock);
@@ -116,7 +145,9 @@ int main(int argc, char** argv) {
   if ((!air && std::string(argv[2]) != "ground") || !kbps || kbps > 30000 ||
       !seconds || seconds > 120)
     return 2;
-  if ((mpp_decode && air) || (pattern && !air) || (smart && (!air || kbps < 1000))) return 2;
+  if ((mpp_decode && air) || (pattern && !air) ||
+      (smart && (!air || kbps < 1000)))
+    return 2;
   const auto initial = smart ? std::min(kbps, 13000ul) : kbps;
   const auto* test_gop = std::getenv("WAVE_TEST_GOP");
   const std::string gop = test_gop ? test_gop : "30";
@@ -146,9 +177,11 @@ int main(int argc, char** argv) {
             "x-rtp,media=video,encoding-name=H264,clock-rate=90000,payload=96 "
             "! rtph264depay ! video/x-h264,alignment=au ! h264parse ! "
             "video/x-h264,stream-format=byte-stream,alignment=au "
-            "! " + decoder_name + " name=decoder ! fakesink name=output "
-            "signal-handoffs=true "
-            "sync=false";
+            "! " +
+                decoder_name +
+                " name=decoder ! fakesink name=output "
+                "signal-handoffs=true "
+                "sync=false";
   GError* error = nullptr;
   auto pipe = gst_parse_launch(pipeline.c_str(), &error);
   if (error) {
@@ -221,6 +254,15 @@ int main(int argc, char** argv) {
         ok = false;
       }
     }
+    if (!air) {
+      openhd::wave_rx::Snapshot snapshot{};
+      if (openhd::wave_rx::read(snapshot) &&
+          !std::memcmp(snapshot.data(), "WVR1", 4)) {
+        uint32_t recovered;
+        std::memcpy(&recovered, snapshot.data() + 12, 4);
+        std::cout << "FEC recovered=" << recovered << std::endl;
+      }
+    }
     c.rejected += link.drops();
   }
   if (ok && !air) {
@@ -232,6 +274,13 @@ int main(int argc, char** argv) {
     if (msg) gst_message_unref(msg);
   }
   gst_element_set_state(pipe, GST_STATE_NULL);
+  if (!air)
+    std::cout << "STAGES pictures=" << c.pictures
+              << " missing_rtp=" << c.missing << " backwards=" << c.backwards
+              << " gap_timestamps=" << c.damaged
+              << " decoder_in=" << c.decoder_inputs
+              << " discontinuities=" << c.discontinuities
+              << " decoder_out=" << c.decoded << std::endl;
   auto report = [](const char* name, std::vector<uint64_t>& ages) {
     if (ages.empty()) return;
     std::sort(ages.begin(), ages.end());

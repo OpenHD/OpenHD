@@ -186,7 +186,25 @@ void WaveLink::cleanup() {
 }
 WaveLink::~WaveLink() {
   cleanup();
+  if (!air) {
+    for (unsigned i = 0; i < order.size(); ++i) {
+      const auto& s = order[i].stats;
+      if (s.received)
+        std::fprintf(stderr,
+                     "Wave RX cam=%u received=%u emitted=%u late=%u expired=%u "
+                     "skipped=%u duplicate=%u buffered=%u timeout=%u "
+                     "boundary=%u overflow=%u markers=%u\n",
+                     i, s.received, s.emitted, s.late, s.expired, s.skipped,
+                     s.duplicate, s.buffered, s.timed_out, s.boundary,
+                     s.overflow, rx_markers[i]);
+    }
+  }
   if (air) {
+    std::fprintf(stderr,
+                 "Wave pictures primary=%u incomplete=%u secondary=%u "
+                 "incomplete_secondary=%u\n",
+                 tx_pictures[0], tx_incomplete[0], tx_pictures[1],
+                 tx_incomplete[1]);
     std::fprintf(stderr,
                  "Wave TX rejected=%u full_primary=%llu full_secondary=%llu "
                  "smart_idr_fragments=%llu\n",
@@ -223,13 +241,22 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
   if (s == 1 || s == 3) {
     auto& until = burst_until[s / 2];
     if (blocked) {
-      if (!until) until = now + 2000000ULL;
+      // A large IDR may span multiple worker callbacks. Only spend the
+      // extra time when the local ring is actually full, once per picture.
+      if (!until) until = now + ((priority & 3) == 2 ? 4000000ULL : 2000000ULL);
       while (active && clock_ns() < until) {
         if (!(blocked = full())) break;
         std::this_thread::yield();
       }
     }
-    if (priority & 4) until = 0;
+    const auto cam = s / 2;
+    tx_damaged[cam] |= blocked;
+    if (priority & 4) {
+      ++tx_pictures[cam];
+      tx_incomplete[cam] += tx_damaged[cam];
+      tx_damaged[cam] = false;
+      until = 0;
+    }
     if (blocked) ++video_full[s / 2];
   }
   if (!active || blocked) {
@@ -307,6 +334,7 @@ void WaveLink::drain(unsigned s) {
       order[cam].push(get<uint32_t>(b + 4), data, len, clock_ns(),
                       get<uint64_t>(b + 16),
                       [&](const uint8_t* payload, unsigned size) {
+                        rx_markers[cam] += size >= 12 && (payload[1] & 128);
                         on_receive_video_data(cam, payload, size);
                       });
     } else if (s == 4)
@@ -527,6 +555,7 @@ void WaveLink::run() {
           if (!order[cam].deadline()) continue;
           const auto now = clock_ns();
           order[cam].expire(now, [&](const uint8_t* payload, unsigned size) {
+            rx_markers[cam] += size >= 12 && (payload[1] & 128);
             on_receive_video_data(cam, payload, size);
           });
           if (auto due = order[cam].deadline()) {
