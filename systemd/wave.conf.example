@@ -18,3 +18,5 @@ OPENHD_WAVE_FEC=1
 # Manual mode unless an Air ceiling is explicitly configured.
 # OPENHD_WAVE_MAX_KBITS=30000
 # OPENHD_WAVE_LOSS_BP=100
+# Optional for shared hubs that lose the Ethernet adapter on USB reset.
+# DEVOURER_SKIP_RESET=1

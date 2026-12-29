@@ -6,7 +6,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <cstdint>
+#include <type_traits>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -14,6 +14,17 @@
 #include <vector>
 
 namespace openhd::mpp {
+
+// Both ROI layouts ship with rk_venc_cfg.h. Select by the member type.
+// For pointer-based SDKs the encoder owns the region for the whole session.
+template <typename Config, typename Region>
+void set_single_roi(Config& config, Region& region) {
+  if constexpr (std::is_array_v<decltype(config.regions)>)
+    config.regions[0] = region;
+  else
+    config.regions = &region;
+  config.number = 1;
+}
 
 struct IntraRefreshPlan {
   int extent;

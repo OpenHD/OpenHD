@@ -16,6 +16,14 @@ void check(bool value, const char* message) {
 }
 
 int main() {
+  struct Region { int quality; } region{-10};
+  struct PointerConfig { int number; Region* regions; } pointer{};
+  struct ArrayConfig { int number; Region regions[2]; } array{};
+  set_single_roi(pointer, region);
+  set_single_roi(array, region);
+  check(pointer.number == 1 && pointer.regions == &region, "ROI pointer");
+  check(array.number == 1 && array.regions[0].quality == -10 &&
+            array.regions[1].quality == 0, "ROI array");
   const auto timestamp_now = std::chrono::steady_clock::time_point{100s};
   check(capture_time_from_us(99'980'000, timestamp_now) == timestamp_now - 20ms,
         "capture PTS did not preserve encoder latency");

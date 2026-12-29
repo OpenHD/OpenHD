@@ -5,6 +5,42 @@
 #include <stdexcept>
 
 namespace wave {
+// Source drops precede radio sequence assignment, so receiver feedback
+// cannot detect them. Limit only the encoder, never the MCS or parity.
+class LocalBudget {
+ public:
+  uint32_t apply(uint32_t offered, uint32_t floor, uint64_t accepted,
+                 uint64_t full, uint64_t now_us) {
+    if (!until_) until_ = now_us + 500000;
+    sent_ += accepted;
+    dropped_ += full;
+    if (now_us >= until_) {
+      const auto total = sent_ + dropped_;
+      if (total && dropped_ * 100 > total) {
+        const auto current = std::min(offered, limit_);
+        limit_ = std::max(floor, current - current / 5);
+        clean_ = 0;
+      } else if (limit_ != UINT32_MAX && total && !dropped_) {
+        if (++clean_ >= 2) {
+          limit_ += std::max(1u, limit_ / 20);
+          if (limit_ >= offered) limit_ = UINT32_MAX;
+          clean_ = 0;
+        }
+      } else {
+        clean_ = 0;
+      }
+      sent_ = dropped_ = 0;
+      until_ = now_us + 500000;
+    }
+    return std::max(floor, std::min(offered, limit_));
+  }
+
+ private:
+  uint64_t sent_{}, dropped_{}, until_{};
+  uint32_t limit_ = UINT32_MAX;
+  unsigned clean_{};
+};
+
 struct Measurement {
   uint32_t serial{}, profile{}, window_us{}, expected{}, missing{};
   uint64_t received_us{};

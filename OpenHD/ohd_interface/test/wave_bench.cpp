@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
       });
       if (!fixed)
         link.start_smartlink(
-            1000, 40000, [&](unsigned r) { rate = r; },
+            1000, 30000, [&](unsigned r) { rate = r; },
             [&] { return automatic.load(); });
     } else {
       link.register_on_receive_video_data_cb([&](int i, auto data, int n) {

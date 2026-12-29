@@ -12,6 +12,7 @@
 #include "wave_channel.h"
 #include "wave_link.h"
 #include "wave_settings.h"
+#include "wave_rx_stats.h"
 
 namespace wave {
 // RDC1 lives on a separate local socket. USB calls and storage never run
@@ -52,6 +53,19 @@ class Runtime {
     power_ = reply[6];
     return reply[4] && (!op || value == reply[4 + op]);
   }
+  bool sample_radio() {
+    std::lock_guard<std::mutex> guard(command_);
+    constexpr uint8_t query[] = {'R', 'D', 'C', '1', 3, 0};
+    openhd::wave_rx::Diagnostics d{};
+    if (send(socket_, query, sizeof query, MSG_NOSIGNAL) == sizeof query) {
+      auto n = recv(socket_, d.data(), d.size(), MSG_TRUNC);
+      // Older daemons reject this opcode. Leave channel controls usable.
+      if (n == 7 && !memcmp(d.data(), "RDC1", 4) && !d[4]) return false;
+      if (n == sizeof d && openhd::wave_rx::publish_diagnostics(d)) return true;
+    }
+    shutdown(socket_, SHUT_RDWR);
+    return false;
+  }
   bool change_power(int n) {
     if (role_ == Channel::Passive || n < 0 || n > maximum_) return false;
     int previous = power_;
@@ -65,7 +79,18 @@ class Runtime {
         role_, base_, side_, [this](int n) { return allowed(n); },
         [this](int n) { return command(1, n); },
         [&link](const auto& packet) { link.transmit_update(packet); });
+    bool diagnostics = true;
+    auto next = std::chrono::steady_clock::now();
     while (!stop_ && link.usage_tx_available()) {
+      if (diagnostics && std::chrono::steady_clock::now() >= next) {
+        diagnostics = sample_radio();
+        next = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      }
+      if (list_ == ",,") {
+        if (!diagnostics) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        continue;
+      }
       auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                      std::chrono::steady_clock::now().time_since_epoch())
                      .count();
@@ -130,17 +155,18 @@ class Runtime {
     int power = store_->read("WAVE_PWR_IDX");
     if (role_ != Channel::Passive && power >= 0 && power <= maximum_)
       command(2, power);
-    if (list_ == ",,") return true;
-    int saved = store_->read("WAVE_CHANNEL");
-    if (role_ == Channel::Ground && allowed(saved) && saved != base_) {
-      desired_ = saved;
-      pending_ = true;
+    if (list_ != ",,") {
+      int saved = store_->read("WAVE_CHANNEL");
+      if (role_ == Channel::Ground && allowed(saved) && saved != base_) {
+        desired_ = saved;
+        pending_ = true;
+      }
+      link->on_update([box = inbox_](const uint8_t* p, size_t n) {
+        if (!Channel::control(p, n)) return;
+        std::lock_guard<std::mutex> guard(box->lock);
+        box->latest.assign(p, p + n);
+      });
     }
-    link->on_update([box = inbox_](const uint8_t* p, size_t n) {
-      if (!Channel::control(p, n)) return;
-      std::lock_guard<std::mutex> guard(box->lock);
-      box->latest.assign(p, p + n);
-    });
     thread_ = std::thread([this, link] {
       try {
         run(*link);

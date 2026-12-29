@@ -46,6 +46,45 @@ unsigned option(const char* name, unsigned fallback) {
     throw std::invalid_argument(name);
   return value;
 }
+// STATS/2 contains six records (delivered, expired, congested, superseded).
+// Count both video streams only. Keep application rejections separate.
+void read_video_stats(int socket, uint64_t generation, uint32_t rejected) {
+  char label[7]{};
+  alignas(cmsghdr) uint8_t rights[CMSG_SPACE(sizeof(int))]{};
+  iovec iov{label, sizeof label};
+  msghdr msg{};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = rights;
+  msg.msg_controllen = sizeof rights;
+  const auto n = recvmsg(socket, &msg, MSG_CMSG_CLOEXEC);
+  auto c = CMSG_FIRSTHDR(&msg);
+  require(n >= 0 && c && c->cmsg_level == SOL_SOCKET &&
+          c->cmsg_type == SCM_RIGHTS);
+  uint8_t data[216]{};
+  bool valid = false;
+  for (size_t pos = 0; CMSG_LEN(pos + sizeof(int)) <= c->cmsg_len;
+       pos += sizeof(int)) {
+    const auto fd = get<int>(CMSG_DATA(c) + pos);
+    constexpr int expected =
+        F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL;
+    const auto seals = fcntl(fd, F_GET_SEALS);
+    struct stat st {};
+    if (c->cmsg_len == CMSG_LEN(sizeof(int)) && seals >= 0 &&
+        (seals & expected) == expected && !fstat(fd, &st) &&
+        st.st_size == static_cast<off_t>(sizeof data))
+      valid = pread(fd, data, sizeof data, 0) == sizeof data;
+    close(fd);
+  }
+  require(valid && n == 7 && !(msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
+          !memcmp(label, "STATS/2", 7) && !memcmp(data, "WSTAT/2", 8) &&
+          get<uint64_t>(data + 8) == generation);
+  auto sum = [&](size_t offset) {
+    return get<uint32_t>(data + 56 + offset) +
+           get<uint32_t>(data + 120 + offset);
+  };
+  openhd::wave_rx::publish_local(rejected, sum(8), sum(16));
+}
 }  // namespace
 WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
   try {
@@ -156,8 +195,12 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
   unsigned r = 2 * s;
   uint32_t h = __atomic_load_n(counter(r, false), __ATOMIC_RELAXED);
   if (!active || data.empty() || data.size() > capacity ||
-      sequences[s] > UINT32_MAX ||
-      h - __atomic_load_n(counter(r, true), __ATOMIC_ACQUIRE) >= 64) {
+      sequences[s] > UINT32_MAX) {
+    ++rejected;
+    return false;
+  }
+  if (h - __atomic_load_n(counter(r, true), __ATOMIC_ACQUIRE) >= 64) {
+    if (s == 1 || s == 3) ++video_full[s / 2];
     ++rejected;
     return false;
   }
@@ -299,7 +342,8 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
                             recommend = std::move(recommend)]() mutable {
     auto manual = controls->manual();
     std::array<wave::SmartLink, 2> loops{initial, initial};
-    std::array<uint64_t, 2> sequence{};
+    std::array<uint64_t, 2> sequence{}, full{};
+    wave::LocalBudget local;
     std::array<wave::Activity, 2> activity{};
     wave::Adaptation adaptive(manual, tolerance);
     uint32_t previous = wave::SmartLink::startup(minimum, maximum);
@@ -337,6 +381,12 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         adaptive = wave::Adaptation(manual, tolerance);
         loops = {initial, initial};
         activity = {};
+        local = {};
+        for (unsigned i = 0; i < 2; ++i) {
+          std::lock_guard<std::mutex> guard(locks[1 + 2 * i]);
+          sequence[i] = sequences[1 + 2 * i];
+          full[i] = video_full[i];
+        }
         previous = wave::SmartLink::startup(minimum, maximum);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         continue;
@@ -346,12 +396,16 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
       auto now = clock_ns() / 1000;
       bool sample = false;
       uint32_t rate = maximum;
+      uint64_t accepted = 0, dropped = 0;
       for (unsigned i = 0; i < 2; ++i) {
         unsigned stream = 1 + 2 * i;
         uint64_t submitted;
         {
           std::lock_guard<std::mutex> guard(locks[stream]);
           submitted = sequences[stream];
+          accepted += submitted - sequence[i];
+          dropped += video_full[i] - full[i];
+          full[i] = video_full[i];
         }
         bool sending = submitted != sequence[i];
         sequence[i] = submitted;
@@ -373,7 +427,8 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
       if (sample) previous = rate;
       try {
         auto parity = has_radio ? adaptive.current().parity : 0;
-        recommend(std::max(minimum, previous * 8 / (8 + parity)));
+        const auto offered = std::max(minimum, previous * 8 / (8 + parity));
+        recommend(local.apply(offered, minimum, accepted, dropped, now));
       } catch (...) {
         ++rejected;
         return;
@@ -384,7 +439,10 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
 }
 void WaveLink::run() {
   try {
-    bool pending = false;
+    bool pending = false, stats = false;
+    const bool diagnostics =
+        air && has_radio && option("OPENHD_WAVE_RUNTIME", 0) == 1;
+    uint64_t next_stats = 0;
     bool discover = !air && std::getenv("WAVE_ROLE");
     bool cards = false;
     uint64_t next = 0;
@@ -397,14 +455,19 @@ void WaveLink::run() {
           if (!(cfg & 0x8000)) cfg = controls->manual().request();
           uint8_t query[8] = {'L', 'I', 'N',          'K',
                               '/', '2', uint8_t(cfg), uint8_t(cfg >> 8)};
-          const int length = air ? 8 : 7;
+          stats = diagnostics && now >= next_stats;
+          const int length = air && !stats ? 8 : 7;
+          if (stats) memcpy(query, "STATS/2", 7);
           if (!air) memcpy(query, discover ? "CARDS/1" : "CARDS/2", 7);
           auto n = send(control, query, length, MSG_NOSIGNAL | MSG_DONTWAIT);
           if (n == length)
             pending = true;
           else
             require(n < 0 && errno == EAGAIN);
-          next = now + (air ? 100000000 : 200000000);
+          if (stats && pending)
+            next_stats = now + 1000000000;
+          else
+            next = now + (air ? 100000000 : 200000000);
         }
         if (!pending) timeout = int((next - now + 999999) / 1000000);
       }
@@ -414,7 +477,9 @@ void WaveLink::run() {
       if (rc < 0 || (f[0].revents & ~POLLIN) || (f[1].revents & ~POLLIN)) break;
       if (f[0].revents & POLLIN) {
         require(pending);
-        if (air) {
+        if (stats) {
+          read_video_stats(control, generation, rejected.load());
+        } else if (air) {
           read_reports();
         } else {
           uint8_t bytes[528]{};

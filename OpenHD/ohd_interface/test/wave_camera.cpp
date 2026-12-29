@@ -59,13 +59,15 @@ bool pump(GstAppSink* sink, WaveLink& link, Counters& c) {
 }  // namespace
 int main(int argc, char** argv) {
   const bool pattern = argc == 6 && std::string(argv[5]) == "--test-pattern";
-  if (argc != 5 && !pattern) return 2;
+  const bool smart = argc == 6 && std::string(argv[5]) == "--smart";
+  if (argc != 5 && !pattern && !smart) return 2;
   const bool air = std::string(argv[2]) == "air";
   const auto kbps = std::stoul(argv[3]), seconds = std::stoul(argv[4]);
   if ((!air && std::string(argv[2]) != "ground") || !kbps || kbps > 30000 ||
       !seconds || seconds > 120)
     return 2;
-  if (pattern && !air) return 2;
+  if ((pattern && !air) || (smart && (!air || kbps < 1000))) return 2;
+  const auto initial = smart ? std::min(kbps, 13000ul) : kbps;
   gst_init(nullptr, nullptr);
   // The Pi 4 fixture with bcm2835-codec can report EOS on the first
   // colorimetry change. Keep VUI disabled only on the synthetic source.
@@ -77,8 +79,9 @@ int main(int argc, char** argv) {
                     std::to_string(kbps)
               : "v4l2src device=/dev/video0 ! "
                 "video/x-raw,format=NV12,width=1280,height=720 ! mpph264enc "
+                "name=encoder "
                 "header-mode=1 gop=30 bps=" +
-                    std::to_string(kbps * 1000);
+                    std::to_string(initial * 1000);
   std::string pipeline =
       air ? encoder +
                 " ! h264parse ! rtph264pay pt=96 mtu=1300 ! appsink name=rtp "
@@ -102,9 +105,14 @@ int main(int argc, char** argv) {
   Counters c;
   auto rtp = gst_bin_get_by_name(GST_BIN(pipe), "rtp");
   auto bus = gst_element_get_bus(pipe);
-  bool ok = true;
+  auto mpp = smart ? gst_bin_get_by_name(GST_BIN(pipe), "encoder") : nullptr;
+  bool ok = !smart || mpp;
+  std::atomic<uint32_t> target{static_cast<uint32_t>(initial)};
+  unsigned applied = initial;
   {
     WaveLink link(argv[1], air);
+    if (smart)
+      link.start_smartlink(1000, kbps, [&](uint32_t rate) { target = rate; });
     if (!air) {
       auto output = gst_bin_get_by_name(GST_BIN(pipe), "output");
       g_signal_connect(output, "handoff", G_CALLBACK(decoded), &c);
@@ -124,10 +132,22 @@ int main(int argc, char** argv) {
         if (gst_app_src_push_buffer(src, b) != GST_FLOW_OK) ++c.rejected;
       });
     }
-    ok = gst_element_set_state(pipe, GST_STATE_PLAYING) !=
+    ok = ok && gst_element_set_state(pipe, GST_STATE_PLAYING) !=
          GST_STATE_CHANGE_FAILURE;
     auto end = Clock::now() + std::chrono::seconds(seconds);
     while (ok && Clock::now() < end) {
+      if (smart && applied != target.load()) {
+        const auto requested = target.load();
+        g_object_set(mpp, "bps", requested * 1000u, nullptr);
+        guint actual = 0;
+        g_object_get(mpp, "bps", &actual, nullptr);
+        if (actual != requested * 1000u) {
+          ok = false;
+          break;
+        }
+        applied = requested;
+        std::cout << "ENCODER target_kbps=" << applied << std::endl;
+      }
       if (air)
         ok = pump(GST_APP_SINK(rtp), link, c);
       else
@@ -158,6 +178,7 @@ int main(int argc, char** argv) {
               << " p50=" << ages[ages.size() / 2]
               << " p99=" << ages[ages.size() * 99 / 100] << std::endl;
   }
+  if (mpp) gst_object_unref(mpp);
   gst_object_unref(bus);
   gst_object_unref(rtp);
   gst_object_unref(pipe);

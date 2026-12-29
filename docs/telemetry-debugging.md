@@ -102,3 +102,29 @@ disconnect and 40 parser creations. It requires no FC or radio.
 QOpenHD's `tests/run_hud_latency_test.py` against a Windows Qt release build
 covers firmware identity before heartbeat, simultaneous Air/Ground RSSI,
 CRC recovery, GUI-thread delivery, menu loading and retired-connection events.
+
+
+## Wave diagnostics in OpenHD 4.0
+
+With OPENHD_WAVE_RUNTIME=1 the channel worker queries Devourer once per
+second, including on fixed channels. It forwards the 44-byte WVD1 sample
+through MAVLink DATA96, type 0x57, component 191. The two u16 fields at
+offset 8 are the profile and live RX worker masks. The u32 fields at 12
+count submitted TX, busy, expired, driver errors, other TX failures, RX
+socket drops, USB failures and current in-flight transfers. Driver errors
+can overlap USB failures.
+
+On Air a fresh STATS/2 snapshot enables WVD2. The first 44 bytes have the
+same layout with version 2. Three little-endian u32 values follow at 44,
+48 and 52. They count local OpenHD rejections across streams, Wave video
+expiration and Wave video congestion across both cameras. The latter two
+are cumulative per session. A missing snapshot falls back to WVD1.
+Neither message replaces WVR1 or WVT1.
+
+SmartLink also counts full video input rings before radio sequence assignment.
+In each 500 ms interval, more than 1% rejected video submissions reduces
+the current encoder recommendation by 20%. Two consecutive nonempty
+intervals without a full ring allow a 5% increase. The radio recommendation
+remains the upper bound. The local rule does not adjust MCS or parity and
+is disabled in manual mode. These thresholds are initial bench values,
+independent of the adjustable tolerance for over-the-air loss.

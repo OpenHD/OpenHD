@@ -2305,12 +2305,7 @@ class RockchipMppStream::Impl {
     // Keep the QP relative to the frame QP chosen by CBR.
     roi_region.quality = -10;
     roi_region.area_map_en = 1;
-    roi_cfg.number = 1;
-#if defined(OPENHD_LEGACY_MPP_API)
-    roi_cfg.regions[0] = roi_region;
-#else
-    roi_cfg.regions = &roi_region;
-#endif
+    openhd::mpp::set_single_roi(roi_cfg, roi_region);
   }
 
 

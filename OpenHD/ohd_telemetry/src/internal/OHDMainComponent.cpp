@@ -643,6 +643,11 @@ OHDMainComponent::create_broadcast_stats_if_needed() {
   const auto elapsed_wave = now - m_last_wave_stats;
   if (elapsed_wave > m_wave_stats_interval) {
     m_last_wave_stats = now;
+    openhd::wave_rx::Report radio;
+    if (auto length = openhd::wave_rx::take(radio)) {
+      ret.push_back(openhd::LinkStatisticsHelper::pack_wave(
+          m_sys_id, m_comp_id, radio.data(), length));
+    }
     openhd::wave_rx::Snapshot wave;
     if (openhd::wave_rx::read(wave)) {
       ret.push_back(openhd::LinkStatisticsHelper::pack_wave(

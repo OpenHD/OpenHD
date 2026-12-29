@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "internal/OHDLinkStatisticsHelper.h"
+#include "wave_rx_stats.h"
 #include <cassert>
 #include <iostream>
 
@@ -16,6 +17,24 @@ int main() {
   mavlink_msg_data96_decode(&packet.m, &decoded);
   assert(decoded.type == 0x57 && decoded.len == sizeof sample);
   assert(!memcmp(decoded.data, sample, sizeof sample));
+  openhd::wave_rx::Diagnostics radio{'W', 'V', 'D', '1', 149, 10,
+                                     0,   0,   255, 15,  3};
+  radio[32] = 7;
+  assert(openhd::wave_rx::publish_diagnostics(radio));
+  radio[7] = 1;
+  assert(!openhd::wave_rx::publish_diagnostics(radio));
+  openhd::wave_rx::Report out{};
+  assert(openhd::wave_rx::take(out) == 44);
+  assert(!openhd::wave_rx::take(out));
+  radio[7] = 0;
+  assert(openhd::wave_rx::publish_diagnostics(radio));
+  openhd::wave_rx::publish_local(5, 256, 7);
+  assert(openhd::wave_rx::take(out) == 56);
+  assert(out[3] == '2' && out[44] == 5 && out[49] == 1 && out[52] == 7);
+  packet = pack_wave(101, 191, out.data(), out.size());
+  mavlink_msg_data96_decode(&packet.m, &decoded);
+  assert(decoded.type == 0x57 && decoded.len == out.size());
+  assert(!memcmp(decoded.data, out.data(), out.size()));
   const uint8_t tx[12] = {'W', 'V', 'T', '1', 12, 2, 1};
   packet = pack_wave(101, 191, tx, sizeof tx);
   mavlink_msg_data96_decode(&packet.m, &decoded);
