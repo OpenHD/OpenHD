@@ -597,6 +597,7 @@ static std::string create_veye_vl2_stream(const CameraSettings& settings,
   return ss.str();
 }
 
+std::string createRockchipEncoderPipeline(const CameraSettings& config);
 static constexpr int ROCKCHIP_MPP_MAX_BITRATE_KBITS = 25000;
 
 static int clampRockchipMppEncoderKbits(int bitrate_kbits) {
@@ -611,23 +612,6 @@ static int calculateRockchipMppEncoderBps(int bitrate_kbits) {
 static int calculateRockchipMppEncoderKbits(int bitrate_kbits) {
   return openhd::bits_per_second_to_kbits_per_second(
       calculateRockchipMppEncoderBps(bitrate_kbits));
-}
-
-inline std::string createRockchipEncoderPipeline(const CameraSettings& config) {
-  const auto& output = config.streamed_video_format;
-  const auto target = calculateRockchipMppEncoderBps(config.h26x_bitrate_kbits);
-  const auto margin = target / 10;
-  const auto limit = calculateRockchipMppEncoderBps(ROCKCHIP_MPP_MAX_BITRATE_KBITS);
-  const bool high_level = output.videoCodec == VideoCodec::H264 &&
-      h264_needs_level_4_2(output, config.h26x_bitrate_kbits);
-  // Preserve the effective (last) rotation of the previous pipeline.
-  return fmt::format(
-      " mpp{}enc name=mpp_encoder rc-mode=cbr bps={} bps-max={} bps-min={}"
-      " qp-min={} qp-max={} width={} height={} gop=5{} rotation={} ! ",
-      video_codec_to_string(output.videoCodec), target,
-      std::min(limit, target + margin), target - margin, config.qp_min,
-      config.qp_max, output.width, output.height, high_level ? " level=42" : "",
-      get_rotation_degree_0_90_180_270(config));
 }
 
 static std::string create_nxp_imx8_v4l2_stream(const CameraSettings& settings,

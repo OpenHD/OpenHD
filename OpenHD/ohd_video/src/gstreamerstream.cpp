@@ -55,22 +55,43 @@
 #include "spdlog/fmt/bundled/format.h"
 #include "x20_cam_helper.h"
 
+std::string OHDGstHelper::createRockchipEncoderPipeline(
+    const CameraSettings& config) {
+  const auto& output = config.streamed_video_format;
+  const auto target = calculateRockchipMppEncoderBps(config.h26x_bitrate_kbits);
+  const auto margin = target / 10;
+  const auto limit =
+      calculateRockchipMppEncoderBps(ROCKCHIP_MPP_MAX_BITRATE_KBITS);
+  const bool high_level =
+      output.videoCodec == VideoCodec::H264 &&
+      h264_needs_level_4_2(output, config.h26x_bitrate_kbits);
+  // Preserve the effective (last) rotation of the previous pipeline.
+  return fmt::format(
+      " mpp{}enc name=mpp_encoder rc-mode=cbr bps={} bps-max={} bps-min={}"
+      " qp-min={} qp-max={} width={} height={} gop=5{} rotation={} ! ",
+      video_codec_to_string(output.videoCodec), target,
+      std::min(limit, target + margin), target - margin, config.qp_min,
+      config.qp_max, output.width, output.height, high_level ? " level=42" : "",
+      get_rotation_degree_0_90_180_270(config));
+}
+
 namespace {
 std::string createRockchipCaptureStream(int node, const CameraSettings& config,
-                                          bool constrain_size = false) {
+                                        bool constrain_size = false) {
   const auto& input = config.streamed_video_format;
-  const auto dimensions = constrain_size && input.width > 0 && input.height > 0
-      ? fmt::format("width={},height={},", input.width, input.height)
-      : std::string{};
+  const auto dimensions =
+      constrain_size && input.width > 0 && input.height > 0
+          ? fmt::format("width={},height={},", input.width, input.height)
+          : std::string{};
   auto output = config;
   output.streamed_video_format = scaled_video_format(input, config.video_scale);
   return fmt::format(
       "v4l2src device=/dev/video{} io-mode=auto do-timestamp=true ! "
       "video/x-raw,format=NV12, {}framerate={}/1 ! {}{}",
-      node, dimensions, input.framerate, OHDGstHelper::create_video_scale(config),
+      node, dimensions, input.framerate,
+      OHDGstHelper::create_video_scale(config),
       OHDGstHelper::createRockchipEncoderPipeline(output));
 }
-
 
 static constexpr auto kSkipDynamicBitrateLogInterval = std::chrono::seconds(5);
 static constexpr int64_t kPerfFirstMessageTimeoutMs = 5000;
