@@ -182,15 +182,13 @@ void CameraProcess::run() {
   const auto camera = m_camera_holder->get_camera();
   auto console = openhd::log::create_or_get(
       "cam" + std::to_string(camera.index) + "-supervisor");
-  const char* const subframe = std::getenv("OPENHD_X21_SUBFRAME");
   bool try_subframe = false;
-  if (m_backend == Backend::Mpp && camera.index == 0 && subframe &&
-      std::strcmp(subframe, "1") == 0 && OHDPlatform::instance().is_x21()) {
+  if (m_backend == Backend::Mpp && OHDPlatform::instance().is_x21()) {
     std::ifstream capability("/proc/mpp_service/rkvenc0/vepu511_slice_output");
     int supported = 0;
     try_subframe = (capability >> supported) && supported == 1;
     if (!try_subframe)
-      console->warn("X21 slice output requested but the encoder driver lacks the capability flag");
+      console->warn("X21 driver delivers slices together at end of picture");
   }
   while (m_running) {
     auto& actions = openhd::LinkActionHandler::instance();
@@ -370,7 +368,7 @@ void CameraProcess::run() {
     else
       child.kill();
     if (start_subframe && m_running && m_streaming_enabled)
-      console->warn("X21 slice worker stopped; restarting with whole-picture encoding");
+      console->warn("X21 worker restarting with end-of-picture slice delivery");
     const auto graceful_deadline = Clock::now() + std::chrono::seconds(6);
     while (!child.reap()) {
       if (Clock::now() >= graceful_deadline) child.kill();

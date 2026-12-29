@@ -40,6 +40,28 @@ int main() {
   check(annex_b_keyframe(h265_idr, sizeof(h265_idr), true), "H265 IDR lost");
   check(!annex_b_keyframe(h264_p, sizeof(h264_p), false) &&
         !annex_b_keyframe(partial, sizeof(partial), false), "non-IDR/truncated data marked IDR");
+  check(live_slice_blocks(1920, 1080, false) == 4080, "AVC 34 rows");
+  check(live_slice_blocks(1920, 1080, true) == 1020, "HEVC 17 rows");
+  check(live_slice_blocks(1280, 720, false) == 1840, "odd AVC row count");
+  check(live_idr_qp_min(true, 1920, 1080, 60, 15000, 5, 51) == 27 &&
+            live_idr_qp_min(true, 1920, 1080, 60, 13000, 5, 24) == 24 &&
+            live_idr_qp_min(true, 1920, 1080, 60, 15000, 30, 45) == 30,
+        "IDR floor must respect the configured QP range");
+  check(live_idr_qp_min(false, 1920, 1080, 60, 15000, 5, 51) == 5 &&
+            live_idr_qp_min(true, 1920, 1080, 30, 15000, 5, 51) == 5 &&
+            live_idr_qp_min(true, 1280, 720, 60, 15000, 5, 51) == 5 &&
+            live_idr_qp_min(true, 1920, 1080, 60, 20000, 5, 51) == 5,
+        "unexpected QP change outside low-rate 1080p60 AVC");
+  RecoveryCadence cadence;
+  cadence.reset(300, 60);
+  for (int i = 1; i < 180; ++i) check(!cadence.due(false), "early bootstrap");
+  check(cadence.due(false), "missing bootstrap");
+  for (int i = 1; i < 300; ++i) check(!cadence.due(false), "extra IDR");
+  check(cadence.due(false), "missing periodic IDR");
+  cadence.reset(300, 60);
+  check(cadence.due(true), "explicit IDR ignored");
+  for (int i = 1; i < 300; ++i) check(!cadence.due(false), "duplicate IDR");
+  check(cadence.due(false), "cadence lost after keyframe request");
   const auto rows = intra_refresh_plan(1080, false, 4);
   check(rows.gop == 17 && rows.sweep_frames == 17 && rows.idr_period == 300,
         "H.264 sweep and compatibility IDR cadence differ");

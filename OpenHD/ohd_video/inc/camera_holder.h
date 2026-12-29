@@ -500,6 +500,8 @@ class CameraHolder :
   }
   bool set_mpp_intra_refresh_enable(int value) {
     if (!openhd::validate_yes_or_no(value)) return false;
+    if (!value && uses_continuous_refresh_policy(get_settings().rockchip_impl))
+      return false;
     if (get_settings().mpp_intra_refresh_enable == (value != 0)) return true;
     unsafe_get_settings().mpp_intra_refresh_enable = value != 0;
     persist();
@@ -601,6 +603,8 @@ class CameraHolder :
     }
     const bool changed = settings.rockchip_impl != value;
     settings.rockchip_impl = value;
+    if (uses_continuous_refresh_policy(value))
+      settings.mpp_intra_refresh_enable = true;
     settings.rockchip_emergency_gstreamer = emergency;
     persist();
     if (!changed) return true;
@@ -694,8 +698,7 @@ class CameraHolder :
 #endif
     return m_camera.uses_zero3w_native_mpp(platform.platform_type) ||
            m_camera.uses_rk356x_native_csi(platform.platform_type) ||
-           (platform.is_x21() &&
-            backend == ROCKCHIP_IMPL_NATIVE_MPP &&
+           (backend == ROCKCHIP_IMPL_NATIVE_MPP &&
             (m_camera.requires_rockchip1126_mpp_csi_pipeline() ||
              m_camera.requires_rockchip1126_mpp_testsrc_pipeline()));
 #else

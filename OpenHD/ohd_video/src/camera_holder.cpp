@@ -141,6 +141,8 @@ std::optional<CameraSettings> CameraHolder::impl_deserialize(
     parsed_settings->h26x_bitrate_kbits =
         std::clamp(parsed_settings->h26x_bitrate_kbits, 1000,
                    get_max_video_bitrate_kbits());
+    if (uses_continuous_refresh_policy(parsed_settings->rockchip_impl))
+      parsed_settings->mpp_intra_refresh_enable = true;
     // Older settings could contain mode 2, which is outside MPP's enum.
     if (parsed_settings->mpp_intra_refresh_mode != 1) {
       parsed_settings->mpp_intra_refresh_mode = 0;
@@ -655,8 +657,7 @@ std::vector<openhd::Setting> CameraHolder::get_all_settings() {
                           },
                           [this]() { return get_settings().mpp_intra_refresh_num; }}});
   }
-  if (true) {  // Always show intra, on libcamera without sw encode it
-               // unfortunately is 'just not mapped' and ignored.
+  if (!uses_continuous_refresh_policy(get_settings().rockchip_impl)) {
     auto c_intra_refresh_type = [this](std::string, int value) {
       return set_intra_refresh_type(value);
     };

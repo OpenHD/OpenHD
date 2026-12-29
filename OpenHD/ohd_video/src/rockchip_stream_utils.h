@@ -26,6 +26,25 @@ void set_single_roi(Config& config, Region& region) {
   config.number = 1;
 }
 
+// One scheduler for receiver bootstrap, periodic recovery and explicit IDRs.
+// A requested recovery restarts the period, including during bootstrap.
+class RecoveryCadence {
+ public:
+  void reset(unsigned period, unsigned fps) {
+    period_ = std::max(1u, period);
+    remaining_ = std::min(period_, 3 * std::max(1u, fps));
+  }
+  bool due(bool requested) {
+    if (!requested && --remaining_ != 0) return false;
+    remaining_ = period_;
+    return true;
+  }
+
+ private:
+  unsigned period_ = 1;
+  unsigned remaining_ = 1;
+};
+
 struct IntraRefreshPlan {
   int extent;
   int block_size;
@@ -45,6 +64,25 @@ struct IntraRefreshPlan {
     return std::pair{start, std::min(extent, first + step) - start};
   }
 };
+
+// At 1080p60 a 15 Mbit/s AVC IDR can otherwise take several frame
+// periods to send. Restrict only the tested live format, within the
+// operator's quality range. The recording encoder has its own RC.
+inline int live_idr_qp_min(bool avc, int width, int height, int fps,
+                           int kbits, int minimum, int maximum) {
+  if (!avc || width != 1920 || height != 1080 || fps != 60 ||
+      kbits > 15000 || maximum < minimum)
+    return minimum;
+  return std::clamp(27, minimum, maximum);
+}
+
+// Rockchip split:arg counts coding units. Two row-aligned slices, with
+// the extra row in the first slice on odd heights.
+inline unsigned live_slice_blocks(unsigned width, unsigned height, bool hevc) {
+  const unsigned unit = hevc ? 32 : 16;
+  return ((width + unit - 1) / unit) *
+         ((height + 2 * unit - 1) / (2 * unit));
+}
 
 inline IntraRefreshPlan intra_refresh_plan(int extent, bool h265, int units) {
   const int block = h265 ? 64 : 16;

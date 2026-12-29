@@ -390,23 +390,24 @@ class RockchipMppStream::Impl {
     } else {
       apply_chroma_qp_offset(cfg);
     }
-    if (subframe_enabled) {
-      rtp->abort_access_unit();
-      // VEPU511 counts 32x32 CTUs for HEVC slice splitting. AVC counts 16x16
-      // macroblocks. Split on a row boundary near the middle of the picture.
-      const unsigned block = coding == MPP_VIDEO_CodingHEVC ? 32 : 16;
-      const unsigned blocks_per_slice = ((width + block - 1) / block) *
-                                         ((height + 2 * block - 1) / (2 * block));
+    {
+      if (subframe_enabled) rtp->abort_access_unit();
+      const auto blocks_per_slice = openhd::mpp::live_slice_blocks(
+          width, height, coding == MPP_VIDEO_CodingHEVC);
+      // Slice encoding works independently of the driver's ability to
+      // return individual partitions before end-of-image.
       if (mpp_enc_cfg_set_u32(cfg, "split:mode", MPP_ENC_SPLIT_BY_CTU) ||
           mpp_enc_cfg_set_u32(cfg, "split:arg", blocks_per_slice) ||
-          mpp_enc_cfg_set_u32(cfg, "split:out", MPP_ENC_SPLIT_OUT_LOWDELAY) ||
+          (subframe_enabled && mpp_enc_cfg_set_u32(
+              cfg, "split:out", MPP_ENC_SPLIT_OUT_LOWDELAY)) ||
           mpp_enc_cfg_set_u32(cfg, "rc:max_reenc_times", 0) ||
           mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", 0) ||
           mpp_enc_cfg_set_u32(cfg, "rc:super_mode", 0)) {
-        log->error("MPP rejected the X21 slice-output settings");
+        log->error("MPP rejected live slice settings");
         return false;
       }
-      log->info("X21 experimental early slice output: {} blocks per slice", blocks_per_slice);
+      log->info("MPP live slices: {} blocks per slice, early output={}",
+                blocks_per_slice, subframe_enabled);
     }
     apply_rate_control();
     if (mpi->control(ctx, MPP_ENC_SET_CFG, cfg)) {
@@ -435,7 +436,6 @@ class RockchipMppStream::Impl {
   }
 
   void publish_encoder_format(const VideoFormat& f) {
-    const auto& s = owner.m_camera_holder->get_settings();
     const auto cam_index = owner.m_camera_holder->get_camera().index;
     openhd::LinkActionHandler::CamInfo cam_info{
         true,
@@ -446,7 +446,7 @@ class RockchipMppStream::Impl {
         static_cast<uint8_t>(video_codec_to_int(f.videoCodec)),
         static_cast<uint16_t>(requested_bitrate_kbits.load()),
         static_cast<uint16_t>(requested_bitrate_kbits.load()),
-        static_cast<uint8_t>(s.h26x_keyframe_interval),
+        static_cast<uint8_t>(std::min(255, live_gop)),
         static_cast<uint16_t>(width), static_cast<uint16_t>(height),
         static_cast<uint16_t>(f.framerate), 0, 0, 0,
         static_cast<uint8_t>(qp_max.load()),
@@ -546,35 +546,26 @@ class RockchipMppStream::Impl {
   }
 
   bool configure_intra_refresh(const CameraSettings& settings) {
-    int gop = std::max(1, settings.h26x_keyframe_interval);
-    intra_refresh_enabled = settings.mpp_intra_refresh_enable;
-    if (intra_refresh_enabled) {
-      const bool columns = settings.mpp_intra_refresh_mode == 1;
-      const int extent = columns ? width : height;
-      const auto refresh = openhd::mpp::intra_refresh_plan(
-          extent, coding == MPP_VIDEO_CodingHEVC,
-          settings.mpp_intra_refresh_num);
-      gop = refresh.gop;
-      refresh_idr_period = refresh.idr_period;
-      frames_until_refresh_idr = refresh_idr_period;
-      if (mpp_enc_cfg_set_s32(cfg, "rc:refresh_mode", columns) ||
-          mpp_enc_cfg_set_s32(cfg, "rc:refresh_num", refresh.units) ||
-          mpp_enc_cfg_set_s32(cfg, "rc:refresh_en", 1)) {
-        log->error("MPP does not accept native intra-refresh controls");
-        return false;
-      }
-      log->info("MPP intra refresh: {} {} per frame, {} frames per sweep, "
-                "recovery point every {} frames",
-                refresh.units, columns ? "columns" : "rows", refresh.sweep_frames, gop);
+    const bool columns = settings.mpp_intra_refresh_mode == 1;
+    const int extent = columns ? width : height;
+    const auto refresh = openhd::mpp::intra_refresh_plan(
+        extent, coding == MPP_VIDEO_CodingHEVC,
+        settings.mpp_intra_refresh_num);
+    live_gop = refresh.gop;
+    recovery.reset(refresh.idr_period, settings.streamed_video_format.framerate);
+    // Avoid preferentially spending the live stream's budget on IDR frames.
+    if (mpp_enc_cfg_set_s32(cfg, "rc:qp_ip", 0) != MPP_OK)
+      log->warn("MPP does not support adjusting the live IDR QP delta");
+    if (mpp_enc_cfg_set_s32(cfg, "rc:refresh_mode", columns) ||
+        mpp_enc_cfg_set_s32(cfg, "rc:refresh_num", refresh.units) ||
+        mpp_enc_cfg_set_s32(cfg, "rc:refresh_en", 1)) {
+      log->error("MPP does not accept native intra-refresh controls");
+      return false;
     }
-    // Avoid concentrating a short GOP's bit budget in one IDR burst.
-    // Leave the recording encoder and the user's QP limits untouched.
-    if (!intra_refresh_enabled && gop >= 3 && gop <= 5 &&
-        coding == MPP_VIDEO_CodingAVC && std::getenv("OPENHD_WAVE_SOCKET")) {
-      if (mpp_enc_cfg_set_s32(cfg, "rc:qp_ip", 0) != MPP_OK)
-        log->warn("MPP cannot disable the short-GOP I-frame QP offset");
-    }
-    return mpp_enc_cfg_set_s32(cfg, "rc:gop", gop) == MPP_OK;
+    log->info("MPP intra refresh: {} {} per frame, {} frames per sweep, "
+              "recovery point every {} frames",
+              refresh.units, columns ? "columns" : "rows", refresh.sweep_frames, live_gop);
+    return mpp_enc_cfg_set_s32(cfg, "rc:gop", live_gop) == MPP_OK;
   }
 
   void apply_rate_control() {
@@ -588,10 +579,15 @@ class RockchipMppStream::Impl {
     mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps * 9 / 10);
     mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 11 / 10);
     mpp_enc_cfg_set_s32(cfg, "rc:qp_init", -1);
-    mpp_enc_cfg_set_s32(cfg, "rc:qp_min", qp_min.load());
-    mpp_enc_cfg_set_s32(cfg, "rc:qp_max", qp_max.load());
-    mpp_enc_cfg_set_s32(cfg, "rc:qp_min_i", qp_min.load());
-    mpp_enc_cfg_set_s32(cfg, "rc:qp_max_i", qp_max.load());
+    const int minimum = qp_min.load(), maximum = qp_max.load();
+    const int idr_min = openhd::mpp::live_idr_qp_min(
+        coding == MPP_VIDEO_CodingAVC, width, height, configured_fps,
+        bps / 1000, minimum, maximum);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_min", minimum);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_max", maximum);
+    if (mpp_enc_cfg_set_s32(cfg, "rc:qp_min_i", idr_min))
+      log->warn("MPP rejected live IDR minimum QP {}", idr_min);
+    mpp_enc_cfg_set_s32(cfg, "rc:qp_max_i", maximum);
   }
 
   void apply_record_rate_control() {
@@ -1819,20 +1815,8 @@ class RockchipMppStream::Impl {
     if (transmit && roi_cfg.number) {
       mpp_meta_set_ptr(mpp_frame_get_meta(frame), KEY_ROI_DATA, &roi_cfg);
     }
-    const auto encode_now = std::chrono::steady_clock::now();
-    bool request_keyframe = transmit && force_keyframe_pending.exchange(false);
-    if (transmit && bootstrap_keyframes_remaining > 0 &&
-        encode_now >= next_bootstrap_keyframe) {
-      request_keyframe = true;
-      --bootstrap_keyframes_remaining;
-      next_bootstrap_keyframe = encode_now + std::chrono::seconds(5);
-    }
-    // Legacy hardware decoders can require a real IDR when joining midstream.
-    if (transmit && intra_refresh_enabled &&
-        (request_keyframe || --frames_until_refresh_idr == 0)) {
-      request_keyframe = true;
-      frames_until_refresh_idr = refresh_idr_period;
-    }
+    const bool request_keyframe =
+        transmit && recovery.due(force_keyframe_pending.exchange(false));
     const bool transmit_parts = transmit && subframe_enabled;
     if (transmit) pending_handoff_timestamp = {};
     const auto capture_us = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2208,7 +2192,7 @@ class RockchipMppStream::Impl {
         initialized, output, tx_frames > 0, rec_frames > 0,
         requested_bitrate_kbits.load(), bitrate_kbits.load(), record_bitrate_kbits.load(),
         qp_min.load(), qp_max.load(), record_qp_min.load(), record_qp_max.load(),
-        settings.h26x_keyframe_interval, drops != diagnostic_previous_drops,
+        live_gop, drops != diagnostic_previous_drops,
         sequence_gaps != diagnostic_previous_gaps, invalid_capture_frames != diagnostic_previous_invalid);
     diagnostic_previous_drops = drops;
     diagnostic_previous_gaps = sequence_gaps;
@@ -2234,7 +2218,7 @@ class RockchipMppStream::Impl {
         tx_bytes * 8.0 / seconds / 1000.0,
         synthetic_capture ? 0.0 : captured_frames / seconds,
         tx_frames / seconds, tx_frames,
-        tx_keyframes, std::max(1, settings.h26x_keyframe_interval),
+        tx_keyframes, live_gop,
         std::max(5000, record_bitrate_kbits.load()), rec_bytes * 8.0 / seconds / 1000.0,
         rec_frames / seconds, rec_frames, rec_keyframes,
         std::max(1, settings.streamed_video_format.framerate * 2),
@@ -2429,9 +2413,9 @@ class RockchipMppStream::Impl {
   std::atomic<int> requested_bitrate_kbits{8000};
   std::atomic<int> qp_min{5};
   std::atomic<int> qp_max{51};
-  bool intra_refresh_enabled = false;
-  int refresh_idr_period = 0;
-  int frames_until_refresh_idr = 0;
+  static constexpr bool intra_refresh_enabled = true;
+  openhd::mpp::RecoveryCadence recovery;
+  int live_gop = 1;
   std::atomic_bool armed{false};
   std::atomic<int> record_mode{AIR_RECORDING_OFF};
   std::atomic_bool recording_enabled{false};
@@ -2535,9 +2519,6 @@ class RockchipMppStream::Impl {
   std::vector<uint8_t> record_header;
   std::vector<uint8_t> codec_header;
   std::vector<uint8_t> tx_bitstream;
-  std::chrono::steady_clock::time_point next_bootstrap_keyframe =
-      std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  int bootstrap_keyframes_remaining = 3;
   MppCodingType coding = MPP_VIDEO_CodingAVC;
   const bool is_x21;
   const bool subframe_enabled;
