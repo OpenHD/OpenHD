@@ -197,15 +197,15 @@ int main() {
   auto a = queue.reserve(), b = queue.reserve(), c = queue.reserve();
   check(a && b && c && !queue.reserve(), "pool overcommitted");
   check(queue.publish(*a, 11) && queue.publish(*b, 22), "publish failed");
-  auto active = queue.wait(0ms);
-  check(active && active->first == *a && active->second == 11, "FIFO broken");
+  const auto active = queue.wait(0ms).value();
+  check(active.first == *a && active.second == 11, "FIFO broken");
   queue.discard_pending();
   auto freed = queue.reserve();
   check(freed && *freed == *b && !queue.reserve(),
         "discard reused an active or producer-owned buffer");
   queue.release(*freed);
   queue.release(*c);
-  queue.release(active->first);
+  queue.release(active.first);
   auto next = queue.reserve();
   check(next && queue.publish(*next, 33), "recycled slot unusable");
   queue.stop();
@@ -220,13 +220,14 @@ int main() {
   // may never overwrite a buffer still held by the consumer.
   queue.reset();
   auto held = queue.reserve();
-  queue.publish(*held, 42);
-  active = queue.wait(0ms);
+  check(held && queue.publish(*held, 42), "cannot enqueue stalled slot");
+  const auto stalled = queue.wait(0ms).value();
+  check(stalled.first == *held && stalled.second == 42, "wrong stalled slot");
   const auto begin = std::chrono::steady_clock::now();
   for (int i = 0; i < 10000; ++i) {
     auto slot = queue.reserve();
     if (slot) {
-      check(*slot != active->first,
+      check(*slot != stalled.first,
             "producer reused stalled consumer's buffer");
       queue.publish(*slot, i);
     }
@@ -234,7 +235,7 @@ int main() {
   check(std::chrono::steady_clock::now() - begin < 500ms,
         "producer waited on stalled consumer");
   queue.stop();
-  queue.release(active->first);
+  queue.release(stalled.first);
   // Capture leases survive pending-work cancellation while an encoder owns
   // them, and are returned exactly once when that encoder releases its job.
   std::atomic<int> returned{0};
@@ -246,8 +247,9 @@ int main() {
       ++returned;
     });
   };
-  leases.publish(*first, make_lease());
-  leases.publish(*second, make_lease());
+  check(first && second && leases.publish(*first, make_lease()) &&
+            leases.publish(*second, make_lease()),
+        "cannot enqueue capture leases");
   auto owned = leases.wait(0ms);
   leases.stop();
   check(returned == 1, "stop released an encoder-owned capture lease");
