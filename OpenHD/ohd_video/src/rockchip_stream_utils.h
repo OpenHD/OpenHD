@@ -76,6 +76,21 @@ inline int live_idr_qp_min(bool avc, int width, int height, int fps,
   return std::clamp(27, minimum, maximum);
 }
 
+// Limit the initial burst while Zero 3W AVC rate control settles. Never
+// extend this past nine pictures, even with a very slow intra-refresh sweep.
+inline int live_startup_frames(bool zero3w, bool avc, int width, int height,
+                               int fps, int kbits, int sweep_frames) {
+  if (!zero3w || !avc || width != 1920 || height != 1080 || fps != 60 ||
+      kbits != 12000)
+    return 0;
+  return std::clamp(sweep_frames, 0, 9);
+}
+
+inline int live_p_qp_min(int startup_frames, int minimum, int maximum) {
+  if (startup_frames <= 0 || maximum < minimum) return minimum;
+  return std::clamp(32, minimum, maximum);
+}
+
 // Rockchip split:arg counts coding units. Two row-aligned slices, with
 // the extra row in the first slice on odd heights.
 inline unsigned live_slice_blocks(unsigned width, unsigned height, bool hevc) {

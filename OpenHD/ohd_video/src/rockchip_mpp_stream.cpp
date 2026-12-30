@@ -379,6 +379,9 @@ class RockchipMppStream::Impl {
     mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", f.framerate);
     mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
     if (!configure_intra_refresh(s)) return false;
+    startup_frames = openhd::mpp::live_startup_frames(
+        zero3w_mpp, coding == MPP_VIDEO_CodingAVC, width, height,
+        configured_fps, bitrate_kbits.load(), live_gop);
     if (coding == MPP_VIDEO_CodingAVC) {
       mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
       mpp_enc_cfg_set_s32(cfg, "h264:level", 42);
@@ -583,7 +586,10 @@ class RockchipMppStream::Impl {
     const int idr_min = openhd::mpp::live_idr_qp_min(
         coding == MPP_VIDEO_CodingAVC, width, height, configured_fps,
         bps / 1000, minimum, maximum);
-    mpp_enc_cfg_set_s32(cfg, "rc:qp_min", minimum);
+    const int p_min = openhd::mpp::live_p_qp_min(
+        startup_frames, minimum, maximum);
+    if (mpp_enc_cfg_set_s32(cfg, "rc:qp_min", p_min))
+      log->warn("MPP rejected live P minimum QP {}", p_min);
     mpp_enc_cfg_set_s32(cfg, "rc:qp_max", maximum);
     if (mpp_enc_cfg_set_s32(cfg, "rc:qp_min_i", idr_min))
       log->warn("MPP rejected live IDR minimum QP {}", idr_min);
@@ -1796,7 +1802,11 @@ class RockchipMppStream::Impl {
       }
       ++copied_frames;
     } else ++dma_frames;
-    return encode_context(ctx, mpi, job.input, true);
+    const bool success = encode_context(ctx, mpi, job.input, true);
+    // Restore the latest user limits before submitting the next picture.
+    if (success && startup_frames > 0 && --startup_frames == 0)
+      rate_dirty = true;
+    return success;
   }
 
   bool encode_context(MppCtx encoder_ctx, MppApi* encoder_mpi,
@@ -2415,6 +2425,7 @@ class RockchipMppStream::Impl {
   std::atomic<int> qp_max{51};
   static constexpr bool intra_refresh_enabled = true;
   openhd::mpp::RecoveryCadence recovery;
+  int startup_frames = 0;
   int live_gop = 1;
   std::atomic_bool armed{false};
   std::atomic<int> record_mode{AIR_RECORDING_OFF};

@@ -52,6 +52,18 @@ int main() {
             live_idr_qp_min(true, 1280, 720, 60, 15000, 5, 51) == 5 &&
             live_idr_qp_min(true, 1920, 1080, 60, 20000, 5, 51) == 5,
         "unexpected QP change outside low-rate 1080p60 AVC");
+  check(live_startup_frames(true, true, 1920, 1080, 60, 12000, 9) == 9 &&
+            live_startup_frames(true, true, 1920, 1080, 60, 12000, 68) == 9 &&
+            live_startup_frames(true, true, 1920, 1080, 60, 12000, 3) == 3 &&
+            live_startup_frames(false, true, 1920, 1080, 60, 12000, 9) == 0 &&
+            live_startup_frames(true, false, 1920, 1080, 60, 12000, 9) == 0 &&
+            live_startup_frames(true, true, 1920, 1080, 60, 15000, 9) == 0 &&
+            live_startup_frames(true, true, 1280, 720, 60, 12000, 9) == 0 &&
+            live_startup_frames(true, true, 1920, 1080, 30, 12000, 9) == 0,
+        "startup QP limit outside the tested profile or first sweep");
+  check(live_p_qp_min(1, 5, 51) == 32 && live_p_qp_min(1, 5, 28) == 28 &&
+            live_p_qp_min(1, 36, 51) == 36 && live_p_qp_min(0, 6, 51) == 6,
+        "startup QP limit must respect user settings and expire");
   RecoveryCadence cadence;
   cadence.reset(300, 60);
   for (int i = 1; i < 180; ++i) check(!cadence.due(false), "early bootstrap");
