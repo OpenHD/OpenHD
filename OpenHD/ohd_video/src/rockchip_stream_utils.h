@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 #include <deque>
 #include <mutex>
@@ -135,6 +136,48 @@ inline unsigned live_slice_blocks(unsigned width, unsigned height, bool hevc) {
   const unsigned unit = hevc ? 32 : 16;
   return ((width + unit - 1) / unit) *
          ((height + 2 * unit - 1) / (2 * unit));
+}
+
+// Some MPP HALs accept split:out but still return a single complete packet.
+// Check each picture independently, including IDRs and empty terminal EOIs.
+enum class SlicePacket { Invalid, Whole, More, Last };
+inline SlicePacket slice_packet(bool first, bool partition, bool soi, bool eoi,
+                                bool has_bytes) {
+  if (!partition)
+    return first && has_bytes ? SlicePacket::Whole : SlicePacket::Invalid;
+  if (soi != first || (!has_bytes && (first || !eoi)))
+    return SlicePacket::Invalid;
+  if (!eoi) return SlicePacket::More;
+  return first ? SlicePacket::Whole : SlicePacket::Last;
+}
+
+struct AvcSlices {
+  bool idr = false;
+  size_t second = 0;
+};
+
+// The Zero 3W returns Annex B. Locate the next VCL NAL while checking for
+// an IDR. Keep parameter sets and recovery SEI with the first slice. Never
+// split on an emulation-prevention sequence or a trailing empty prefix.
+inline AvcSlices avc_slices(const uint8_t* data, size_t size) {
+  AvcSlices result;
+  bool first = true;
+  for (size_t pos = 2; pos + 2 < size;) {
+    const auto* one = static_cast<const uint8_t*>(
+        std::memchr(data + pos, 1, size - pos - 2));
+    if (!one) break;
+    pos = static_cast<size_t>(one - data) + 1;
+    if (one[-2] || one[-1]) continue;
+    const unsigned type = one[1] & 31;
+    if (type != 1 && type != 5) continue;
+    if (!first) {
+      result.second = one - data - (one - data >= 3 && !one[-3] ? 3 : 2);
+      break;
+    }
+    result.idr = type == 5;
+    first = false;
+  }
+  return result;
 }
 
 inline IntraRefreshPlan intra_refresh_plan(int extent, bool h265, int units) {

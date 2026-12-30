@@ -265,7 +265,10 @@ class RockchipMppStream::Impl {
        bool subframe_requested)
       : owner(owner), log(std::move(log)),
         is_x21(OHDPlatform::instance().is_x21()),
-        subframe_enabled(subframe_requested && is_x21) {
+        subframe_enabled(subframe_requested &&
+            (is_x21 || (OHDPlatform::instance().is_zero3w() &&
+             owner.m_camera_holder->get_settings().streamed_video_format.videoCodec ==
+                 VideoCodec::H264))) {
     const auto& settings = owner.m_camera_holder->get_settings();
     bitrate_kbits = settings.h26x_bitrate_kbits;
     requested_bitrate_kbits = settings.h26x_bitrate_kbits;
@@ -279,7 +282,7 @@ class RockchipMppStream::Impl {
     update_debug_snapshot();
     rtp = std::make_shared<openhd::RTPHelper>(
         settings.streamed_video_format.videoCodec == VideoCodec::H265);
-    if (!subframe_enabled) rtp->enable_early_batches();
+    rtp->enable_early_batches();
     rtp->set_out_cb([this](auto fragments) {
       if (!this->owner.m_output_cb || fragments.empty()) return;
       const int loss_percent = debug_packet_loss_percent.load();
@@ -398,7 +401,8 @@ class RockchipMppStream::Impl {
       apply_chroma_qp_offset(cfg);
     }
     {
-      if (subframe_enabled) rtp->abort_access_unit();
+      rtp->abort_access_unit();
+      last_slice_delivery.reset();
       const auto blocks_per_slice = openhd::mpp::live_slice_blocks(
           width, height, coding == MPP_VIDEO_CodingHEVC);
       // Slice encoding works independently of the driver's ability to
@@ -413,7 +417,7 @@ class RockchipMppStream::Impl {
         log->error("MPP rejected live slice settings");
         return false;
       }
-      log->info("MPP live slices: {} blocks per slice, early output={}",
+      log->info("MPP live slices: {} blocks per slice, early output requested={}",
                 blocks_per_slice, subframe_enabled);
     }
     apply_rate_control();
@@ -1923,24 +1927,30 @@ class RockchipMppStream::Impl {
       const size_t length = mpp_packet_get_length(packet);
       const bool is_partition = mpp_packet_is_partition(packet);
       end_of_image = !is_partition || mpp_packet_is_eoi(packet);
-      if (transmit_parts &&
-          (!is_partition || static_cast<bool>(mpp_packet_is_soi(packet)) != (partitions == 0) ||
-           (end_of_image && partitions == 0))) {
-        mpp_packet_deinit(&packet);
-        log->error("X21 encoder did not produce the expected sequence of slice packets");
-        return false;
-      }
+      using openhd::mpp::SlicePacket;
+      auto delivery = SlicePacket::Whole;
       if (transmit_parts) {
+        delivery = openhd::mpp::slice_packet(
+            partitions == 0, is_partition, mpp_packet_is_soi(packet),
+            end_of_image, length != 0);
+        if (delivery == SlicePacket::Invalid || (length && !data)) {
+          mpp_packet_deinit(&packet);
+          rtp->abort_access_unit();
+          log->error("Invalid MPP slice sequence at packet {}", partitions);
+          return false;
+        }
         ++partitions;
         const auto available = Clock::now();
-        if (length && !first_slice_available) first_slice_available = available;
-        if (end_of_image && first_slice_available) {
+        if (delivery == SlicePacket::More && !first_slice_available)
+          first_slice_available = available;
+        if (delivery == SlicePacket::Last && first_slice_available) {
           first_slice_latency.add(std::chrono::duration<double, std::milli>(
                                       *first_slice_available - encode_begin).count());
           slice_output_span.add(std::chrono::duration<double, std::milli>(
                                    available - *first_slice_available).count());
         }
       }
+      size_t second_slice = 0;
       if (data && length) {
         if (transmit) {
           if (!first_encoded_output) {
@@ -1956,7 +1966,13 @@ class RockchipMppStream::Impl {
           MppMeta meta = mpp_packet_get_meta(packet);
           if (meta)
             mpp_meta_get_s32(meta, KEY_OUTPUT_INTRA, &is_intra);
-          const bool is_keyframe = is_intra || is_keyframe_au(data, length);
+          const bool buffered_avc = transmit_parts && zero3w_avc &&
+                                    delivery == SlicePacket::Whole;
+          const auto slices = buffered_avc ? openhd::mpp::avc_slices(data, length)
+                                           : openhd::mpp::AvcSlices{};
+          second_slice = slices.second;
+          const bool is_keyframe = is_intra ||
+              (buffered_avc ? slices.idr : is_keyframe_au(data, length));
           frame_is_keyframe = frame_is_keyframe || is_keyframe;
           if (is_keyframe && !header_sent_for_frame && !codec_header.empty()) {
             if (!send_codec_header()) {
@@ -1976,12 +1992,29 @@ class RockchipMppStream::Impl {
           record_au.insert(record_au.end(), data, data + length);
         }
       }
-      if (transmit_parts && (length || end_of_image) &&
-          !rtp->feed_access_unit_part(data, static_cast<int>(length), slice_timestamp,
-                                      end_of_image, intra_refresh_enabled)) {
-        mpp_packet_deinit(&packet);
-        log->error("Cannot packetize X21 encoder slice at index {}", partitions - 1);
-        return false;
+      if (transmit_parts) {
+        // A whole packet is already at EOI. Hand its first slice to the
+        // transport before packetizing the remainder, without waiting for
+        // another MPP packet. Native partitions go straight through.
+        if (partitions == 1 && last_slice_delivery != delivery) {
+          log->info("MPP slice delivery: {}",
+                    delivery == SlicePacket::More ? "partition before EOI" :
+                    second_slice ? "whole at EOI, split RTP" : "whole at EOI");
+          last_slice_delivery = delivery;
+        }
+        auto emit = [&](const uint8_t* bytes, size_t count, bool last) {
+          return rtp->feed_access_unit_part(bytes, static_cast<int>(count),
+                                            slice_timestamp, last,
+                                            intra_refresh_enabled);
+        };
+        if ((second_slice && !emit(data, second_slice, false)) ||
+            !emit(second_slice ? data + second_slice : data,
+                  length - second_slice, end_of_image)) {
+          mpp_packet_deinit(&packet);
+          rtp->abort_access_unit();
+          log->error("Cannot packetize MPP slice at packet {}", partitions - 1);
+          return false;
+        }
       }
       mpp_packet_deinit(&packet);
       if (transmit && end_of_image) transmitting_keyframe = false;
@@ -2569,6 +2602,7 @@ class RockchipMppStream::Impl {
   MppCodingType coding = MPP_VIDEO_CodingAVC;
   const bool is_x21;
   const bool subframe_enabled;
+  std::optional<openhd::mpp::SlicePacket> last_slice_delivery;
   openhd::mpp::LatencySamples first_slice_latency, slice_output_span;
   RK_U32 width = 0, height = 0, hor_stride = 0, ver_stride = 0;
   RK_U32 capture_width = 0, capture_height = 0;

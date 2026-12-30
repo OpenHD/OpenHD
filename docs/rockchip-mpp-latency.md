@@ -149,3 +149,58 @@ The checks cover padded/truncated layouts, sequence wrap/reset, bounded latency
 samples, slot ownership under a stalled consumer, stop wakeups, and H.264/H.265
 Matroska decoding with explicit timing gaps. ARM64/legacy-MPP compilation is a
 separate check; neither proves DMA coherency or sustained throughput on X21B.
+
+## Early slice delivery
+
+The native Zero 3W H.264 path requests low-delay partition output from MPP
+by default. X21 still checks its driver capability first. To compare against
+the previous end-of-picture path, start Air with `OPENHD_MPP_EARLY_SLICE=0`.
+This switch leaves the slice count, cyclic refresh, periodic IDR setting,
+recording encoder and radio profile alone.
+
+Check the worker's `MPP slice delivery` diagnostic after the request.
+
+- `partition before EOI` means MPP returned data before its end-of-image
+  packet. OpenHD sends each available slice immediately. Only these sequences
+  contribute to the first-slice and slice-span timing samples.
+- `whole at EOI, split RTP` means the encoder returned one complete picture.
+  On Zero 3W AVC, OpenHD can submit the first slice to Wave while it
+  packetizes the second. There is no overlap with encoding that picture.
+- `whole at EOI` means a single submission without a second AVC boundary.
+
+The parts share the capture timestamp. Parameter sets and recovery SEI stay
+with the first slice and the RTP marker closes the picture once. An invalid
+partition sequence aborts the partial picture. If the worker exits while
+streaming, its supervisor retries with the early-output request disabled.
+
+On a Zero 3W with RK3566, kernel 5.10.160-radxa-rk356x and the installed
+OpenHD MPP library, 1080p60 AVC with 4080 macroblocks per slice produced
+only whole pictures. The same happened in a direct MPP test with and without
+a caller-supplied output buffer. Support for the configuration key alone
+does not establish that the driver and HAL deliver completed slices before
+the picture ends.
+
+### Checking a new MPP library or driver
+
+Build the optional `test_mpp_slice_output` target in a native Rockchip MPP
+build. On the board, stop the camera worker and run the test from the
+build's `ohd_video` directory. Check `ldd ./test_mpp_slice_output` first to
+confirm it resolves the same library as OpenHD.
+
+```sh
+./test_mpp_slice_output 0 reuse
+./test_mpp_slice_output 1 reuse
+./test_mpp_slice_output 1 auto
+./test_mpp_slice_output 3 reuse
+```
+
+These cases request baseline, low-delay with a reusable buffer, low-delay
+with MPP allocation, and low-delay plus segment metadata. Each sends five
+flat NV12 frames with a 1080p60 AVC configuration, two slices and a
+12 Mbit/s CBR target. CSV fields are split mode flags, buffer reuse,
+picture index, packet index, bytes, partition, SOI, EOI and microseconds
+since submission. Exit 77 means a low-delay request returned only whole
+pictures. Exit 1 indicates an error. For low-delay tests, exit 0 means at
+least one picture arrived in multiple valid packets. Compare the first
+packet's time with the EOI time and confirm on a live stream before
+attributing any latency gain to the encoder.

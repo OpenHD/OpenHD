@@ -43,6 +43,32 @@ int main() {
   check(live_slice_blocks(1920, 1080, false) == 4080, "AVC 34 rows");
   check(live_slice_blocks(1920, 1080, true) == 1020, "HEVC 17 rows");
   check(live_slice_blocks(1280, 720, false) == 1840, "odd AVC row count");
+  check(slice_packet(true, false, false, false, true) == SlicePacket::Whole &&
+        slice_packet(true, true, true, true, true) == SlicePacket::Whole,
+        "complete MPP packet must not stall or restart the worker");
+  check(slice_packet(true, true, true, false, true) == SlicePacket::More &&
+        slice_packet(false, true, false, false, true) == SlicePacket::More &&
+        slice_packet(false, true, false, true, true) == SlicePacket::Last &&
+        slice_packet(false, true, false, true, false) == SlicePacket::Last,
+        "incremental MPP output and empty end marker");
+  check(slice_packet(true, true, false, false, true) == SlicePacket::Invalid &&
+        slice_packet(false, true, true, true, true) == SlicePacket::Invalid &&
+        slice_packet(false, false, false, true, true) == SlicePacket::Invalid &&
+        slice_packet(true, true, true, true, false) == SlicePacket::Invalid &&
+        slice_packet(false, true, false, false, false) == SlicePacket::Invalid,
+        "malformed MPP sequence accepted");
+  const uint8_t avc_pair[] = {
+      0,0,0,1,0x67,0x80, 0,0,1,0x68,0x80, 0,0,1,0x06,6,0x80,
+      0,0,0,1,0x65,0x80,0,0,3,1,0x41,0x80, 0,0,1,0x65,0x80};
+  const auto pair = avc_slices(avc_pair, sizeof(avc_pair));
+  check(pair.idr && pair.second == sizeof(avc_pair) - 5,
+        "split config, SEI or escaped payload instead of second AVC slice");
+  for (size_t n = 0; n < sizeof(avc_pair); ++n)
+    check(!avc_slices(avc_pair, n).second, "split on a truncated AVC prefix");
+  const uint8_t predicted[] = {0,0,1,0x41,0x80, 0,0,0,1,0x41,0x80};
+  check(!avc_slices(predicted, sizeof(predicted)).idr &&
+        avc_slices(predicted, sizeof(predicted)).second == 5,
+        "four-byte AVC slice boundary");
   check(live_idr_qp_min(true, 1920, 1080, 60, 15000, 5, 51) == 27 &&
             live_idr_qp_min(true, 1920, 1080, 60, 13000, 5, 24) == 24 &&
             live_idr_qp_min(true, 1920, 1080, 60, 15000, 30, 45) == 30,

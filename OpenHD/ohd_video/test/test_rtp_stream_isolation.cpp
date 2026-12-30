@@ -6,6 +6,42 @@
 #include <vector>
 
 #include "openhd_rtp.h"
+#include "../src/rockchip_stream_utils.h"
+
+// A complete MPP packet can be split before the second slice. Both parts
+// share one timestamp and carry a single recovery point and final marker.
+static bool check_mpp_slices() {
+  const uint8_t au[]{
+      0,0,0,1,0x67,0x42,0x80, 0,0,0,1,0x68,0x81,0x80,
+      0,0,1,0x06,6,1,0xc4,0x80,
+      0,0,0,1,0x41,0x88,0x84,0x55, 0,0,1,0x41,0x33,0x84,0x55};
+  const auto cut = openhd::mpp::avc_slices(au, sizeof(au)).second;
+  if (cut != sizeof(au) - 7) return false;
+  openhd::RTPHelper helper(false);
+  helper.enable_early_batches();
+  unsigned batches = 0, markers = 0, sequence = 0, recovery = 0, vcl = 0;
+  bool good = true;
+  helper.set_out_cb([&](const auto& packets) {
+    ++batches;
+    for (const auto& p : packets) {
+      if (p->size() < 13) { good = false; continue; }
+      const auto* b = p->data();
+      good &= (unsigned(b[2]) << 8 | b[3]) == sequence++;
+      good &= (uint32_t(b[4]) << 24 | uint32_t(b[5]) << 16 |
+               uint32_t(b[6]) << 8 | b[7]) == 12345;
+      if (b[1] & 128) {
+        ++markers;
+        good &= batches == 2 && p == packets.back();
+      }
+      recovery += (b[12] & 31) == 6;
+      vcl += (b[12] & 31) == 1;
+    }
+  });
+  if (!helper.feed_access_unit_part(au, cut, 12345, false, true) ||
+      batches != 1 || markers || vcl != 1 || recovery != 1) return false;
+  return helper.feed_access_unit_part(au + cut, sizeof(au) - cut, 12345, true, true) &&
+         good && batches == 2 && markers == 1 && vcl == 2 && recovery == 1;
+}
 
 static bool check_access_unit_parts(bool hevc) {
   openhd::RTPHelper helper(hevc);
@@ -282,7 +318,8 @@ int main() {
   const bool hevc_fragments = check_hevc_fragments();
   std::cout << "HEVC recovery=" << hevc_recovery
             << " HEVC fragments=" << hevc_fragments << '\n';
-  const bool ok = corrupt == 0 && grouped && clock_ok && recovery_grouped &&
-                  avc_parts && hevc_parts && hevc_recovery && hevc_fragments;
+  const bool ok = check_mpp_slices() && corrupt == 0 && grouped && clock_ok &&
+                  recovery_grouped && avc_parts && hevc_parts && hevc_recovery &&
+                  hevc_fragments;
   return ok ? 0 : 1;
 }

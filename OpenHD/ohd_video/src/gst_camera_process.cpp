@@ -182,7 +182,9 @@ void CameraProcess::run() {
   const auto camera = m_camera_holder->get_camera();
   auto console = openhd::log::create_or_get(
       "cam" + std::to_string(camera.index) + "-supervisor");
-  bool try_subframe = false;
+  const auto& platform = OHDPlatform::instance();
+  bool try_subframe = m_backend == Backend::Mpp &&
+                      camera.uses_zero3w_native_mpp(platform.platform_type);
   if (m_backend == Backend::Mpp && OHDPlatform::instance().is_x21()) {
     std::ifstream capability("/proc/mpp_service/rkvenc0/vepu511_slice_output");
     int supported = 0;
@@ -190,6 +192,8 @@ void CameraProcess::run() {
     if (!try_subframe)
       console->warn("X21 driver delivers slices together at end of picture");
   }
+  const char* early = std::getenv("OPENHD_MPP_EARLY_SLICE");
+  if (early && std::strcmp(early, "0") == 0) try_subframe = false;
   while (m_running) {
     auto& actions = openhd::LinkActionHandler::instance();
     if (!m_streaming_enabled) {
@@ -235,8 +239,7 @@ void CameraProcess::run() {
         openhd::skip_sysutils() ? "1" : "0",
         std::to_string(getpid())};
     const bool start_subframe = try_subframe;
-    try_subframe = false;
-    if (start_subframe) args.emplace_back("--x21-subframe");
+    if (start_subframe) args.emplace_back("--mpp-subframe");
     // Execute this process's inode, including while an update has replaced
     // its installed path. Parent and worker must use the same private ABI.
     if (!child.start("/proc/self/exe", std::move(args))) {
@@ -367,8 +370,10 @@ void CameraProcess::run() {
       send_packet(child.fd, {Type::Stop});
     else
       child.kill();
-    if (start_subframe && m_running && m_streaming_enabled)
-      console->warn("X21 worker restarting with end-of-picture slice delivery");
+    if (start_subframe && m_running && m_streaming_enabled) {
+      try_subframe = false;
+      console->warn("MPP worker restarting with end-of-picture slice delivery");
+    }
     const auto graceful_deadline = Clock::now() + std::chrono::seconds(6);
     while (!child.reap()) {
       if (Clock::now() >= graceful_deadline) child.kill();
@@ -395,7 +400,7 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
       std::strcmp(argv[1], "--gst-camera-worker") != 0)
     return -1;
   const bool subframe_requested = argc == 12 && use_mpp &&
-                                  std::strcmp(argv[11], "--x21-subframe") == 0;
+                                  std::strcmp(argv[11], "--mpp-subframe") == 0;
   if (argc != 11 && !subframe_requested) return EXIT_FAILURE;
   // A parent's death must not leave a camera process holding the device open.
   prctl(PR_SET_PDEATHSIG, SIGKILL);
