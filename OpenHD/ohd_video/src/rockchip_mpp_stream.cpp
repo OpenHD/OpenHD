@@ -555,7 +555,15 @@ class RockchipMppStream::Impl {
         extent, coding == MPP_VIDEO_CodingHEVC,
         settings.mpp_intra_refresh_num);
     live_gop = refresh.gop;
-    recovery.reset(refresh.idr_period, settings.streamed_video_format.framerate);
+    // Keep scheduled IDRs for receivers that only join on a keyframe.
+    // Refresh-aware AVC receivers can instead join on the repeated SPS,
+    // PPS and recovery point. Explicit requests still work in either mode.
+    const char* periodic = std::getenv("OPENHD_MPP_PERIODIC_IDR");
+    const bool refresh_only = coding == MPP_VIDEO_CodingAVC && periodic &&
+                              std::strcmp(periodic, "0") == 0;
+    recovery.reset(refresh.idr_period, settings.streamed_video_format.framerate,
+                   !refresh_only);
+    if (refresh_only) log->info("MPP live AVC periodic IDR disabled");
     // Avoid preferentially spending the live stream's budget on IDR frames.
     if (mpp_enc_cfg_set_s32(cfg, "rc:qp_ip", 0) != MPP_OK)
       log->warn("MPP does not support adjusting the live IDR QP delta");

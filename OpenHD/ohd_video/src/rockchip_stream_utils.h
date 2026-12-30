@@ -30,17 +30,20 @@ void set_single_roi(Config& config, Region& region) {
 // A requested recovery restarts the period, including during bootstrap.
 class RecoveryCadence {
  public:
-  void reset(unsigned period, unsigned fps) {
+  void reset(unsigned period, unsigned fps, bool periodic = true) {
+    periodic_ = periodic;
     period_ = std::max(1u, period);
     remaining_ = std::min(period_, 3 * std::max(1u, fps));
   }
   bool due(bool requested) {
+    if (!periodic_) return requested;
     if (!requested && --remaining_ != 0) return false;
     remaining_ = period_;
     return true;
   }
 
  private:
+  bool periodic_ = true;
   unsigned period_ = 1;
   unsigned remaining_ = 1;
 };

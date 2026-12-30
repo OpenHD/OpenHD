@@ -74,6 +74,12 @@ int main() {
   check(cadence.due(true), "explicit IDR ignored");
   for (int i = 1; i < 300; ++i) check(!cadence.due(false), "duplicate IDR");
   check(cadence.due(false), "cadence lost after keyframe request");
+  cadence.reset(300, 60, false);
+  for (int i = 0; i < 900; ++i)
+    check(cadence.due(i == 199) == (i == 199), "refresh-only IDR cadence");
+  cadence.reset(3, 60);
+  check(!cadence.due(false) && !cadence.due(false) && cadence.due(false),
+        "periodic IDR not restored on reconfiguration");
   const auto rows = intra_refresh_plan(1080, false, 4);
   check(rows.gop == 17 && rows.sweep_frames == 17 && rows.idr_period == 300,
         "H.264 sweep and compatibility IDR cadence differ");

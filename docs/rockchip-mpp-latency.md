@@ -31,6 +31,26 @@ Encoder failure ends the stream and destroys the encoder before returning or
 releasing its input. Input/output waits use 250 ms MPP timeouts, with a two-second
 partition deadline. File-system calls can still block the recording worker.
 
+## Live H.264 with cyclic intra refresh
+
+For receivers that support H.264 recovery points, set
+`OPENHD_MPP_PERIODIC_IDR=0` in the Air process environment before starting the
+camera. This skips the scheduled bootstrap IDR and subsequent timer-driven
+IDRs. MPP can still produce an initial IDR on encoder creation. Explicit
+recovery requests remain effective. Live slicing, intra refresh, repeated
+parameter sets, the HEVC path and the separate recording encoder retain their
+existing configuration.
+
+The native Rockchip receiver in QOpenHD 4.0 can start on repeated SPS/PPS
+and a complete recovery-point picture. Some areas may show artifacts while
+the encoder refreshes the picture. At 1080p60 with eight AVC macroblock rows
+per picture a sweep spans nine pictures (about 150 ms). The receiver can
+display decoded pictures during the sweep.
+
+Leave the variable unset for receivers that join only on IDRs, including
+mixed fleets where client support is unknown. Verify the Air log contains
+`MPP live AVC periodic IDR disabled` when testing refresh-only operation.
+
 ## Timing logs
 
 Every five seconds the `mpp_stream` logger reports p50, p95 and maximum timings
