@@ -14,6 +14,7 @@ on:
       - OpenHD/**
       - scripts/build_x21_component.sh
       - scripts/rockchip-mpp-intra-refresh.patch
+      - scripts/vepu541/**
       - scripts/build_luckfox_component.sh
       - scripts/build_lyra_ground_component.sh
       - .github/actions/**
@@ -25,6 +26,7 @@ on:
       - OpenHD/**
       - scripts/build_x21_component.sh
       - scripts/rockchip-mpp-intra-refresh.patch
+      - scripts/vepu541/**
       - scripts/build_luckfox_component.sh
       - scripts/build_lyra_ground_component.sh
       - .github/actions/**

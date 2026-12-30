@@ -188,7 +188,9 @@ void CameraProcess::run() {
   if (m_backend == Backend::Mpp && OHDPlatform::instance().is_x21()) {
     std::ifstream capability("/proc/mpp_service/rkvenc0/vepu511_slice_output");
     int supported = 0;
-    try_subframe = (capability >> supported) && supported == 1;
+    // v2 preserves the VEPU511 stream ID and maps synthetic end markers.
+    // v1 can leave MPP waiting for an end marker after the task is retired.
+    try_subframe = (capability >> supported) && supported == 2;
     if (!try_subframe)
       console->warn("X21 driver delivers slices together at end of picture");
   }

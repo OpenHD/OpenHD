@@ -1,0 +1,56 @@
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc2.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc2.c
+@@ -231,6 +231,8 @@
+ 		u32 last	: 1;
+ 	};
+ };
++
++#include "mpp_vepu511_slice.h"
+ 
+ union rkvenc2_frame_resolution {
+ 	u32 val;
+@@ -1664,7 +1666,8 @@
+ 
+ 	for (i = 0; i < sli_num; i++) {
+ 		slice_info.val = mpp_read_relaxed(mpp, RKVENC2_REG_SLICE_LEN_BASE);
+-		/* after vepu510, HW will return last slice flag in bit(31) */
++		if (hw->vepu_type == RKVENC_VEPU_511)
++			slice_info.val = vepu511_swap_flags(slice_info.val);
+ 		last |= slice_info.last;
+ 		if (last && i == sli_num - 1) {
+ 			task->last_slice_found = 1;
+@@ -2169,7 +2172,7 @@
+ 
+ static int rkvenc_show_vepu511_slice_output(struct seq_file *seq, void *offset)
+ {
+-	seq_puts(seq, "1\n");
++	seq_puts(seq, "2\n");
+ 	return 0;
+ }
+ 
+@@ -2761,7 +2764,9 @@
+ 		} while (1);
+ 	}
+ 
+-	if (copy_from_user(&cfg, req->data, sizeof(cfg))) {
++	if (req->size < sizeof(cfg) || copy_from_user(&cfg, req->data, sizeof(cfg)) ||
++	    cfg.count_max <= 0 ||
++	    cfg.count_max > (req->size - sizeof(cfg)) / sizeof(slice_info)) {
+ 		mpp_err("copy_from_user failed\n");
+ 		return -EINVAL;
+ 	}
+@@ -2786,9 +2791,13 @@
+ 			struct rkvenc_poll_slice_cfg __user *ucfg =
+ 				(struct rkvenc_poll_slice_cfg __user *)(req->data);
+ 			u32 __user *dst = (u32 __user *)(ucfg + 1);
++
++			u32 value = slice_info.val;
+ 
++			if (enc_task->hw_info->vepu_type == RKVENC_VEPU_511)
++				value = vepu511_swap_flags(value);
+ 			/* Do NOT return here when put_user error. Just continue */
+-			if (put_user(slice_info.val, dst + cfg.count_ret))
++			if (put_user(value, dst + cfg.count_ret))
+ 				ret = -EFAULT;
+ 
+ 			cfg.count_ret++;

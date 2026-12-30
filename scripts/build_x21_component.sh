@@ -26,15 +26,10 @@ stage_dir="${work_dir}/component"
 toolchain_file="${sdk_dir}/share/buildroot/toolchainfile.cmake"
 
 # Build the same MPP revision and intra-refresh fixes used by the Zero 3W.
-mpp_ref=20959ec3dabb313b8c33ca0b7b09c06ffd2a9caa
-mpp_archive="${work_dir}/mpp.tar.gz"
-mpp_source="${work_dir}/mpp-${mpp_ref}"
+mpp_source="${work_dir}/mpp"
 mpp_build="${work_dir}/mpp-build"
 mpp_prefix="${work_dir}/mpp-install"
-curl -fsSL --retry 5 "https://codeload.github.com/HermanChen/mpp/tar.gz/${mpp_ref}" -o "${mpp_archive}"
-printf '%s  %s\n' 345148b74b8a5e5dd329d58163113756581102685fe9d3d657621960d04172f4 "${mpp_archive}" | sha256sum -c -
-tar -xzf "${mpp_archive}" -C "${work_dir}"
-patch -d "${mpp_source}" -p1 < "${repo_root}/scripts/rockchip-mpp-intra-refresh.patch"
+"${repo_root}/scripts/vepu541/prepare-mpp.sh" "${mpp_source}"
 cmake -S "${mpp_source}" -B "${mpp_build}" \
   -DCMAKE_TOOLCHAIN_FILE="${toolchain_file}" \
   -DCMAKE_INSTALL_PREFIX="${mpp_prefix}" \

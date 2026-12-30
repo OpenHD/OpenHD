@@ -7,6 +7,7 @@ on:
       - OpenHD/ohd_video/**
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
       - scripts/*fleet*
+      - scripts/vepu541/**
       - .github/workflows/fleet-video-output.yml
   pull_request:
     branches: [dev-release, openhd-4.0]
@@ -14,6 +15,7 @@ on:
       - OpenHD/ohd_video/**
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
       - scripts/*fleet*
+      - scripts/vepu541/**
       - .github/workflows/fleet-video-output.yml
 jobs:
   output:
@@ -32,6 +34,8 @@ jobs:
           /tmp/test_camera_discovery
           g++ -std=c++17 -O2 -Iinc test/test_rockchip_backend_policy.cpp -o /tmp/test_rockchip_backend_policy
           /tmp/test_rockchip_backend_policy
+      - name: Check Rockchip slice interrupts and poll results
+        run: scripts/vepu541/test.sh
       - name: Check MPP partition ordering and H.264 slice boundaries
         working-directory: OpenHD/ohd_video
         run: |

@@ -1,0 +1,136 @@
+--- a/mpp/hal/rkenc/h264e/hal_h264e_vepu541.c
++++ b/mpp/hal/rkenc/h264e/hal_h264e_vepu541.c
+@@ -17,6 +17,9 @@
+ #define MODULE_TAG "hal_h264e_vepu541"
+ 
+ #include <string.h>
++#include <stdio.h>
++#include "mpp_enc_hal.h"
++#include "mpp_enc_cb_param.h"
+ 
+ #include "mpp_env.h"
+ #include "mpp_mem.h"
+@@ -89,6 +92,8 @@
+     Vepu541H264eRegRet      regs_ret;
+ 
+     HalDbgCtx               *dbg_ctx;
++    MppCbCtx                *slice_cb;
++    RK_U32                   slice_irq;
+ } HalH264eVepu541Ctx;
+ 
+ static void hal_h264e_vepu541_dump_sw_regs(HalDbgCtx *dbg_ctx, HalH264eVepu541Ctx *ctx)
+@@ -197,6 +202,17 @@
+         goto DONE;
+     }
+     p->dev = cfg->dev;
++    /* The original v1 kernel finishes a job on *any* IRQ. Never arm its
++     * length FIFO without positive confirmation from the matching driver. */
++    if (cfg->output_cb) {
++        FILE *cap = fopen("/proc/mpp_service/rkvenc/vepu541_slice_output", "r");
++        unsigned int supported = 0;
++        if (cap) {
++            if (fscanf(cap, "%u", &supported) == 1 && supported == 1)
++                p->slice_cb = cfg->output_cb;
++            fclose(cap);
++        }
++    }
+ 
+     {
+         RockchipSocType soc_type = mpp_get_soc_type();
+@@ -419,7 +435,7 @@
+     regs->reg004.enc_done_en        = 1;
+     regs->reg004.lkt_done_en        = 1;
+     regs->reg004.sclr_done_en       = 1;
+-    regs->reg004.enc_slice_done_en  = 1;
++    regs->reg004.enc_slice_done_en  = 0;
+     regs->reg004.oflw_done_en       = 1;
+     regs->reg004.brsp_done_en       = 1;
+     regs->reg004.berr_done_en       = 1;
+@@ -1609,6 +1625,25 @@
+     if (ctx->is_vepu540 && prep->width > 1920)
+         setup_vepu540_force_slice_split(regs, prep->width);
+ 
++    /* The v1 driver returns one early boundary and the complete byte count
++     * at frame-done. Limit this to two independently flushed AVC slices.
++     * Never expose bytes the stream amendment pass could still rewrite. */
++    ctx->slice_irq = ctx->is_vepu540 && ctx->slice_cb &&
++                     (cfg->split.split_out & MPP_ENC_SPLIT_OUT_LOWDELAY) &&
++                     cfg->split.split_mode == MPP_ENC_SPLIT_BY_CTU &&
++                     prep->width <= 1920 && !ctx->amend.enable && !ctx->amend.prefix &&
++                     !frm_status->save_pass1 && cfg->split.split_arg &&
++                     cfg->split.split_arg < (RK_U32)sps->pic_width_in_mbs * sps->pic_height_in_mbs &&
++                     cfg->split.split_arg >= ((RK_U32)sps->pic_width_in_mbs * sps->pic_height_in_mbs + 1) / 2;
++    if (ctx->slice_irq) {
++        task->part_first = 1;
++        task->part_last = 0;
++        regs->reg004.enc_slice_done_en = 1;
++        regs->reg005.enc_slice_done_msk = 0;
++        regs->reg013.slen_fifo = 1;
++        regs->reg087.sli_flsh = 1;
++    }
++
+     setup_vepu541_me(regs, sps, slice, ctx->is_vepu540);
+ 
+     if (frm_status->is_i_refresh)
+@@ -1727,11 +1762,49 @@
+     HalH264eVepu541Ctx *ctx = (HalH264eVepu541Ctx *)hal;
+     H264NaluType type = (task->rc_task->frm.is_idr != 0) ?  H264_NALU_TYPE_IDR : H264_NALU_TYPE_SLICE;
+     MppPacket pkt = task->packet;
+-    RK_S32 offset = mpp_packet_get_length(pkt);
++    RK_U32 offset = mpp_packet_get_length(pkt);
+ 
+     hal_h264e_dbg_func("enter %p\n", hal);
+ 
+-    ret = mpp_dev_ioctl(ctx->dev, MPP_DEV_CMD_POLL, NULL);
++    RK_U32 early = 0;
++
++    if (ctx->slice_irq) {
++        struct {
++            MppDevPollCfg cfg;
++            MppDevPollEncSliceInfo slice;
++        } response = { .cfg = { .count_max = 1 } };
++        size_t size = mpp_packet_get_size(pkt);
++        EncOutParam param = { .task = task, .base = mpp_packet_get_data(pkt) };
++
++        ret = mpp_dev_ioctl(ctx->dev, MPP_DEV_CMD_POLL, &response.cfg);
++        if (ret || response.cfg.poll_ret || response.cfg.count_ret != 1)
++            return MPP_ERR_VPUHW;
++        if (!response.slice.last) {
++            RK_U32 len = response.slice.length;
++            if (len && offset <= size && len < size - offset) {
++                mpp_packet_add_segment_info(pkt, type, offset, len);
++                param.length = len;
++                ctx->slice_cb->cmd = ENC_OUTPUT_SLICE;
++                mpp_callback(ctx->slice_cb, &param);
++                early = len;
++            }
++            ret = mpp_dev_ioctl(ctx->dev, MPP_DEV_CMD_POLL, NULL);
++            if (ret || !early)
++                return MPP_ERR_VPUHW;
++        }
++        if (hal_h264e_vepu541_status_check(ctx) || offset > size ||
++            ctx->regs_ret.st_bsl.bs_lgth > size - offset ||
++            ctx->regs_ret.st_bsl.bs_lgth <= early)
++            return MPP_ERR_VPUHW;
++        if (early) {
++            param.length = ctx->regs_ret.st_bsl.bs_lgth - early;
++            mpp_packet_add_segment_info(pkt, type, offset + early, param.length);
++            ctx->slice_cb->cmd = ENC_OUTPUT_FINISH;
++            mpp_callback(ctx->slice_cb, &param);
++        }
++    } else {
++        ret = mpp_dev_ioctl(ctx->dev, MPP_DEV_CMD_POLL, NULL);
++    }
+     if (ret) {
+         mpp_err_f("poll cmd failed %d\n", ret);
+         ret = MPP_ERR_VPUHW;
+@@ -1750,7 +1823,8 @@
+             vepu_dump_fbc_buf(ctx->dbg_ctx, "recn_", curr, fbc_hdr_size);
+     }
+ 
+-    mpp_packet_add_segment_info(pkt, type, offset, ctx->regs_ret.st_bsl.bs_lgth);
++    if (!early)
++        mpp_packet_add_segment_info(pkt, type, offset, ctx->regs_ret.st_bsl.bs_lgth);
+ 
+     hal_h264e_vepu541_dump_hw_regs(ctx->dbg_ctx, ctx);
+     hal_dbg_finish(ctx->dbg_ctx);

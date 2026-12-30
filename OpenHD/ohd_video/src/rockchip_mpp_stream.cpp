@@ -48,6 +48,7 @@
 #include "openhd_rtp.h"
 #include "openhd_spdlog.h"
 #include "rockchip_stream_utils.h"
+#include "rockchip_slice_input.h"
 #include "rockchip_detection_tap.h"
 #include "arducam_modes.hpp"
 #include "rockchip_isp_controls.hpp"
@@ -1766,6 +1767,7 @@ class RockchipMppStream::Impl {
           // Failed MPP input may still be owned by hardware. Retire that
           // context before releasing the job's capture lease.
           if (ctx) mpp_destroy(ctx);
+          slice_input.retired();
           ctx = nullptr;
           mpi = nullptr;
           running = false;
@@ -1896,15 +1898,25 @@ class RockchipMppStream::Impl {
         return false;
       }
       mpp_packet_set_length(output, 0);
-      mpp_meta_set_packet(mpp_frame_get_meta(frame), KEY_OUTPUT_PACKET, output);
     }
-    if (encoder_mpi->encode_put_frame(encoder_ctx, frame)) {
-      log->warn("MPP {} channel failed to accept an input frame",
-                transmit ? "transmit" : "recording");
+    if (transmit_parts) {
+      if (!slice_input.submit(encoder_mpi, encoder_ctx, frame, output)) {
+        if (output) mpp_packet_deinit(&output);
+        mpp_frame_deinit(&frame);
+        log->error("MPP failed to enqueue the live input task");
+        return false;
+      }
+    } else {
+      if (output)
+        mpp_meta_set_packet(mpp_frame_get_meta(frame), KEY_OUTPUT_PACKET, output);
+      if (encoder_mpi->encode_put_frame(encoder_ctx, frame)) {
+        log->warn("MPP {} channel failed to accept an input frame",
+                  transmit ? "transmit" : "recording");
+        mpp_frame_deinit(&frame);
+        return false;
+      }
       mpp_frame_deinit(&frame);
-      return false;
     }
-    mpp_frame_deinit(&frame);
     RK_U32 end_of_image = 0;
     size_t transmit_frame_bytes = 0;
     bool frame_is_keyframe = false;
@@ -2023,6 +2035,10 @@ class RockchipMppStream::Impl {
         return false;
       }
     } while (!end_of_image);
+    if (transmit_parts && !slice_input.reclaim(encoder_mpi, encoder_ctx)) {
+      log->error("MPP did not return the live input after EOI");
+      return false;
+    }
     if (!transmit && !record_au.empty()) {
       const bool record_keyframe = is_keyframe_au(record_au.data(), record_au.size());
       AsyncMatroskaRecorder::Packet output{
@@ -2421,6 +2437,7 @@ class RockchipMppStream::Impl {
     stop_record_worker();
     // Anything that can still use imported capture buffers is retired here.
     if (ctx) mpp_destroy(ctx);
+    slice_input.retired();
     ctx = nullptr;
     mpi = nullptr;
     if (tx_packet_buffer) mpp_buffer_put(tx_packet_buffer);
@@ -2601,6 +2618,7 @@ class RockchipMppStream::Impl {
   std::vector<uint8_t> tx_bitstream;
   MppCodingType coding = MPP_VIDEO_CodingAVC;
   const bool is_x21;
+  openhd::mpp::SliceInput slice_input;
   const bool subframe_enabled;
   std::optional<openhd::mpp::SlicePacket> last_slice_delivery;
   openhd::mpp::LatencySamples first_slice_latency, slice_output_span;

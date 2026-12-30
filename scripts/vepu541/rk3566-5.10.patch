@@ -1,0 +1,117 @@
+--- a/drivers/video/rockchip/mpp/mpp_rkvenc.c
++++ b/drivers/video/rockchip/mpp/mpp_rkvenc.c
+@@ -40,6 +40,7 @@
+ #include "mpp_debug.h"
+ #include "mpp_iommu.h"
+ #include "mpp_common.h"
++#include "mpp_vepu541_slice.h"
+ 
+ #define RKVENC_DRIVER_NAME			"mpp_rkvenc"
+ 
+@@ -139,6 +140,7 @@
+ 
+ struct rkvenc_task {
+ 	struct mpp_task mpp_task;
++	struct vepu541_slice first_slice;
+ 
+ 	int link_flags;
+ 	int fmt;
+@@ -702,8 +704,16 @@
+ 	}
+ 
+ 	return 0;
++}
++
++static struct vepu541_slice *vepu541_state(struct mpp_task *t)
++{
++	return &to_rkvenc_task(t)->first_slice;
+ }
+ 
++#define vepu541_finish_wait mpp_wait_result_default
++#include "mpp_vepu541_poll.h"
++
+ static int rkvenc_init_session(struct mpp_session *session)
+ {
+ 	struct rkvenc_session_priv *priv;
+@@ -801,6 +811,12 @@
+ 	return 0;
+ }
+ 
++static int vepu541_capability(struct seq_file *seq, void *unused)
++{
++	seq_puts(seq, "1\n");
++	return 0;
++}
++
+ static int rkvenc_procfs_init(struct mpp_dev *mpp)
+ {
+ 	struct rkvenc_dev *enc = to_rkvenc_dev(mpp);
+@@ -814,6 +830,9 @@
+ 
+ 	/* for common mpp_dev options */
+ 	mpp_procfs_create_common(enc->procfs, mpp);
++	if (mpp->var->hw_info->hw_id == VEPU541_ID)
++		proc_create_single("vepu541_slice_output", 0444, enc->procfs,
++				   vepu541_capability);
+ 
+ 	/* for debug */
+ 	mpp_procfs_create_u32("aclk", 0644,
+@@ -1404,6 +1423,7 @@
+ };
+ 
+ static struct mpp_dev_ops rkvenc_dev_ops = {
++	.wait_result = vepu541_wait,
+ 	.alloc_task = rkvenc_alloc_task,
+ 	.run = rkvenc_run,
+ 	.irq = rkvenc_irq,
+@@ -1433,6 +1453,19 @@
+ 	{},
+ };
+ 
++/* The Radxa 5.10 common IRQ dispatcher retires a task for *any*
++ * nonzero return from dev_ops->irq. Claim intermediate interrupts here,
++ * before dispatch, so they cannot cancel the watchdog or end the task. */
++static irqreturn_t rkvenc_dispatch_irq(int irq, void *data)
++{
++	struct mpp_dev *mpp = data;
++	struct mpp_task *task = READ_ONCE(mpp->cur_task);
++
++	if (task && vepu541_slice_irq(mpp, task, vepu541_state(task)))
++		return IRQ_HANDLED;
++	return mpp_dev_irq(irq, data);
++}
++
+ static int rkvenc_probe(struct platform_device *pdev)
+ {
+ 	int ret = 0;
+@@ -1460,7 +1493,7 @@
+ 		return ret;
+ 
+ 	ret = devm_request_threaded_irq(dev, mpp->irq,
+-					mpp_dev_irq,
++					rkvenc_dispatch_irq,
+ 					mpp_dev_isr_sched,
+ 					IRQF_SHARED,
+ 					dev_name(dev), mpp);
+--- a/drivers/video/rockchip/mpp/mpp_common.c
++++ b/drivers/video/rockchip/mpp/mpp_common.c
+@@ -907,7 +907,7 @@
+ 	mpp_session_cleanup_detach(queue, work_s);
+ }
+ 
+-static int mpp_wait_result_default(struct mpp_session *session,
++int mpp_wait_result_default(struct mpp_session *session,
+ 				   struct mpp_task_msgs *msgs)
+ {
+ 	int ret;
+--- a/drivers/video/rockchip/mpp/mpp_common.h
++++ b/drivers/video/rockchip/mpp/mpp_common.h
+@@ -672,6 +672,8 @@
+ 				  u32 *reg);
+ int mpp_task_init(struct mpp_session *session,
+ 		  struct mpp_task *task);
++int mpp_wait_result_default(struct mpp_session *session,
++			    struct mpp_task_msgs *msgs);
+ int mpp_task_finish(struct mpp_session *session,
+ 		    struct mpp_task *task);
+ void mpp_task_run_begin(struct mpp_task *task, u32 timing_en, u32 timeout);

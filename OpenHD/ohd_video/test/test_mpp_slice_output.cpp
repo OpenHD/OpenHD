@@ -2,17 +2,21 @@
 #include <rk_mpi.h>
 #include <rk_venc_cfg.h>
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "../src/rockchip_stream_utils.h"
+#include "../src/rockchip_slice_input.h"
 
 namespace {
 using Clock = std::chrono::steady_clock;
 using openhd::mpp::SlicePacket;
 
 struct Encoder {
+  openhd::mpp::SliceInput port;
   MppCtx ctx{};
   MppApi* api{};
   MppEncCfg cfg{};
@@ -25,6 +29,7 @@ struct Encoder {
     if (frame) mpp_frame_deinit(&frame);
     if (packet) mpp_packet_deinit(&packet);
     if (ctx) mpp_destroy(ctx);
+    port.retired();
     if (input) mpp_buffer_put(input);
     if (output) mpp_buffer_put(output);
     if (group) mpp_buffer_group_put(group);
@@ -36,7 +41,9 @@ struct Encoder {
   std::fprintf(stderr, "Failed %s\n", #call); return 1; \
 } } while (false)
 
-int probe(unsigned mode, bool reuse) {
+using Pictures = std::array<std::vector<uint8_t>, 5>;
+
+int probe(unsigned mode, bool reuse, Pictures* capture = nullptr) {
   Encoder e;
   CHECK(mpp_create(&e.ctx, &e.api));
   CHECK(mpp_init(e.ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC));
@@ -83,13 +90,9 @@ int probe(unsigned mode, bool reuse) {
     if (reuse) {
       CHECK(mpp_packet_init_with_buffer(&e.packet, e.output));
       mpp_packet_set_length(e.packet, 0);
-      CHECK(mpp_meta_set_packet(mpp_frame_get_meta(e.frame), KEY_OUTPUT_PACKET,
-                                e.packet));
-      e.packet = nullptr;
     }
     const auto start = Clock::now();
-    CHECK(e.api->encode_put_frame(e.ctx, e.frame));
-    mpp_frame_deinit(&e.frame);
+    if (!e.port.submit(e.api, e.ctx, e.frame, e.packet)) return 1;
     for (unsigned n = 0; ; ++n) {
       if (n >= 8) return 1;
       CHECK(e.api->encode_get_packet(e.ctx, &e.packet));
@@ -103,6 +106,10 @@ int probe(unsigned mode, bool reuse) {
       const bool eoi = mpp_packet_is_eoi(e.packet);
       const auto kind = openhd::mpp::slice_packet(!n, part, soi, eoi, len != 0);
       if (kind == SlicePacket::Invalid || (len && !bytes)) return 1;
+      if (capture && len) {
+        auto& picture = (*capture)[i];
+        picture.insert(picture.end(), bytes, bytes + len);
+      }
       if (kind == SlicePacket::Whole && openhd::mpp::avc_slices(bytes, len).second)
         ++whole_multislice;
       if (kind == SlicePacket::Last) ++partial;
@@ -111,17 +118,38 @@ int probe(unsigned mode, bool reuse) {
       mpp_packet_deinit(&e.packet);
       if (kind != SlicePacket::More) break;
     }
+    if (!e.port.reclaim(e.api, e.ctx)) return 1;
   }
   std::fprintf(stderr, "Partitioned pictures %u/5, whole with two slices %u/5\n",
                partial, whole_multislice);
-  return mode && !partial ? 77 : 0;
+  if (mode && !partial) return 77;
+  if (capture && (mode ? partial : whole_multislice) != 5) return 1;
+  return 0;
 }
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && !std::strcmp(argv[1], "verify")) {
+    // Compare bytes copied as soon as each packet becomes visible. Reading
+    // both buffers after EOI would hide an early DMA visibility problem.
+    Pictures reference;
+    if (probe(0, true, &reference)) return 1;
+    for (bool reuse : {true, false}) {
+      Pictures early;
+      if (int rc = probe(1, reuse, &early)) return rc;
+      for (size_t i = 0; i < reference.size(); ++i) {
+        if (reference[i] == early[i]) continue;
+        std::fprintf(stderr, "AVC payload differs at picture %zu (reuse %d)\n",
+                     i, reuse);
+        return 1;
+      }
+    }
+    std::fprintf(stderr, "AVC payload matches for both buffer modes\n");
+    return 0;
+  }
   if (argc != 3 || std::strlen(argv[1]) != 1 || !std::strchr("013", argv[1][0]) ||
       (std::strcmp(argv[2], "reuse") && std::strcmp(argv[2], "auto"))) {
-    std::fprintf(stderr, "Usage %s 0|1|3 reuse|auto\n", argv[0]);
+    std::fprintf(stderr, "Usage %s 0|1|3 reuse|auto OR verify\n", argv[0]);
     return 1;
   }
   return probe(argv[1][0] - '0', !std::strcmp(argv[2], "reuse"));

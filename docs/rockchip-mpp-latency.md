@@ -180,6 +180,84 @@ a caller-supplied output buffer. Support for the configuration key alone
 does not establish that the driver and HAL deliver completed slices before
 the picture ends.
 
+### Installing matching encoder and driver sources
+
+Use [the patch set](../scripts/vepu541/) on a build host. Run the
+following commands from this repository. Each kernel argument is the
+root of a **clean** source tree. Apply only the line for the target SoC.
+The script checks every modified input file before changing the tree.
+
+| Board | Encoder | Kernel source | Capability under `/proc/mpp_service/` |
+| --- | --- | --- | --- |
+| Radxa Zero 3W / RK3566 | VEPU541, RKVENC v1 | [Radxa 5.10.160](https://github.com/radxa/kernel/tree/e2ce225bd) | `rkvenc/vepu541_slice_output` reads 1 |
+| X21B / RV1126B | VEPU511, RKVENC v2 | [OpenHD 6.1.141](https://github.com/OpenHD/openhd_x21b_kernel/tree/5e4b90aabfb674471df93e0d69d828bf9b0ddd5e) | `rkvenc0/vepu511_slice_output` reads 2 |
+
+```sh
+scripts/vepu541/apply.sh rk3566 /path/to/radxa-kernel
+scripts/vepu541/apply.sh rv1126b /path/to/x21b-kernel
+```
+
+Build and boot the matching board kernel with MPP service, procfs and
+RKVENC (RK3566) or RKVENC2 (X21B) enabled. The Radxa kernel links the
+encoder into the image. Installing a userspace library alone retains the
+original driver behavior. The X21 component build and ARM64 CI prepare the
+MPP library automatically. For a native build on the Radxa use a fresh
+work directory, with no system library replacement during the probe.
+
+```sh
+work=$(mktemp -d)
+scripts/vepu541/prepare-mpp.sh "$work/src"
+cmake -S "$work/src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TEST=OFF -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_INSTALL_PREFIX="$work/stage"
+cmake --build "$work/build" --parallel 3
+cmake --install "$work/build"
+export LD_LIBRARY_PATH="$work/stage/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+The preparation script checks the archive of
+[HermanChen/mpp](https://github.com/HermanChen/mpp/tree/20959ec3dabb313b8c33ca0b7b09c06ffd2a9caa)
+and applies both the OpenHD refresh fix and the slice changes. The generic
+portable sysroot uses a separate upstream revision.
+
+### Task ownership and interrupt handling
+
+* The live partition path enqueues one input task through MPP's public
+  port API. Blocking `encode_put_frame` can wait through EOI, hiding the
+  first packet from the caller. OpenHD reads via `encode_get_packet` so MPP
+  synchronizes each returned range, then reclaims the input after EOI. On
+  failure the context is destroyed before the captured image is released.
+  Recording keeps its independent encoder and synchronous input path.
+* RK3566 enables FIFO and slice IRQ only for the matching driver and eligible
+  two-slice AVC requests up to 1920 pixels wide. Stream amendments and pass
+  one use ordinary completion. The handler for hardware ID `0x50600311`
+  consumes the first length on a slice-only interrupt. It leaves the task,
+  DMA mappings and watchdog active. Coalesced completion, errors and the
+  final byte count stay with the original handler. A late poll can return
+  just the completed picture. No bytes are inferred from timing.
+* RV1126B has its own interrupt handler and FIFO. The driver translates
+  LAST (bit 30) and SID (bit 31) at both queue boundaries, including an
+  empty terminal result. The old capability value 1 cannot guarantee this
+  for synthetic EOI. OpenHD therefore requests early reads only with v2.
+  Both AVC and HEVC validate the returned count, stream and buffer bounds.
+  The host test exercises flag conversion and the RK3566 interrupt/poll
+  helpers with simulated registers. Run `scripts/vepu541/test.sh`.
+
+### Validation status
+
+The RK3566 driver objects compiled against the running Radxa kernel headers.
+A temporary test module exercised the IRQ and poll helpers on live hardware
+using the installed driver's operations. The built-in patch uses a direct
+IRQ entry point and per-task storage. Booting that complete image remains
+an acceptance test. Across three 1080p60 AVC runs the board counted 14,979
+intermediate interrupts and 14,979 frame completions. A second set of three
+runs used whole-picture delivery. Median V4L2 dequeue to first Air RTP
+submission fell from 13.86 to 7.97 ms. See the
+[Wave measurements](https://github.com/OpenHD-Technologies/OpenHD-Wave/tree/main/docs/bench/2026-12-30/slice-irq)
+for packet losses, timing limitations and the 300 ms presentation gap.
+The X21B `rockchip_linux_ohd_defconfig` driver object and both MPP HALs
+compiled for ARM64. Camera and interrupt behavior on RV1126B remain untested.
+
 ### Checking a new MPP library or driver
 
 Build the optional `test_mpp_slice_output` target in a native Rockchip MPP
@@ -192,6 +270,7 @@ confirm it resolves the same library as OpenHD.
 ./test_mpp_slice_output 1 reuse
 ./test_mpp_slice_output 1 auto
 ./test_mpp_slice_output 3 reuse
+./test_mpp_slice_output verify
 ```
 
 These cases request baseline, low-delay with a reusable buffer, low-delay
@@ -204,3 +283,10 @@ pictures. Exit 1 indicates an error. For low-delay tests, exit 0 means at
 least one picture arrived in multiple valid packets. Compare the first
 packet's time with the EOI time and confirm on a live stream before
 attributing any latency gain to the encoder.
+
+
+The stricter `verify` run compares all five whole AVC pictures byte for
+byte with the concatenated partitions in both buffer modes. Each packet
+is copied when returned, before the next poll. All ten comparisons passed
+on the instrumented Radxa. Without the test driver the same library
+returned five whole pictures and the low-delay probe exited with 77.
