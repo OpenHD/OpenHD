@@ -247,6 +247,7 @@ class RockchipMppStream::Impl {
   struct TransmitJob {
     MppBuffer input = nullptr;
     std::shared_ptr<const uint8_t> capture;
+    size_t capture_bytes = 0;
     Clock::time_point captured;
     std::optional<double> age_ms;
     std::optional<double> frame_start_age_ms;
@@ -382,6 +383,9 @@ class RockchipMppStream::Impl {
     startup_frames = openhd::mpp::live_startup_frames(
         zero3w_mpp, coding == MPP_VIDEO_CodingAVC, width, height,
         configured_fps, bitrate_kbits.load(), live_gop);
+    zero3w_avc = zero3w_mpp && coding == MPP_VIDEO_CodingAVC;
+    exposure_step = {};
+    exposure_limit = false;
     if (coding == MPP_VIDEO_CodingAVC) {
       mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
       mpp_enc_cfg_set_s32(cfg, "h264:level", 42);
@@ -579,6 +583,13 @@ class RockchipMppStream::Impl {
     return mpp_enc_cfg_set_s32(cfg, "rc:gop", live_gop) == MPP_OK;
   }
 
+  void set_live_p_min(int minimum, int maximum) {
+    const int p_min = openhd::mpp::live_p_qp_min(
+        startup_frames || exposure_limit, minimum, maximum);
+    if (mpp_enc_cfg_set_s32(cfg, "rc:qp_min", p_min))
+      log->warn("MPP rejected live P minimum QP {}", p_min);
+  }
+
   void apply_rate_control() {
     const int bps = std::max(1000, bitrate_kbits.load()) * 1000;
     // RV1126's MPP rate controller otherwise keeps its default three-second
@@ -594,10 +605,7 @@ class RockchipMppStream::Impl {
     const int idr_min = openhd::mpp::live_idr_qp_min(
         coding == MPP_VIDEO_CodingAVC, width, height, configured_fps,
         bps / 1000, minimum, maximum);
-    const int p_min = openhd::mpp::live_p_qp_min(
-        startup_frames, minimum, maximum);
-    if (mpp_enc_cfg_set_s32(cfg, "rc:qp_min", p_min))
-      log->warn("MPP rejected live P minimum QP {}", p_min);
+    set_live_p_min(minimum, maximum);
     mpp_enc_cfg_set_s32(cfg, "rc:qp_max", maximum);
     if (mpp_enc_cfg_set_s32(cfg, "rc:qp_min_i", idr_min))
       log->warn("MPP rejected live IDR minimum QP {}", idr_min);
@@ -1718,6 +1726,7 @@ class RockchipMppStream::Impl {
                         debug_noise_percent.load() == 0;
     if (retain) {
       job.input = imported;
+      job.capture_bytes = bytes;
       job.capture = std::shared_ptr<const uint8_t>(source,
           [this, index = *capture_index](const uint8_t*) { requeue_capture(index); });
     } else {
@@ -1793,10 +1802,26 @@ class RockchipMppStream::Impl {
         orientation = applied_orientation.load();
       }
     }
-    if (rate_dirty.exchange(false)) {
-      apply_rate_control();
-      if (mpi->control(ctx, MPP_ENC_SET_CFG, cfg))
+    // The DMA lease remains valid until encode_transmission returns.
+    std::optional<int> luma;
+    if (job.capture && zero3w_avc && width == 1920 && height == 1080 &&
+        configured_fps == 60 && bitrate_kbits.load() == 12000) {
+      luma = openhd::mpp::live_luma(job.capture.get(), job.capture_bytes,
+                                    hor_stride, width, height);
+    }
+    const bool limit = exposure_step.observe(luma);
+    const bool changed = limit != exposure_limit;
+    exposure_limit = limit;
+    const bool update_rate = rate_dirty.exchange(false);
+    if (update_rate || (changed && !startup_frames)) {
+      if (update_rate)
+        apply_rate_control();
+      else
+        set_live_p_min(qp_min.load(), qp_max.load());
+      if (mpi->control(ctx, MPP_ENC_SET_CFG, cfg)) {
         log->warn("MPP rejected a dynamic bitrate/QP update");
+        rate_dirty = true;
+      }
     }
     if (job.copied) {
       if (debug_noise_percent.load() > 0) {
@@ -2434,6 +2459,9 @@ class RockchipMppStream::Impl {
   static constexpr bool intra_refresh_enabled = true;
   openhd::mpp::RecoveryCadence recovery;
   int startup_frames = 0;
+  bool zero3w_avc = false;
+  bool exposure_limit = false;
+  openhd::mpp::ExposureStep exposure_step;
   int live_gop = 1;
   std::atomic_bool armed{false};
   std::atomic<int> record_mode{AIR_RECORDING_OFF};

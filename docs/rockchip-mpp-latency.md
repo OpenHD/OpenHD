@@ -51,6 +51,22 @@ Leave the variable unset for receivers that join only on IDRs, including
 mixed fleets where client support is unknown. Verify the Air log contains
 `MPP live AVC periodic IDR disabled` when testing refresh-only operation.
 
+## Abrupt changes in brightness
+
+On the Zero 3W native DMA path at 1920×1080, 60 fps, H.264 and a target
+of 12,000 kbit/s, the live encoder samples an 8×8 grid in the visible Y
+plane before submission. A change of at least six levels in the rounded
+mean raises the P-picture minimum QP to 32 within the configured QP limits
+for the current and next picture. Another step renews the limit. Missing
+samples reset the detector. The existing startup limit still applies.
+
+This trades some detail during changes for shorter bursts into the Wave TX
+ring. It adds no lookahead, extra frame buffer or forced IDR. Recording,
+copy fallback and other profiles keep their existing rate control.
+For a hardware check, compare peak RTP fragments per picture, incomplete
+pictures and displayed light transitions with the same manual radio profile.
+Check fast motion separately, since it can also change the sampled mean.
+
 ## Timing logs
 
 Every five seconds the `mpp_stream` logger reports p50, p95 and maximum timings

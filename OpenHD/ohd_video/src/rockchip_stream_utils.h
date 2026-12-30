@@ -89,10 +89,45 @@ inline int live_startup_frames(bool zero3w, bool avc, int width, int height,
   return std::clamp(sweep_frames, 0, 9);
 }
 
-inline int live_p_qp_min(int startup_frames, int minimum, int maximum) {
-  if (startup_frames <= 0 || maximum < minimum) return minimum;
+inline int live_p_qp_min(bool limit, int minimum, int maximum) {
+  if (!limit || maximum < minimum) return minimum;
   return std::clamp(32, minimum, maximum);
 }
+
+// Read 64 luma bytes from the dequeued V4L2 buffer. The encoder already
+// holds the capture lease. No extra image copy, lookahead or frame queue.
+inline std::optional<int> live_luma(const uint8_t* y, size_t bytes,
+                                    size_t stride, unsigned width,
+                                    unsigned height) {
+  if (!y || width < 8 || height < 8 || stride < width || bytes / stride < height)
+    return std::nullopt;
+  int sum = 0;
+  for (size_t row = 1; row < 16; row += 2)
+    for (size_t col = 1; col < 16; col += 2)
+      sum += y[(row * height / 16) * stride + col * width / 16];
+  return (sum + 32) / 64;
+}
+
+// Limit TX bursts on a sudden exposure step for two pictures. Keep the
+// normal rate controller in charge between steps, including after a resize.
+class ExposureStep {
+ public:
+  bool observe(std::optional<int> value) {
+    if (!value) {
+      remaining_ = 0;
+    } else if (previous_ &&
+               (*value - *previous_ >= 6 || *previous_ - *value >= 6)) {
+      remaining_ = 2;
+    }
+    previous_ = value;
+    if (!remaining_) return false;
+    --remaining_;
+    return true;
+  }
+ private:
+  std::optional<int> previous_;
+  unsigned remaining_ = 0;
+};
 
 // Rockchip split:arg counts coding units. Two row-aligned slices, with
 // the extra row in the first slice on odd heights.

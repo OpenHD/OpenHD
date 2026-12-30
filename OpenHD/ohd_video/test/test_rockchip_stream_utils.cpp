@@ -61,9 +61,25 @@ int main() {
             live_startup_frames(true, true, 1280, 720, 60, 12000, 9) == 0 &&
             live_startup_frames(true, true, 1920, 1080, 30, 12000, 9) == 0,
         "startup QP limit outside the tested profile or first sweep");
-  check(live_p_qp_min(1, 5, 51) == 32 && live_p_qp_min(1, 5, 28) == 28 &&
-            live_p_qp_min(1, 36, 51) == 36 && live_p_qp_min(0, 6, 51) == 6,
+  check(live_p_qp_min(true, 5, 51) == 32 && live_p_qp_min(true, 5, 28) == 28 &&
+            live_p_qp_min(true, 36, 51) == 36 && live_p_qp_min(false, 6, 51) == 6,
         "startup QP limit must respect user settings and expire");
+  std::array<uint8_t, 24 * 16> y;
+  y.fill(255);
+  for (int row = 0; row < 16; ++row)
+    std::fill_n(y.data() + row * 24, 16, 40);
+  check(live_luma(y.data(), y.size(), 24, 16, 16) == 40 &&
+            !live_luma(nullptr, y.size(), 24, 16, 16) &&
+            !live_luma(y.data(), y.size() - 1, 24, 16, 16) &&
+            !live_luma(y.data(), y.size(), 15, 16, 16) &&
+            !live_luma(y.data(), y.size(), 0, 0, 0),
+        "sample only valid visible luma, excluding row padding");
+  ExposureStep exposure;
+  check(!exposure.observe(40) && !exposure.observe(45) &&
+            exposure.observe(51) && exposure.observe(51) &&
+            !exposure.observe(51) && exposure.observe(15) &&
+            !exposure.observe(std::nullopt) && !exposure.observe(240),
+        "limit both directions for two pictures and forget stale samples");
   RecoveryCadence cadence;
   cadence.reset(300, 60);
   for (int i = 1; i < 180; ++i) check(!cadence.due(false), "early bootstrap");
