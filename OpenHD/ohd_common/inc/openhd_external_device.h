@@ -24,6 +24,9 @@
 #ifndef OPENHD_OPENHD_OHD_COMMON_OPENHD_EXTERNAL_DEVICE_H_
 #define OPENHD_OPENHD_OHD_COMMON_OPENHD_EXTERNAL_DEVICE_H_
 
+#include "openhd_media_subscriptions.h"
+
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -73,7 +76,7 @@ struct ExternalDevice {
 };
 
 // connected=true: A new external device uniquely indexed by "IP address" has
-// been detected - start forwarding of ohd video and telemetry data
+// been detected. Media subscriptions are separate from discovery.
 // connected=false: A connected device uniquely indexed by "IP address"
 // disconnected - stop forwarding of ohd video and telemetry data.
 typedef std::function<void(ExternalDevice external_device, bool connected)>
@@ -103,6 +106,12 @@ class ExternalDeviceManager {
   // This only exists to terminate openhd properly (which only happens in a test
   // environment)
   void remove_all();
+  // The configured list is immutable after construction.
+  const std::vector<std::string>& manual_ips() const { return m_manual_ips; }
+  bool is_manual(const std::string& ip) const {
+    return std::find(m_manual_ips.begin(), m_manual_ips.end(), ip) != m_manual_ips.end();
+  }
+  MediaSubscriptions& media() { return m_media; }
   // Lock-free
   // returns the n of connected 'external devices'
   uint8_t get_external_device_count();
@@ -117,6 +126,7 @@ class ExternalDeviceManager {
   std::vector<std::string> m_manual_ips;
   bool m_remove_all_called = false;
   std::atomic_uint8_t m_external_device_count = 0;
+  MediaSubscriptions m_media;
 };
 
 }  // namespace openhd

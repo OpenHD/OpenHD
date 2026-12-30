@@ -54,6 +54,8 @@ GroundTelemetry::GroundTelemetry(bool ignoreSerial)
       m_gnd_settings->get_settings().telemetry_logging_enabled);
   m_endpoint_tracker = std::make_unique<SerialEndpointManager>();
   m_openhd_uart_serial = std::make_unique<SerialEndpointManager>();
+  openhd::ExternalDeviceManager::instance().media().allow_gcs(
+      m_gnd_settings->get_settings().udp_gcs_video);
   m_gcs_endpoint = std::make_unique<UDPEndpoint>(
       "GroundStationUDP", OHD_GROUND_CLIENT_UDP_PORT_OUT,
       OHD_GROUND_CLIENT_UDP_PORT_IN,
@@ -241,6 +243,7 @@ void GroundTelemetry::send_messages_tracker(
 void GroundTelemetry::loop_infinite(openhd::telemetry::PeriodicLoop& loop,
                                     bool enableExtendedLogging) {
   loop.run([&](auto, bool report) {
+    openhd::ExternalDeviceManager::instance().media().expire();
     if (report && enableExtendedLogging) {
       if (m_link_endpoint) m_console->debug(m_link_endpoint->createInfo());
       if (m_gcs_endpoint) m_console->debug(m_gcs_endpoint->createInfo());
@@ -284,7 +287,9 @@ void GroundTelemetry::add_external_ground_station_ip(
     const openhd::ExternalDevice& ext_device) {
   m_console->debug("add_external_ground_station_ip {}", ext_device.to_string());
   if (m_gcs_endpoint) {
-    m_gcs_endpoint->addAnotherDestIpAddress(ext_device.external_device_ip);
+    m_gcs_endpoint->addAnotherDestIpAddress(
+        ext_device.external_device_ip,
+        openhd::ExternalDeviceManager::instance().is_manual(ext_device.external_device_ip));
   }
 }
 

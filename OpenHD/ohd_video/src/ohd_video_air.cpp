@@ -62,6 +62,17 @@ OHDVideoAir::OHDVideoAir(std::vector<XCamera> cameras,
   m_primary_video_forwarder = std::make_unique<openhd::UDPMultiForwarder>();
   m_secondary_video_forwarder = std::make_unique<openhd::UDPMultiForwarder>();
   m_audio_forwarder = std::make_unique<openhd::UDPMultiForwarder>();
+  // Air has no Ground UDP discovery endpoint. Only explicitly configured
+  // mirrors are allowed. A TCP telemetry connection alone must cost no RTP.
+  if (!m_record_only) {
+    for (const auto& ip : openhd::ExternalDeviceManager::instance().manual_ips()) {
+      if (ip == m_native_fleet_address) continue;
+      m_primary_video_forwarder->addForwarder(ip, 5600);
+      m_secondary_video_forwarder->addForwarder(ip, 5601);
+      m_audio_forwarder->addForwarder(ip, 5610);
+      m_has_udp_mirrors = true;
+    }
+  }
   if (cameras.size() > MAX_N_CAMERAS) {
     m_console->warn("More than {} cameras, dropping cameras", MAX_N_CAMERAS);
     cameras.resize(MAX_N_CAMERAS);
@@ -123,13 +134,6 @@ OHDVideoAir::OHDVideoAir(std::vector<XCamera> cameras,
   auto cb_armed = [this](bool armed) { this->update_arming_state(armed); };
   openhd::ArmingStateHelper::instance().register_listener("ohd_video_air",
                                                           cb_armed);
-  // On air, we start forwarding video (UDP) to all connected external device(s)
-  if (!m_record_only) {
-    openhd::ExternalDeviceManager::instance().register_listener(
-        [this](openhd::ExternalDevice external_device, bool connected) {
-          start_stop_forwarding_external_device(external_device, connected);
-        });
-  }
   // In case any non-demuxed recordings exists (e.g. due to a openhd crash,
   // unsafe shutdown,...)
   // GstRecordingDemuxer::instance().demux_all_remaining_mkv_files_async();
@@ -665,27 +669,6 @@ void OHDVideoAir::apply_bandwidth_allocation(openhd::LinkActionHandler::LinkBitr
   }
 }
 
-void OHDVideoAir::start_stop_forwarding_external_device(
-    openhd::ExternalDevice external_device, bool connected) {
-  // Native LTE owns the fleet upload. A TCP telemetry client must not create
-  // a second RTP upload; Ground remains a telemetry member of the same craft.
-  if (!m_native_fleet_address.empty() &&
-      external_device.external_device_ip == m_native_fleet_address) return;
-
-  const std::string client_addr = external_device.external_device_ip;
-  if (connected) {
-    m_primary_video_forwarder->addForwarder(client_addr, 5600);
-    m_secondary_video_forwarder->addForwarder(client_addr, 5601);
-    m_audio_forwarder->addForwarder(client_addr, 5610);
-    m_has_localhost_forwarding_enabled = true;
-  } else {
-    m_primary_video_forwarder->removeForwarder(client_addr, 5600);
-    m_secondary_video_forwarder->removeForwarder(client_addr, 5601);
-    m_audio_forwarder->removeForwarder(client_addr, 5610);
-    m_has_localhost_forwarding_enabled = !m_primary_video_forwarder->getForwarders().empty();
-  }
-}
-
 void OHDVideoAir::on_video_data(
     int stream_index,
     const openhd::FragmentedVideoFrame& fragmented_video_frame) {
@@ -702,7 +685,7 @@ void OHDVideoAir::on_video_data(
   if (m_link_handle) {
     m_link_handle->transmit_video_data(stream_index, fragmented_video_frame);
   }
-  if (m_has_localhost_forwarding_enabled) {
+  if (m_has_udp_mirrors) {
     // m_console->debug("Forwarding {}
     // {}",stream_index,fragmented_video_frame.rtp_fragments.size());
     auto& forwarder = stream_index == 0 ? m_primary_video_forwarder
@@ -732,7 +715,7 @@ void OHDVideoAir::on_audio_data(const openhd::AudioPacket& audio_packet) {
   if (m_link_handle) {
     m_link_handle->transmit_audio_data(audio_packet);
   }
-  if (m_has_localhost_forwarding_enabled) {
+  if (m_has_udp_mirrors) {
     m_audio_forwarder->forwardPacketViaUDP(audio_packet.data->data(),
                                            audio_packet.data->size());
   }

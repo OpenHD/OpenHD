@@ -123,6 +123,11 @@ const std::list<std::unique_ptr<openhd::UDPForwarder>>
 }
 
 openhd::UDPReceiver::UDPReceiver(std::string address, int port, OUTPUT_DATA_CALLBACK cb)
+    : UDPReceiver(std::move(address), port,
+                  [cb = std::move(cb)](const uint8_t* data, std::size_t size,
+                                       const sockaddr_in&) { cb(data, size); }) {}
+
+openhd::UDPReceiver::UDPReceiver(std::string address, int port, PeerCallback cb)
     : mCb(std::move(cb)), mSocket(openUdpSocketForReceiving(address, port)) {}
 openhd::UDPReceiver::~UDPReceiver() {
   stopBackground();
@@ -152,10 +157,17 @@ void openhd::UDPReceiver::loopUntilError() {
       break;
     }
     if (ready == 0) continue;
-    const auto length = recv(mSocket, reinterpret_cast<char*>(buffer.data()),
-                              static_cast<int>(buffer.size()), 0);
+    sockaddr_in peer{};
+#ifdef _WIN32
+    int peer_len = sizeof(peer);
+#else
+    socklen_t peer_len = sizeof(peer);
+#endif
+    const auto length = recvfrom(mSocket, reinterpret_cast<char*>(buffer.data()),
+                                 static_cast<int>(buffer.size()), 0,
+                                 reinterpret_cast<sockaddr*>(&peer), &peer_len);
     if (length >= 0) {
-      mCb(buffer.data(), static_cast<std::size_t>(length));
+      mCb(buffer.data(), static_cast<std::size_t>(length), peer);
     } else if (std::chrono::steady_clock::now() - m_last_receive_error_log >=
                std::chrono::seconds(3)) {
       get_console()->warn("UDP receive failed: {}", net::error_message());

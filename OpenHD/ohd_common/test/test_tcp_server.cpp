@@ -36,7 +36,7 @@ class TestServer : public openhd::TCPServer {
       openhd::log::get_default()->debug("Device {}:{} disconnected", ip, port);
     }
   };
-  void on_packet_any_tcp_client(const uint8_t* data, int data_len) override {
+  void on_packet_any_tcp_client(const std::string&, const uint8_t* data, int data_len) override {
     // do nothing
     openhd::log::get_default()->debug("Got data {}", data_len);
   };

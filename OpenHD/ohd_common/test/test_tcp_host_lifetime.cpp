@@ -12,7 +12,7 @@ class Server final : public openhd::TCPServer {
   Server() : TCPServer("test", {15760}) {}
   ~Server() { stop(); }
   std::atomic<int> connects{0}, disconnects{0}, packets{0};
-  void on_packet_any_tcp_client(const uint8_t*, int) override { ++packets; }
+  void on_packet_any_tcp_client(const std::string&, const uint8_t*, int) override { ++packets; }
   void on_external_device(std::string, int, bool connected) override {
     if (connected) ++connects; else ++disconnects;
   }

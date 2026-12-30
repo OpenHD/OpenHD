@@ -57,7 +57,11 @@ void TCPEndpoint::on_external_device(std::string ip, int port, bool connected) {
       external_device, connected);
 }
 
-void TCPEndpoint::on_packet_any_tcp_client(const uint8_t* data, int data_len) {
+void TCPEndpoint::on_packet_any_tcp_client(const std::string& ip, const uint8_t* data, int data_len) {
   std::lock_guard<std::mutex> guard(m_rx_parse_mutex);
-  MEndpoint::parseNewData(data, (int)data_len);
+  // TCPServer owns one receive thread per connection. Never join fragments
+  // from different clients into a valid MAVLink packet.
+  thread_local Parser parser;
+  if (parsePeerData(data, data_len, parser))
+    openhd::ExternalDeviceManager::instance().media().heartbeat(ip);
 }

@@ -83,6 +83,11 @@ std::string MEndpoint::createInfo() const {
 }
 
 void MEndpoint::parseNewData(const uint8_t* data, const int data_len) {
+  parsePeerData(data, data_len, m_parser);
+}
+
+bool MEndpoint::parsePeerData(const uint8_t* data, int data_len, Parser& parser) {
+  bool gcs_heartbeat = false;
   //<<TAG<<" received data:"<<data_len<<"
   //"<<MavlinkHelpers::raw_content(data,data_len)<<"\n";
   m_rx_n_bytes += data_len;
@@ -90,13 +95,18 @@ void MEndpoint::parseNewData(const uint8_t* data, const int data_len) {
   mavlink_message_t msg;
   for (int i = 0; i < data_len; i++) {
     uint8_t framing = MAVLINK_FRAMING_INCOMPLETE;
-    uint8_t res = openhd_parse_buffer(&m_parser_buffer, &m_parser_status, (uint8_t)data[i], &msg,
+    uint8_t res = openhd_parse_buffer(&parser.buffer, &parser.status, (uint8_t)data[i], &msg,
                                      &receiveMavlinkStatus, &framing);
     if (framing == MAVLINK_FRAMING_BAD_CRC)
       m_diagnostics.record(msg, TelemetryDiagnostics::BadCrc);
     else if (framing == MAVLINK_FRAMING_BAD_SIGNATURE)
       m_diagnostics.record(msg, TelemetryDiagnostics::BadSignature);
     if (res) {
+      if (msg.msgid == MAVLINK_MSG_ID_HEARTBEAT &&
+          msg.len == MAVLINK_MSG_ID_HEARTBEAT_LEN &&
+          mavlink_msg_heartbeat_get_type(&msg) == MAV_TYPE_GCS &&
+          mavlink_msg_heartbeat_get_autopilot(&msg) == MAV_AUTOPILOT_INVALID)
+        gcs_heartbeat = true;
       messages.push_back(MavlinkMessage{msg});
       // From
       // https://github.com/mavlink/c_uart_interface_example/blob/master/serial_port.cpp
@@ -111,6 +121,7 @@ void MEndpoint::parseNewData(const uint8_t* data, const int data_len) {
   }
   onNewMavlinkMessages(std::move(messages));
   m_diagnostics.log_if_due(TAG);
+  return gcs_heartbeat;
 }
 
 void MEndpoint::onNewMavlinkMessages(std::vector<MavlinkMessage> messages) {

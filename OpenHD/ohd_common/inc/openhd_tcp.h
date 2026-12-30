@@ -56,7 +56,7 @@ class TCPServer {
    * Called every time a packet (from any client) has been received.
    * The thread calling the method is different for every client.
    */
-  virtual void on_packet_any_tcp_client(const uint8_t* data, int data_len) = 0;
+  virtual void on_packet_any_tcp_client(const std::string&, const uint8_t* data, int data_len) = 0;
   /**
    * Send the given message to all (currently) connected clients.
    * Non-blocking -

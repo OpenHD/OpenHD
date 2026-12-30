@@ -116,6 +116,9 @@ class UDPReceiver {
    */
   explicit UDPReceiver(std::string client_addr, int client_udp_port,
                        OUTPUT_DATA_CALLBACK cb);
+  using PeerCallback = std::function<void(const uint8_t*, std::size_t,
+                                          const sockaddr_in&)>;
+  UDPReceiver(std::string client_addr, int client_udp_port, PeerCallback cb);
   UDPReceiver(const UDPReceiver&) = delete;
   UDPReceiver& operator=(const UDPReceiver&) = delete;
   ~UDPReceiver();
@@ -131,7 +134,7 @@ class UDPReceiver {
   void stopBackground();
 
  private:
-  const OUTPUT_DATA_CALLBACK mCb;
+  const PeerCallback mCb;
   std::atomic<bool> receiving{true};
   net::Socket mSocket = net::invalid_socket;
   std::unique_ptr<std::thread> receiverThread = nullptr;

@@ -373,6 +373,18 @@
       "type": "runtime"
     },
     {
+      "description": "On Ground, send primary video to discovered peers while they emit MAVLink GCS heartbeats. Off by default. Enable for unmodified QGroundControl. Explicit media subscriptions work in either mode.",
+      "group": "General",
+      "hidden": false,
+      "id": "G_UDP_GCS",
+      "label": "GCS heartbeat video",
+      "maximum": 1,
+      "minimum": 0,
+      "readOnly": false,
+      "requiresReboot": false,
+      "type": "int32"
+    },
+    {
       "description": "MAVLink system ID of the flight controller. Avoid using 100 or 101 (reserved for OpenHD air/ground), and keep it within 1-254.",
       "group": "General",
       "hidden": false,

@@ -99,11 +99,7 @@ class OHDVideoAir {
       const openhd::FragmentedVideoFrame& fragmented_video_frame);
   void on_audio_data(const openhd::AudioPacket& audioPacket);
   void restart_audio_stream();
-  // NOTE: On air, by default, we do not forward video via UDP to save precious
-  // cpu time - but we allow user(s) to connect to the air unit via mavlink TCP
-  // directly, in which case we start forwarding of video data to the device.
-  void start_stop_forwarding_external_device(
-      openhd::ExternalDevice external_device, bool connected);
+  // Explicit UDP destinations must not duplicate native LTE fleet traffic.
   std::string m_native_fleet_address;
   std::unique_ptr<openhd::UDPMultiForwarder> m_primary_video_forwarder =
       nullptr;
@@ -112,7 +108,7 @@ class OHDVideoAir {
   std::unique_ptr<openhd::UDPMultiForwarder> m_audio_forwarder = nullptr;
   std::mutex m_audio_stream_mutex;
   // Optimization for 0 overhead on air when not enabled
-  std::atomic_bool m_has_localhost_forwarding_enabled = false;
+  std::atomic_bool m_has_udp_mirrors = false;
   bool x_set_camera_type(bool primary, int cam_type);
 };
 

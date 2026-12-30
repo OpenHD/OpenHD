@@ -1,9 +1,9 @@
 name: MAVLink compatibility
 on:
   push:
-    paths: ['OpenHD/ohd_telemetry/**', 'OpenHD/ohd_common/inc/*statistics*', '.github/workflows/mavlink-compatibility.yml']
+    paths: ['OpenHD/ohd_telemetry/**', 'OpenHD/ohd_common/inc/*statistics*', 'OpenHD/ohd_common/**/*media_subscriptions*', 'OpenHD/ohd_common/src/openhd_external_device.cpp', 'OpenHD/ohd_video/src/ohd_video_ground.cpp', '.github/workflows/mavlink-compatibility.yml']
   pull_request:
-    paths: ['OpenHD/ohd_telemetry/**', 'OpenHD/ohd_common/inc/*statistics*', '.github/workflows/mavlink-compatibility.yml']
+    paths: ['OpenHD/ohd_telemetry/**', 'OpenHD/ohd_common/inc/*statistics*', 'OpenHD/ohd_common/**/*media_subscriptions*', 'OpenHD/ohd_common/src/openhd_external_device.cpp', 'OpenHD/ohd_video/src/ohd_video_ground.cpp', '.github/workflows/mavlink-compatibility.yml']
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -14,3 +14,5 @@ jobs:
       - run: git submodule update --init OpenHD/ohd_telemetry/lib/mavlink-headers OpenHD/ohd_common/lib/json OpenHD/ohd_common/lib/spdlog
       - run: g++ -std=c++17 -O2 -Wno-address-of-packed-member -IOpenHD/ohd_telemetry/src -IOpenHD/ohd_common/inc -IOpenHD/settings/include -IOpenHD/ohd_common/lib/json/include -IOpenHD/ohd_common/lib/spdlog/include -IOpenHD/ohd_telemetry/lib/mavlink-headers/mavlink/v2.0 OpenHD/ohd_telemetry/test/test_statistics_contract.cpp -o /tmp/test-statistics
       - run: /tmp/test-statistics
+      - run: g++ -std=c++17 -O2 -Wall -Wextra -Werror -IOpenHD/ohd_common/inc OpenHD/ohd_common/test/test_media_subscriptions.cpp -o /tmp/test-media
+      - run: /tmp/test-media

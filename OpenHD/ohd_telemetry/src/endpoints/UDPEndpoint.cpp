@@ -22,6 +22,7 @@
  ******************************************************************************/
 
 #include "UDPEndpoint.h"
+#include "openhd_external_device.h"
 
 #include <cassert>
 #include <utility>
@@ -38,9 +39,27 @@ UDPEndpoint::UDPEndpoint(const std::string& TAG, int senderPort,
       RECV_IP(std::move(receiverIp)) {
   m_console = openhd::log::create_or_get(TAG);
   assert(m_console);
-  const auto cb = [this](const uint8_t* payload,
-                         const std::size_t payloadSize) mutable {
-    this->parseNewData(payload, (int)payloadSize);
+  const auto cb = [this, parser = Parser{}, last = sockaddr_in{}](
+                      const uint8_t* payload, std::size_t size,
+                      const sockaddr_in& peer) mutable {
+    char ip[INET_ADDRSTRLEN];
+    if (!inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip))) return;
+    auto& media = openhd::ExternalDeviceManager::instance().media();
+    const std::string_view packet(reinterpret_cast<const char*>(payload), size);
+    if (packet == "OHD-SUB 14550") {
+      renew(ip);
+      return;
+    }
+    if (media.request(ip, packet)) return;
+    if (last.sin_addr.s_addr != peer.sin_addr.s_addr ||
+        last.sin_port != peer.sin_port) {
+      parser = {};
+      last = peer;
+    }
+    if (parsePeerData(payload, static_cast<int>(size), parser)) {
+      renew(ip);
+      media.heartbeat(ip);
+    }
   };
   m_receiver_sender =
       std::make_unique<openhd::UDPReceiver>(RECV_IP, RECV_PORT, cb);
@@ -52,48 +71,58 @@ UDPEndpoint::~UDPEndpoint() { m_receiver_sender->stopBackground(); }
 bool UDPEndpoint::sendMessagesImpl(
     const std::vector<MavlinkMessage>& messages) {
   auto message_buffers = aggregate_pack_messages(messages);
-  const auto other_ips = get_all_curr_dest_ips();
+  const auto peers = destinations();
   for (const auto& message_buffer : message_buffers) {
     m_receiver_sender->forwardPacketViaUDP(
         SENDER_IP, SEND_PORT, message_buffer.aggregated_data->data(),
         message_buffer.aggregated_data->size());
-    for (const auto& ip : other_ips) {
+    for (const auto& ip : peers.active) {
       m_receiver_sender->forwardPacketViaUDP(
           ip, SEND_PORT, message_buffer.aggregated_data->data(),
           message_buffer.aggregated_data->size());
     }
   }
+  if (!peers.discovery.empty()) {
+    // Pack separately. The normal datagram may aggregate other messages.
+    for (const auto& msg : messages) {
+      if (msg.m.msgid != MAVLINK_MSG_ID_HEARTBEAT ||
+          msg.m.sysid != OHD_SYS_ID_GROUND) continue;
+      const auto heartbeat = msg.pack();
+      for (const auto& ip : peers.discovery)
+        m_receiver_sender->forwardPacketViaUDP(ip, SEND_PORT, heartbeat.data(),
+                                                heartbeat.size());
+      break;
+    }
+  }
   return true;
 }
 
-void UDPEndpoint::addAnotherDestIpAddress(const std::string& ip) {
+void UDPEndpoint::addAnotherDestIpAddress(const std::string& ip, bool manual) {
+  if (ip == SENDER_IP) return;
   std::lock_guard<std::mutex> lock(m_sender_mutex);
-  m_console->debug("addAnotherDestIpAddress {}", ip);
-  m_other_dest_ips[ip] = nullptr;
+  auto& deadline = m_other_dest_ips[ip];
+  if (manual) deadline = Clock::time_point::max();
 }
 
 void UDPEndpoint::removeAnotherDestIpAddress(const std::string& ip) {
   std::lock_guard<std::mutex> lock(m_sender_mutex);
-  m_console->debug("removeAnotherDestIpAddress {}", ip);
   m_other_dest_ips.erase(ip);
 }
 
-std::vector<std::string> UDPEndpoint::get_all_curr_dest_ips() {
-  std::vector<std::string> ret;
+void UDPEndpoint::renew(const std::string& ip) {
   std::lock_guard<std::mutex> lock(m_sender_mutex);
-  for (const auto& [key, value] : m_other_dest_ips) {
-    ret.push_back(key);
-  }
-  return ret;
+  const auto it = m_other_dest_ips.find(ip);
+  if (it != m_other_dest_ips.end() && it->second != Clock::time_point::max())
+    it->second = Clock::now() + openhd::MediaSubscriptions::lifetime;
 }
 
-//// Now this is weird, but somehow we get a lot of junk from QGroundControll on
-/// android ??!!
-//      // QGroundControll defaults to 255
-//      // QOpenHD defaults to 225;
-//      const bool is_from_ground_controll=msg.m.sysid==255 || msg.m.sysid==225;
-//      if(!is_from_ground_controll){
-//        // This can't really be a message from a ground controll application
-//        //m_console->debug("Dropping message");
-//        return;
-//      }
+UDPEndpoint::Destinations UDPEndpoint::destinations() {
+  Destinations peers;
+  std::lock_guard<std::mutex> lock(m_sender_mutex);
+  if (!m_other_dest_ips.empty()) {
+    const auto now = Clock::now();
+    for (const auto& [ip, deadline] : m_other_dest_ips)
+      (deadline > now ? peers.active : peers.discovery).push_back(ip);
+  }
+  return peers;
+}

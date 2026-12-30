@@ -46,7 +46,7 @@ class UDPEndpoint : public MEndpoint {
   UDPEndpoint(const UDPEndpoint&) = delete;
   UDPEndpoint(const UDPEndpoint&&) = delete;
   // These are for "external device forwarding"
-  void addAnotherDestIpAddress(const std::string& ip);
+  void addAnotherDestIpAddress(const std::string& ip, bool manual = false);
   void removeAnotherDestIpAddress(const std::string& ip);
 
  private:
@@ -59,8 +59,14 @@ class UDPEndpoint : public MEndpoint {
   std::unique_ptr<openhd::UDPReceiver> m_receiver_sender;
   //
   std::mutex m_sender_mutex;
-  std::map<std::string, void*> m_other_dest_ips{};
-  std::vector<std::string> get_all_curr_dest_ips();
+  // Only a discovery heartbeat goes to an idle USB/Ethernet peer.
+  using Clock = std::chrono::steady_clock;
+  std::map<std::string, Clock::time_point> m_other_dest_ips;
+  void renew(const std::string& ip);
+  struct Destinations {
+    std::vector<std::string> active, discovery;
+  };
+  Destinations destinations();
 };
 
 #endif  // OPENHD_OPENHD_OHD_TELEMETRY_SRC_ENDPOINTS_UDPENDPOINT2_H_

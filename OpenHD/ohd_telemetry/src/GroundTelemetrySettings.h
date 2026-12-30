@@ -58,6 +58,7 @@ struct Settings {
   int openhd_uart_priority_fc = 1;
   bool telemetry_logging_enabled = false;
   bool adsb_enable = false;
+  bool udp_gcs_video = false;
 };
 
 static constexpr auto OPENHD_UART_TELEMETRY_PARAM = "OHD_UART_TLM";
@@ -70,6 +71,7 @@ static constexpr auto OPENHD_UART_PRIORITY_FC_PARAM = "UART_PRI_FC";
 static constexpr auto TELEMETRY_LOGGING_PARAM = "LOG_MAVLINK";
 static constexpr auto OPENHD_LOGGING_PARAM = "LOG_OPENHD";
 static constexpr auto ADSB_ENABLE_PARAM = "ADSB_ENABLE";
+static constexpr auto UDP_GCS_VIDEO_PARAM = "G_UDP_GCS";
 static constexpr auto FC_SYS_ID_PARAM = "FC_SYS_ID";
 static constexpr auto TRACKER_UART_BAUD_PARAM = "TRACK_UART_BAUD";
 static constexpr auto TRACKER_UART_FLOW_PARAM = "TRACK_UART_FLOW";

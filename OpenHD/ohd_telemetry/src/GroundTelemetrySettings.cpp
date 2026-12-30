@@ -34,7 +34,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(
     openhd_uart_telemetry_enabled, openhd_uart_telemetry_baudrate,
     openhd_uart_telemetry_flow_control, openhd_uart_priority_rc,
     openhd_uart_priority_openhd, openhd_uart_priority_fc,
-    telemetry_logging_enabled, adsb_enable);
+    telemetry_logging_enabled, adsb_enable, udp_gcs_video);
 
 std::optional<Settings>
 openhd::telemetry::ground::SettingsHolder::impl_deserialize(
@@ -80,6 +80,7 @@ openhd::telemetry::ground::SettingsHolder::impl_deserialize(
   // The v2 key deliberately does not inherit the old default-on setting.
   settings.telemetry_logging_enabled = parsed.value(
       "telemetry_logging_enabled_v2", false);
+  settings.udp_gcs_video = parsed.value("udp_gcs_video", false);
   settings.adsb_enable =
       parsed.value("adsb_enable", settings.adsb_enable);
   return settings;

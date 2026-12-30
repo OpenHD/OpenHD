@@ -177,8 +177,13 @@ settings changes were needed. The temporary bridge remains running from
 out/orqa-bitrate/video_bridge.py; its PID and logs are alongside that script.
 This is a routing workaround, not a permanent UDP network configuration fix.
 
+On OpenHD 4.0 Ground the local streams remain available on 5600 and 5601.
+For direct capture on Air, explicitly add `127.0.0.1` to
+`nw_manual_forwarding_ips` and restart OpenHD before running the bridge.
+A TCP connection alone no longer enables a media mirror on Air.
+
 The original packet-capture bridge exited after an SSH reset. The maintained
-bridge now opens its own local TCP forwarding registration on the board,
+bridge opens a local TCP telemetry connection on the board,
 receives both loopback UDP streams, and carries framed packets over SSH. It
 reconnects after OpenHD or SSH closes and times out after 15 seconds without
 video. It no longer depends on a particular TCP client's NAT address or on that

@@ -156,7 +156,7 @@ void openhd::TCPServer::ConnectedClient::loop_rx() {
       marked_to_be_removed = true;
       break;
     }
-    parent->on_packet_any_tcp_client(buff->data(), message_length);
+    parent->on_packet_any_tcp_client(ip, buff->data(), message_length);
   }
   parent->notify_external_device(ip, port, false);
 }

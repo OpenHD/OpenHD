@@ -74,6 +74,7 @@ void openhd::ExternalDeviceManager::on_new_external_device(
     if (sources.size() == 1) {
       openhd::log::log_via_mavlink(5, "External device connected");
       ++m_external_device_count;
+      m_media.discover(id, external_device.tag == "manual");
       notify(external_device, true);
     } else if (previous->second.discovered_by_mavlink_tcp_server &&
                !external_device.discovered_by_mavlink_tcp_server) {
@@ -92,10 +93,11 @@ void openhd::ExternalDeviceManager::on_new_external_device(
     openhd::log::get_default()->warn("External device disconnected");
     m_curr_ext_devices.erase(found);
     --m_external_device_count;
+    m_media.disconnect(id);
     notify(external_device, false);
   } else if (!external_device.discovered_by_mavlink_tcp_server &&
              sources.begin()->second.discovered_by_mavlink_tcp_server) {
-    // The last UDP route disappeared. Keep forwarding video for TCP.
+    // The last UDP route disappeared. Keep the TCP discovery source.
     notify(external_device, false);
     notify(sources.begin()->second, true);
   }
@@ -117,6 +119,7 @@ void openhd::ExternalDeviceManager::remove_all() {
   std::lock_guard<std::mutex> guard(m_ext_devices_lock);
   for (auto& device_and_ip : m_curr_ext_devices) {
     const auto& external_device = device_and_ip.second.begin()->second;
+    m_media.disconnect(device_and_ip.first);
     console->debug("Removing {}", external_device.to_string());
     for (auto& cb : m_callbacks) {
       cb(external_device, false);

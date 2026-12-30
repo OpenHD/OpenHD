@@ -26,6 +26,7 @@
 #include "battery/parameters.h"
 #include "endpoints/SerialPortDiscovery.h"
 #include "openhd_spdlog.h"
+#include "openhd_external_device.h"
 #include "openhd_telemetry_recorder.h"
 #include "openhd_temporary_air_or_ground.h"
 #include "openhd_util.h"
@@ -34,6 +35,17 @@
 
 std::vector<openhd::Setting> GroundTelemetry::get_all_settings() {
   std::vector<openhd::Setting> ret{};
+  ret.push_back(openhd::Setting{
+      openhd::telemetry::ground::UDP_GCS_VIDEO_PARAM,
+      openhd::IntSetting{
+          static_cast<int>(m_gnd_settings->get_settings().udp_gcs_video),
+          [this](std::string, int value) {
+            if (!openhd::validate_yes_or_no(value)) return false;
+            m_gnd_settings->unsafe_get_settings().udp_gcs_video = value != 0;
+            m_gnd_settings->persist(false);
+            openhd::ExternalDeviceManager::instance().media().allow_gcs(value != 0);
+            return true;
+          }}});
   openhd::battery::register_parameters(
       ret, *m_gnd_settings, [this](const openhd::battery::Inputs& inputs) {
         m_ohd_main_component->set_battery_inputs(inputs);

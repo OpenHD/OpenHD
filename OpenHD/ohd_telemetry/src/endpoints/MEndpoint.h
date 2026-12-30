@@ -93,7 +93,13 @@ class MEndpoint {
   // parse new data as it comes in, extract mavlink messages and forward them on
   // the registered callback (if it has been registered)
   void parseNewData(const uint8_t* data, int data_len);
-  void reset_parser() { m_parser_buffer = {}; m_parser_status = {}; }
+  struct Parser {
+    mavlink_message_t buffer{};
+    mavlink_status_t status{};
+  };
+  // Return true only for a valid GCS heartbeat from this parser's peer.
+  bool parsePeerData(const uint8_t* data, int data_len, Parser& parser);
+  void reset_parser() { m_parser = {}; }
   // this one is special, since mavsdk in this case has already done the message
   // parsing
   void parseNewDataEmulateForMavsdk(mavlink_message_t msg) {
@@ -112,8 +118,7 @@ class MEndpoint {
   // registered.
   void onNewMavlinkMessages(std::vector<MavlinkMessage> messages);
   mavlink_status_t receiveMavlinkStatus{};
-  mavlink_message_t m_parser_buffer{};
-  mavlink_status_t m_parser_status{};
+  Parser m_parser;
   std::chrono::steady_clock::time_point lastMessage{};
   int m_n_messages_received = 0;
   // sendMessage() might be called by different threads.

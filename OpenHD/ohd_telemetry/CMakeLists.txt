@@ -170,6 +170,8 @@ add_test(NAME serial_async COMMAND test_serial_async)
 add_executable(test_udp_endpoint test/test_udp_endpoint.cpp)
 target_link_libraries(test_udp_endpoint OHDTelemetryLib)
 
+add_executable(test_udp_subscriptions test/test_udp_subscriptions.cpp)
+target_link_libraries(test_udp_subscriptions OHDTelemetryLib)
 add_executable(test_tcp_server_endpoint test/test_tcp_server_endpoint.cpp)
 target_link_libraries(test_tcp_server_endpoint OHDTelemetryLib)
 
