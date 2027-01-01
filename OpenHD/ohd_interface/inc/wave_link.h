@@ -21,7 +21,9 @@ class WaveLink final : public OHDLink {
   void transmit_video_data(int camera,
                            const openhd::FragmentedVideoFrame& frame) override;
   void transmit_audio_data(const openhd::AudioPacket& audio) override;
-  bool usage_tx_available() override { return !passive && active.load(); }
+  // IPC liveness is independent of TX permission and remote media readiness.
+  bool session_active() const { return active.load(); }
+  bool usage_tx_available() override { return !passive && session_active(); }
   uint64_t video_crypto_generation() const override {
     return active.load() ? media_generation.load() : 0;
   }

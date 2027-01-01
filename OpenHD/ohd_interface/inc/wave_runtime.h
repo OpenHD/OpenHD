@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -32,7 +33,13 @@ class Runtime {
   std::atomic<int> current_, desired_, power_;
   std::mutex request_;
   std::atomic<bool> stop_{false};
+  std::atomic<const char*> failure_{nullptr};
   bool pending_ = false;
+  void fail(const char* reason) {
+    const char* expected = nullptr;
+    if (failure_.compare_exchange_strong(expected, reason))
+      shutdown(socket_, SHUT_RDWR);
+  }
   std::thread thread_;
   bool allowed(int ch) const {
     return ch == base_ ||
@@ -45,15 +52,36 @@ class Runtime {
     uint8_t reply[7]{};
     if (send(socket_, msg, sizeof msg, MSG_NOSIGNAL) != sizeof msg ||
         recv(socket_, reply, sizeof reply, MSG_TRUNC) != sizeof reply ||
-        memcmp(reply, "RDC1", 4)) {
-      shutdown(socket_, SHUT_RDWR);
+        memcmp(reply, "RDC1", 4) || reply[4] > 1 || !reply[5]) {
+      fail("Devourer control connection lost or invalid reply");
       return false;
     }
     current_ = reply[5];
     power_ = reply[6];
     return reply[4] && (!op || value == reply[4 + op]);
   }
-  bool sample_radio() {
+  // Report cumulative counters on change, outside the video/RC callbacks.
+  // USB and driver failures can overlap. Never add them together.
+  std::array<unsigned, 7> last_errors_{};
+  void report_errors(const openhd::wave_rx::Diagnostics& d, unsigned rejected) {
+    auto field = [&](size_t at) {
+      unsigned value = 0;
+      for (unsigned j = 0; j < 4; ++j)
+        value |= unsigned(d[at + j]) << (8 * j);
+      return value;
+    };
+    const std::array<unsigned, 7> errors{rejected, field(16), field(20),
+                                         field(24), field(28), field(32),
+                                         field(36)};
+    if (errors == last_errors_) return;
+    last_errors_ = errors;
+    std::fprintf(stderr,
+                 "Wave local counters rejected=%u busy=%u expired=%u "
+                 "driver=%u other=%u rxDrops=%u usbFailed=%u\n",
+                 errors[0], errors[1], errors[2], errors[3], errors[4],
+                 errors[5], errors[6]);
+  }
+  bool sample_radio(unsigned rejected) {
     std::lock_guard<std::mutex> guard(command_);
     constexpr uint8_t query[] = {'R', 'D', 'C', '1', 3, 0};
     openhd::wave_rx::Diagnostics d{};
@@ -61,9 +89,14 @@ class Runtime {
       auto n = recv(socket_, d.data(), d.size(), MSG_TRUNC);
       // Older daemons reject this opcode. Leave channel controls usable.
       if (n == 7 && !memcmp(d.data(), "RDC1", 4) && !d[4]) return false;
-      if (n == sizeof d && openhd::wave_rx::publish_diagnostics(d)) return true;
+      if (n == sizeof d && d[6] == (role_ == Channel::Passive) &&
+          openhd::wave_rx::publish_diagnostics(d)) {
+        report_errors(d, rejected);
+        if (!(d[10] & 1)) fail("Devourer primary RX worker stopped");
+        return true;
+      }
     }
-    shutdown(socket_, SHUT_RDWR);
+    fail("Devourer diagnostics disconnected or invalid");
     return false;
   }
   bool change_power(int n) {
@@ -81,13 +114,16 @@ class Runtime {
         [&link](const auto& packet) { link.transmit_update(packet); });
     bool diagnostics = true;
     auto next = std::chrono::steady_clock::now();
-    while (!stop_ && link.usage_tx_available()) {
-      if (diagnostics && std::chrono::steady_clock::now() >= next) {
-        diagnostics = sample_radio();
+    while (!stop_ && link.session_active() && !failure()) {
+      if (std::chrono::steady_clock::now() >= next) {
+        if (diagnostics)
+          diagnostics = sample_radio(link.drops());
+        else if (!command(0, 0))
+          fail("Devourer status query failed");
+        if (failure()) return;
         next = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       }
       if (list_ == ",,") {
-        if (!diagnostics) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
         continue;
       }
@@ -132,6 +168,7 @@ class Runtime {
         current_(base),
         desired_(base),
         power_(maximum) {}
+  const char* failure() const { return failure_.load(); }
   bool start(std::shared_ptr<WaveLink> link) {
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
@@ -171,7 +208,7 @@ class Runtime {
       try {
         run(*link);
       } catch (...) {
-        shutdown(socket_, SHUT_RDWR);
+        fail("Devourer channel control failed");
       }
     });
     return true;
@@ -225,4 +262,11 @@ class Runtime {
          role_ == Channel::Passive});
   }
 };
+
+inline const char* session_failure(const WaveLink* link, const Runtime* runtime) {
+  if (runtime) {
+    if (auto reason = runtime->failure()) return reason;
+  }
+  return link && !link->session_active() ? "Wave IPC disconnected" : nullptr;
+}
 }  // namespace wave

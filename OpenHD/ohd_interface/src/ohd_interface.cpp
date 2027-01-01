@@ -719,6 +719,10 @@ std::shared_ptr<OHDLink> OHDInterface::get_link_handle() {
                                                         : nullptr;
 }
 
+const char* OHDInterface::wave_session_failure() const {
+  return wave::session_failure(m_wave_link.get(), m_wave_runtime.get());
+}
+
 bool OHDInterface::has_primary_link() const {
   return m_multi_link && m_multi_link->link_count() > 0;
 }

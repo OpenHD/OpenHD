@@ -122,7 +122,19 @@ under the same UID. Devourer owns USB. Each service runs in its own cgroup.
 Stopping OpenHD stops both dependencies. A lost IPC session causes OpenHD
 to exit so systemd can reopen fresh rings. An absent provider, missing
 peer or incompatible service prevents protected startup. There is no
-automatic fallback. Removing the drop-in disables Wave and permits separate
+automatic fallback.
+
+A passive receiver stays up while waiting for Air. The supervisor checks
+the local IPC session independently of permission to transmit. When
+runtime control is enabled, OpenHD checks the Devourer control socket
+once per second. A lost connection, malformed report or stopped primary
+RX worker triggers the same supervised recovery as a lost Wave session.
+A daemon without diagnostic counters is monitored with a status query.
+Changes to local reject, queue, driver, RX socket and USB error counters
+appear in the OpenHD service log. Counters can overlap. Their presence
+alone does not restart OpenHD or establish an over-the-air loss.
+
+Removing the drop-in disables Wave and permits separate
 IP or vendor transports. Images upgrading from the Python starter must
 replace the old drop-in and update both daemons together.
 

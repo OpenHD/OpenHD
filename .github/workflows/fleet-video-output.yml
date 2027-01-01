@@ -6,6 +6,11 @@ on:
     paths:
       - OpenHD/ohd_video/**
       - OpenHD/ohd_common/inc/wave_video_mtu.h
+      - OpenHD/main.cpp
+      - OpenHD/ohd_interface/inc/ohd_interface.h
+      - OpenHD/ohd_interface/src/ohd_interface.cpp
+      - OpenHD/ohd_interface/inc/wave_runtime.h
+      - OpenHD/ohd_interface/inc/wave_channel.h
       - OpenHD/ohd_interface/inc/wave_link.h
       - OpenHD/ohd_interface/src/wave_link.cpp
       - OpenHD/ohd_interface/test/test_wave_passive.*
@@ -22,6 +27,11 @@ on:
     paths:
       - OpenHD/ohd_video/**
       - OpenHD/ohd_common/inc/wave_video_mtu.h
+      - OpenHD/main.cpp
+      - OpenHD/ohd_interface/inc/ohd_interface.h
+      - OpenHD/ohd_interface/src/ohd_interface.cpp
+      - OpenHD/ohd_interface/inc/wave_runtime.h
+      - OpenHD/ohd_interface/inc/wave_channel.h
       - OpenHD/ohd_interface/inc/wave_link.h
       - OpenHD/ohd_interface/src/wave_link.cpp
       - OpenHD/ohd_interface/test/test_wave_passive.*
@@ -39,13 +49,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y g++ libunwind-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
-      - name: Use the same spdlog headers as OpenHD
-        run: git submodule update --init --depth 1 OpenHD/ohd_common/lib/spdlog
-      - name: Check passive startup and authenticated RX generation changes
+      - name: Fetch pinned OpenHD headers
+        run: git submodule update --init --depth 1 OpenHD/ohd_common/lib/spdlog OpenHD/ohd_common/lib/json OpenHD/ohd_telemetry/lib/mavlink-headers
+      - name: Compile-check Wave supervision on Air and Ground
+        working-directory: OpenHD
+        run: |
+          python3 ohd_video/tools/gen_camera_registry.py --input ohd_video/misc/camera_registry.json --output "$RUNNER_TEMP/camera_registry_generated.h"
+          flags=(-std=c++17 -pthread -Wno-address-of-packed-member -I"$RUNNER_TEMP"
+                 -Iohd_common/inc -Iohd_interface/inc -Iohd_video/inc -Isettings/include
+                 -Iohd_common/lib/spdlog/include -Iohd_common/lib/json/include
+                 -Iohd_telemetry/src -Iohd_telemetry/lib/mavlink-headers/mavlink/v2.0
+                 -Iohd_common/lib/ini -fsyntax-only main.cpp ohd_interface/src/ohd_interface.cpp)
+          g++ "${flags[@]}"
+          g++ -DENABLE_AIR "${flags[@]}"
+      - name: Check passive startup, generation changes and local service failures
         working-directory: OpenHD/ohd_interface
         run: |
-          g++ -std=c++17 -O2 -pthread -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include src/wave_link.cpp test/test_wave_passive.cpp -latomic -o /tmp/test_wave_passive
-          timeout 15 python3 test/test_wave_passive.py /tmp/test_wave_passive
+          g++ -std=c++17 -O2 -pthread -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include -I../ohd_common/lib/json/include src/wave_link.cpp test/test_wave_passive.cpp -latomic -o /tmp/test_wave_passive
+          timeout 30 python3 test/test_wave_passive.py /tmp/test_wave_passive 2>/tmp/wave-errors || { cat /tmp/wave-errors; exit 1; }
+          grep -F 'rxDrops=256 usbFailed=3' /tmp/wave-errors
+          g++ -std=c++17 -O2 -Iinc test/test_wave_channel.cpp -o /tmp/test_wave_channel
+          /tmp/test_wave_channel
           g++ -std=c++17 -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include -fsyntax-only test/wave_group_bench.cpp test/wave_bench.cpp
           g++ -std=c++17 -O2 -pthread -DOPENHD_WAVE_BENCH_WAKE -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include src/wave_link.cpp test/wave_bench.cpp -latomic -o /tmp/wave_bench
       - name: Validate device profiles

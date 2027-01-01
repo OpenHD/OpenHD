@@ -47,6 +47,7 @@
 #include "usb_tether_listener.h"
 #include "wifi_hotspot.h"
 
+class WaveLink;
 class MicrohardLink;
 class EthernetLink;
 class LanPlatformAnnouncer;
@@ -67,9 +68,7 @@ class OHDInterface {
   // respective
   std::vector<openhd::Setting> get_all_settings();
   std::shared_ptr<OHDLink> get_link_handle();
-  bool wave_session_failed() const {
-    return m_wave_link && !m_wave_link->usage_tx_available();
-  }
+  const char* wave_session_failure() const;
   // Whether we detected any functional primary link implementation
   // (WiFi/microhard/ethernet).
   bool has_primary_link() const;
@@ -101,7 +100,7 @@ class OHDInterface {
   std::unique_ptr<WifiHotspot> m_wifi_hotspot;
   std::shared_ptr<EthernetLink> m_ethernet_link;
   std::shared_ptr<LteLink> m_lte_link;
-  std::shared_ptr<OHDLink> m_wave_link;
+  std::shared_ptr<WaveLink> m_wave_link;
   std::vector<openhd::Setting> m_wave_settings;
   std::shared_ptr<wave::Runtime> m_wave_runtime;
   std::shared_ptr<MultiLink> m_multi_link;
