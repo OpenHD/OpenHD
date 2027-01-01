@@ -19,6 +19,8 @@
 namespace {
 using Clock = std::chrono::steady_clock;
 struct Counters {
+  // Each instant has one writer. Read after both worker threads stop.
+  Clock::time_point link_start{}, first_rtp{}, first_input{}, first_output{};
   std::atomic<unsigned> packets{0}, markers{0}, decoded{0}, rejected{0};
   std::atomic<unsigned> decoder_inputs{0}, discontinuities{0};
   uint16_t expected = 0;
@@ -62,7 +64,7 @@ struct Counters {
 };
 GstPadProbeReturn decoder_input(GstPad*, GstPadProbeInfo* info, gpointer data) {
   auto& stats = *static_cast<Counters*>(data);
-  ++stats.decoder_inputs;
+  if (++stats.decoder_inputs == 1) stats.first_input = Clock::now();
   if (GST_BUFFER_FLAG_IS_SET(GST_PAD_PROBE_INFO_BUFFER(info),
                              GST_BUFFER_FLAG_DISCONT))
     ++stats.discontinuities;
@@ -79,9 +81,9 @@ GstPadProbeReturn decoder_input(GstPad*, GstPadProbeInfo* info, gpointer data) {
 
 void decoded(GstElement* sink, GstBuffer* buffer, GstPad*, gpointer data) {
   auto& stats = *static_cast<Counters*>(data);
-  ++stats.decoded;
-  const auto pts = GST_BUFFER_PTS(buffer);
   const auto end = Clock::now();
+  if (++stats.decoded == 1) stats.first_output = end;
+  const auto pts = GST_BUFFER_PTS(buffer);
   auto clock = gst_element_get_clock(sink);
   if (!clock) return;
   auto now = gst_clock_get_time(clock);
@@ -139,19 +141,21 @@ int main(int argc, char** argv) {
   const bool pattern = argc == 6 && std::string(argv[5]) == "--test-pattern";
   const bool smart = argc == 6 && std::string(argv[5]) == "--smart";
   const bool mpp_decode = argc == 6 && std::string(argv[5]) == "--mpp-decode";
-  if (argc != 5 && !pattern && !smart && !mpp_decode) return 2;
+  const bool av_decode = argc == 6 && std::string(argv[5]) == "--av-decode";
+  if (argc != 5 && !pattern && !smart && !mpp_decode && !av_decode) return 2;
   const bool air = std::string(argv[2]) == "air";
   const auto kbps = std::stoul(argv[3]), seconds = std::stoul(argv[4]);
   if ((!air && std::string(argv[2]) != "ground") || !kbps || kbps > 30000 ||
       !seconds || seconds > 120)
     return 2;
-  if ((mpp_decode && air) || (pattern && !air) ||
+  if (((mpp_decode || av_decode) && air) || (pattern && !air) ||
       (smart && (!air || kbps < 1000)))
     return 2;
   const auto initial = smart ? std::min(kbps, 13000ul) : kbps;
   const auto* test_gop = std::getenv("WAVE_TEST_GOP");
   const std::string gop = test_gop ? test_gop : "30";
   if (gop != "5" && gop != "30") return 2;
+  const auto init = Clock::now();
   gst_init(nullptr, nullptr);
   // The Pi 4 fixture with bcm2835-codec can report EOS on the first
   // colorimetry change. Keep VUI disabled only on the synthetic source.
@@ -166,7 +170,9 @@ int main(int argc, char** argv) {
                 "name=encoder "
                 "header-mode=1 gop=" +
                     gop + " bps=" + std::to_string(initial * 1000);
-  const std::string decoder_name = mpp_decode ? "mppvideodec" : "v4l2h264dec";
+  const std::string decoder_name =
+      av_decode ? "avdec_h264 max-threads=1"
+                : (mpp_decode ? "mppvideodec" : "v4l2h264dec");
   std::string pipeline =
       air ? encoder +
                 " ! h264parse ! rtph264pay pt=96 mtu=1300 ! appsink name=rtp "
@@ -198,6 +204,14 @@ int main(int argc, char** argv) {
   std::atomic<uint32_t> target{static_cast<uint32_t>(initial)};
   unsigned applied = initial;
   {
+    // A ground link can wait for the sender during construction.
+    // Signal that GStreamer discovery is complete before starting Air.
+    std::cout << "PIPE_READY init_us="
+              << std::chrono::duration_cast<std::chrono::microseconds>(
+                     Clock::now() - init)
+                     .count()
+              << std::endl;
+    c.link_start = Clock::now();
     WaveLink link(argv[1], air);
     if (smart)
       link.start_smartlink(1000, kbps, [&](uint32_t rate) { target = rate; });
@@ -220,6 +234,7 @@ int main(int argc, char** argv) {
           ++c.rejected;
           return;
         }
+        if (!c.packets) c.first_rtp = Clock::now();
         c.count(data, n);
         auto b = gst_buffer_new_allocate(nullptr, n, nullptr);
         gst_buffer_fill(b, 0, data, n);
@@ -274,6 +289,17 @@ int main(int argc, char** argv) {
     if (msg) gst_message_unref(msg);
   }
   gst_element_set_state(pipe, GST_STATE_NULL);
+  if (!air && c.packets && c.decoder_inputs && c.decoded) {
+    auto elapsed = [&](Clock::time_point at) {
+      return std::chrono::duration_cast<std::chrono::microseconds>(at -
+                                                                   c.link_start)
+          .count();
+    };
+    std::cout << "FIRST_PICTURE_US rtp=" << elapsed(c.first_rtp)
+              << " input=" << elapsed(c.first_input)
+              << " output=" << elapsed(c.first_output) << " rtp_to_output="
+              << elapsed(c.first_output) - elapsed(c.first_rtp) << std::endl;
+  }
   if (!air)
     std::cout << "STAGES pictures=" << c.pictures
               << " missing_rtp=" << c.missing << " backwards=" << c.backwards

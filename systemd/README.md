@@ -85,6 +85,15 @@ using the same receiver, RF settings and SDR gain. Check that the samples
 fall inside the RC interval. This mode cannot score RC delivery because Air
 intentionally stops early. Keep the normal run for the 99% delivery check.
 
+The optional GStreamer fixture wave_camera accepts --av-decode on Ground
+for boards with avdec_h264. Set WAVE_ROLE=passive for a listener. Start
+Ground clients first and wait for PIPE_READY before launching the sender.
+This line reports pipeline preparation in microseconds. The link can still
+be waiting for admission. FIRST_PICTURE_US reports the first accepted RTP
+packet, decoder input and decoded output relative to the local start of
+WaveLink. The rtp_to_output field excludes that initial wait. Neither
+interval includes the display or compares clocks between hosts.
+
 Copy wave.conf.example from /usr/share/openhd/wave to /etc/openhd/wave.conf
 as root with mode 0600. Set the role, adapter selectors, certificate paths
 and a matching RF profile for each station. Remove WAVE_RX on Air and on
