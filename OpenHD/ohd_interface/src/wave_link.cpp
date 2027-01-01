@@ -18,6 +18,9 @@
 
 #include "wave_rx_stats.h"
 #include "wave_video_mtu.h"
+#ifdef OPENHD_WAVE_BENCH_WAKE
+thread_local uint64_t wave_bench_poll_ns = 0;
+#endif
 namespace {
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ &&
               __atomic_always_lock_free(4, nullptr));
@@ -625,6 +628,9 @@ void WaveLink::run() {
       }
       pollfd f[2]{{control, POLLIN, 0}, {fd[2], POLLIN, 0}};
       int rc = poll(f, 2, timeout);
+#ifdef OPENHD_WAVE_BENCH_WAKE
+      wave_bench_poll_ns = clock_ns();
+#endif
       if (rc < 0 && errno == EINTR) continue;
       if (rc < 0 || (f[0].revents & ~POLLIN) || (f[1].revents & ~POLLIN)) break;
       if (f[0].revents & POLLIN) {

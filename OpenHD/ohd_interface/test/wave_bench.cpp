@@ -8,6 +8,9 @@
 #include <vector>
 
 #include "wave_link.h"
+#ifdef OPENHD_WAVE_BENCH_WAKE
+extern thread_local uint64_t wave_bench_poll_ns;
+#endif
 
 using Clock = std::chrono::steady_clock;
 static uint64_t micros() {
@@ -37,6 +40,12 @@ int main(int argc, char** argv) {
   if (trace && (bursts || !fixed)) return 2;
   std::vector<Mark> tx, rx;
   const auto max_rc = seconds * 100u + 1;
+#ifdef OPENHD_WAVE_BENCH_WAKE
+  const char* poll_trace = std::getenv("WAVE_BENCH_POLL");
+  if (poll_trace && (!trace || air)) return 2;
+  std::vector<uint64_t> wakes;
+  if (poll_trace) wakes.reserve(max_rc);
+#endif
   if (trace) {
     tx.reserve(air ? seconds * (fixed / 11 + 2) : max_rc);
     rx.reserve(max_rc);
@@ -90,6 +99,9 @@ int main(int argc, char** argv) {
             unsigned video;
             memcpy(&video, data + 20, 4);
             rx.push_back({ts, now, video});
+#ifdef OPENHD_WAVE_BENCH_WAKE
+            if (poll_trace) wakes.push_back(wave_bench_poll_ns);
+#endif
           }
         }
         ++received;
@@ -182,6 +194,19 @@ int main(int argc, char** argv) {
               << " key_requests=" << requests << " bad=" << bad
               << " rejected=" << link.drops() << std::endl;
   }
+#ifdef OPENHD_WAVE_BENCH_WAKE
+  if (poll_trace) {
+    auto* out = std::fopen(poll_trace, "wx");
+    if (!out) return 2;
+    for (size_t i = 0; i < wakes.size(); ++i)
+      std::fprintf(out, "%u,%llu,%llu\n", rx[i].seq,
+                   static_cast<unsigned long long>(rx[i].stamp),
+                   static_cast<unsigned long long>(wakes[i]));
+    std::fprintf(out, "end,%zu\n", wakes.size());
+    const bool failed = std::ferror(out);
+    if (std::fclose(out) || failed) return 2;
+  }
+#endif
   if (trace) {
     // tx row order is the Wave stream sequence. seq is the offered index
     // (including rejected offers). A footer detects partial captures.
