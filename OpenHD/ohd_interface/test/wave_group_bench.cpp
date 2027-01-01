@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 
@@ -12,7 +13,7 @@
 using namespace std::chrono;
 using Bytes = std::vector<uint8_t>;
 constexpr unsigned frames = 360, fragments = 18, count = frames * fragments;
-constexpr unsigned updates = 600;
+constexpr unsigned normal_updates = 600, gap_updates = 1600;
 static unsigned size_for(unsigned i) {
   return i % fragments == fragments - 1 ? 1200 : 1400;
 }
@@ -28,6 +29,9 @@ int main(int argc, char** argv) {
   const bool air = role == "air", passive = role == "passive";
   if (!air && !passive && role != "ground") return 2;
   const bool listening_only = std::getenv("WAVE_BENCH_NO_CONTROLLER");
+  const bool observe = std::getenv("WAVE_BENCH_RF_GAP");
+  const unsigned updates = observe ? gap_updates : normal_updates;
+  static_assert(gap_updates <= count && normal_updates <= count);
   unsigned received = 0, invalid = 0, duplicates = 0, sent = 0;
   uint64_t rejected = 0;
   std::array<bool, count> seen{};
@@ -78,6 +82,7 @@ int main(int argc, char** argv) {
           check(d, n);
       });
     }
+    std::cout << "CLIENT_READY " << role << std::endl;
     const auto start = steady_clock::now();
     if (air) {
       for (unsigned f = 0; f < frames; ++f) {
@@ -91,30 +96,36 @@ int main(int argc, char** argv) {
         link.transmit_video_data(0, frame);
         sent += fragments;
       }
-    } else if (!passive) {
+    } else {
+      if (passive && link.transmit_update(Bytes(8))) return 4;
       for (unsigned i = 0; i < updates; ++i) {
         std::this_thread::sleep_until(start + seconds(1) +
                                       milliseconds(i * 10));
+        // A leaked passive command must fail validation even if the
+        // corresponding controller command never reached Air.
+        const auto seq = passive ? i + updates : i;
         link.transmit_telemetry_data(
-            {payload(i, 24), 1, OHDLink::TelemetryPacketType::RC});
+            {payload(seq, 24), 1, OHDLink::TelemetryPacketType::RC});
         ++sent;
       }
-    } else {
-      if (link.transmit_update(Bytes(8))) return 4;
-      link.transmit_telemetry_data(
-          {payload(0, 24), 1, OHDLink::TelemetryPacketType::RC});
     }
-    std::this_thread::sleep_until(start + seconds(air ? 9 : 10));
+    const auto duration_ms =
+        observe ? (air ? 8300 : 17500) : (air ? 9000 : 10000);
+    std::this_thread::sleep_until(start + milliseconds(duration_ms));
     rejected = link.drops();
   }
   std::cout << "GROUP role=" << role << " sent=" << sent
             << " received=" << received << " invalid=" << invalid
             << " duplicate=" << duplicates << " rejected=" << rejected
             << std::endl;
-  const bool delivery = air && listening_only
-                            ? !received
-                            : received * 100 >= 99 * (air ? updates : count);
-  return delivery && !duplicates && !invalid && rejected == (passive ? 2 : 0)
+  // The RF observation mode deliberately keeps attempting RC after
+  // Air has stopped. Only normal runs qualify the return delivery rate.
+  bool delivery = received * 100 >= 99 * (air ? updates : count);
+  if (air && observe) delivery = received > 0;
+  if (air && listening_only) delivery = !received;
+  if (observe) std::cout << "RF_GAP rc_rate_unscored" << std::endl;
+  return delivery && !duplicates && !invalid &&
+                 rejected == (passive ? updates + 1 : 0)
              ? 0
              : 1;
 }

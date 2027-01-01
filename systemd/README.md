@@ -68,6 +68,23 @@ then start a provisioned Air after 17 seconds and send an initial 1,400-byte
 all-zero video packet within 35 seconds of WAITING. An ARM64 socket test
 on the Zero 3W verified this path without radio hardware.
 
+For the shielded three-station test, start one wave_group_bench per
+provisioned Wave socket. Start the clients together after all three daemons
+are listening. Air sends 6,480 fragments. The controller issues 600 RC
+commands. The listener attempts 600 commands with a disjoint sequence range
+and one update. Require all clients to exit successfully and check the
+listener's Devourer and USB TX counters independently. The application drop
+counter includes expired input as well as local rejections.
+
+For an independent RF check set WAVE_BENCH_RF_GAP=1 on both clients in a
+two-board test. Use WAVE_BENCH_NO_CONTROLLER=1 on Air when testing with a
+listener only. Start recording after CLIENT_READY. Stop the Air daemon and
+radio when its client exits. The receiver continues attempting RC for several
+seconds with Air off. Compare a passive run with active runs on both sides
+using the same receiver, RF settings and SDR gain. Check that the samples
+fall inside the RC interval. This mode cannot score RC delivery because Air
+intentionally stops early. Keep the normal run for the 99% delivery check.
+
 Copy wave.conf.example from /usr/share/openhd/wave to /etc/openhd/wave.conf
 as root with mode 0600. Set the role, adapter selectors, certificate paths
 and a matching RF profile for each station. Remove WAVE_RX on Air and on
