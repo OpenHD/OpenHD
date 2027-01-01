@@ -125,14 +125,20 @@ int main(int argc, char** argv) {
   decoder.sin_port = htons(5600);
   if (!air && (fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
     return 3;
-  // Record only the first pictures. Never write logs inside the RX callback.
+  // Keep both traces bounded. Never write logs inside the RX callback.
   struct Startup {
     uint32_t pts{};
     uint64_t first_us{}, last_us{};
     size_t packets{};
   };
-  const bool trace_startup = std::getenv("WAVE_MPP_STARTUP_TRACE") != nullptr;
-  std::array<Startup, 12> startup{};
+  const bool timeline = std::getenv("WAVE_MPP_TIMELINE") != nullptr;
+  const bool trace_startup =
+      timeline || std::getenv("WAVE_MPP_STARTUP_TRACE") != nullptr;
+  std::vector<Startup> startup(timeline ? duration * 100 : 12);
+  // One writer per array. Read them only after WaveLink joins the RX thread.
+  std::vector<uint64_t> generated(timeline && !air && !passive ? duration * 100
+                                                               : 0);
+  std::vector<uint64_t> arrived(timeline && !passive ? duration * 100 : 0);
   size_t traced = 0;
   unsigned sent = 0, received = 0, bad = 0, rejected = 0, markers = 0;
   uint64_t bytes = 0;
@@ -170,13 +176,14 @@ int main(int argc, char** argv) {
         ++bad;
         return;
       }
+      if (timeline) arrived[seq] = micros();
       seen[seq] = true;
       if (air) {
         ++received;
         link.transmit_telemetry_data(
             {v, 1, OHDLink::TelemetryPacketType::Telemetry});
       } else
-        rtt.push_back(micros() - ts);
+        rtt.push_back((timeline ? arrived[seq] : micros()) - ts);
     });
     if (!air)
       link.register_on_receive_video_data_cb([&](int i, auto data, int n) {
@@ -248,6 +255,7 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(start + milliseconds(10 * sent));
         auto v = std::make_shared<Bytes>(24);
         auto ts = micros();
+        if (timeline) generated[sent] = ts;
         memcpy(v->data(), &ts, 8);
         memcpy(v->data() + 8, &sent, 4);
         link.transmit_telemetry_data({v, 1, OHDLink::TelemetryPacketType::RC});
@@ -267,6 +275,10 @@ int main(int argc, char** argv) {
     const auto& x = startup[i];
     std::cout << "STARTUP pts=" << x.pts << " first_us=" << x.first_us
               << " last_us=" << x.last_us << " packets=" << x.packets << '\n';
+  }
+  for (size_t i = 0; i < arrived.size(); ++i) {
+    std::cout << "CONTROL seq=" << i << " sent_us=" << (air ? 0 : generated[i])
+              << " received_us=" << arrived[i] << '\n';
   }
   if (!handoff.empty()) {
     std::sort(handoff.begin(), handoff.end());
