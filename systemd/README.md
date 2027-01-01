@@ -52,6 +52,22 @@ separately. The OpenHD package contains no provider or USB daemon binary.
 Use one transmitter and at most one extra receive-only adapter on Ground.
 The passive role requires a provider that authorizes passive reception.
 
+For a protected group, select the same group provider on all stations.
+Provision a distinct device-bound certificate for each role. Set WAVE_ROLE
+to air on the sender, ground on the single controller and passive on each
+additional listener. A listener receives all downlink streams, including
+management data. The Wave unit keeps persistent state in /var/lib/openhd-wave.
+Keep that directory private across restarts. Reprovision the group after
+state loss, rollback or membership removal.
+
+Passive OpenHD can start before Air. While waiting it reports no active
+media generation and rejects outbound traffic. A verified RX event activates
+the generation. The group bench supports WAVE_BENCH_LATE_AIR=1 with the
+passive role. Start the receiver without Air, wait for the WAITING line,
+then start a provisioned Air after 17 seconds and send an initial 1,400-byte
+all-zero video packet within 35 seconds of WAITING. An ARM64 socket test
+on the Zero 3W verified this path without radio hardware.
+
 Copy wave.conf.example from /usr/share/openhd/wave to /etc/openhd/wave.conf
 as root with mode 0600. Set the role, adapter selectors, certificate paths
 and a matching RF profile for each station. Remove WAVE_RX on Air and on

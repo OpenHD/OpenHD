@@ -156,7 +156,10 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
               !memcmp(caps, "WCAPS/2", 8) &&
               get<uint64_t>(caps + 8) == generation && caps[17] == 6);
       for (int i = 0; i < 6; i++) require(caps[18 + i] == i + 1);
-      if (caps[16] == 3) {
+      // A listener can boot long before Air. Wave has already validated
+      // its local credential and will publish only authenticated RX data.
+      if (caps[16] == 3 || (passive && caps[16] == 2)) {
+        if (caps[16] == 3) media_generation.store(generation);
         capacity = get<uint32_t>(caps + 24);
         require(capacity > 0 && capacity <= 1496);
         break;
@@ -174,7 +177,6 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
       require(capacity >= 564);
       openhd::wave_mtu::limit.store(capacity);
     }
-    media_generation.store(generation);
     active = true;
     worker = std::thread(&WaveLink::run, this);
   } catch (...) {
@@ -655,6 +657,11 @@ void WaveLink::run() {
       if (!(f[1].revents & POLLIN)) continue;
       eventfd_t n;
       require(eventfd_read(fd[2], &n) == 0);
+      // The first RX event after a pending passive start is a verified
+      // delivery or an authenticated generation change. Card stats alone
+      // must never mark the session ready.
+      if (passive && media_generation.load() == 0)
+        media_generation.store(generation);
       for (unsigned s : {0, 2, 1, 4, 3, 5}) drain(s);
     }
   } catch (...) {
