@@ -1,0 +1,59 @@
+name: Wave Linux application
+on:
+  workflow_dispatch:
+  push:
+    branches: [openhd-4.0]
+    paths: &inputs
+      - OpenHD/main.cpp
+      - OpenHD/CMakeLists.txt
+      - OpenHD/ohd_*/CMakeLists.txt
+      - OpenHD/ohd_interface/**/wave*
+      - OpenHD/ohd_interface/**/test_wave*
+      - OpenHD/ohd_interface/inc/ohd_interface.h
+      - OpenHD/ohd_interface/src/ohd_interface.cpp
+      - OpenHD/ohd_common/inc/wave*
+      - .github/workflows/wave-linux.yml
+  pull_request:
+    branches: [openhd-4.0]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch public headers only
+        run: |
+          git submodule update --init --depth 1 OpenHD/ohd_common/lib/spdlog OpenHD/ohd_common/lib/json OpenHD/ohd_telemetry/lib/mavlink-headers
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ninja-build libpoco-dev libncurses-dev libsdl2-dev librtlsdr-dev libusb-1.0-0-dev libgstreamer-plugins-base1.0-dev libv4l-dev libunwind-dev
+      - name: Configure combined Air and Ground executable
+        run: |
+          cmake -S OpenHD -B build -G Ninja -DENABLE_AIR=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Exercise local Wave policies
+        run: |
+          tests=(test_wave_settings test_wave_profile test_wave_channel test_wave_smartlink test_wave_video_order)
+          cmake --build build --parallel 3 --target "${tests[@]}"
+          for test in "${tests[@]}"; do
+            timeout 30 "build/ohd_interface/$test"
+          done
+      - name: Link OpenHD without a driver checkout
+        run: cmake --build build --parallel 3 --target openhd
+      - name: Check executable and linker inputs
+        run: |
+          readelf -dW build/openhd > "$RUNNER_TEMP/needed"
+          nm -C build/openhd > "$RUNNER_TEMP/symbols"
+          ninja -C build -t commands openhd > "$RUNNER_TEMP/commands"
+          cat "$RUNNER_TEMP/needed"
+          grep -F 'WaveLink::run()' "$RUNNER_TEMP/symbols" >/dev/null
+          if grep -Ei 'lib(devourer|wifibroadcast)|(-l|/)devourer([./ ]|$)|devourer::|wifibroadcast::' "$RUNNER_TEMP"/{needed,symbols,commands}; then
+            echo "Direct radio driver dependency found" >&2
+            exit 1
+          fi
+          sha256sum build/openhd
