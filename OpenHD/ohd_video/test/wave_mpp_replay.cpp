@@ -111,6 +111,8 @@ int main(int argc, char** argv) {
   if (live) return 2;
 #endif
   bool air = std::string(argv[2]) == "air";
+  const auto role = std::getenv("WAVE_ROLE");
+  const bool passive = !air && role && !std::strcmp(role, "passive");
   unsigned duration = std::stoul(argv[4]);
   if ((!air && std::string(argv[2]) != "ground") || !duration || duration > 120)
     return 2;
@@ -134,6 +136,8 @@ int main(int argc, char** argv) {
   size_t traced = 0;
   unsigned sent = 0, received = 0, bad = 0, rejected = 0, markers = 0;
   uint64_t bytes = 0;
+  uint64_t join_us = 0, first_rtp_us = 0, first_sps_us = 0;
+  unsigned idr_starts = 0;
   std::vector<uint64_t> rtt, late, handoff;
   Bytes staging;
   const bool bulk = live && !std::getenv("WAVE_MPP_RAW_DMA");
@@ -145,10 +149,15 @@ int main(int argc, char** argv) {
   late.reserve(duration * 64);
   std::vector<bool> seen(duration * 100);
   {
+    join_us = micros();
     WaveLink link(argv[1], air);
+    if (link.usage_tx_available() == passive) return 4;
     rtp_packet_setsize(openhd::wave_mtu::clamp(rtp_packet_getsize()));
     Packetizer rtp;
     link.register_on_receive_telemetry_data_cb([&](auto v) {
+      // Telemetry echoes on the shared downlink belong to the controller.
+      // Its monotonic timestamps cannot be compared to the listener clock.
+      if (passive) return;
       if (v->size() != 24) {
         ++bad;
         return;
@@ -175,6 +184,13 @@ int main(int argc, char** argv) {
             (data[1] & 127) != 96) {
           ++bad;
           return;
+        }
+        if (trace_startup) {
+          if (!first_rtp_us) first_rtp_us = micros();
+          const auto nal = data[12] & 31;
+          if (!first_sps_us && nal == 7) first_sps_us = micros();
+          if (nal == 5 || (nal == 28 && n > 13 && (data[13] & 0x9f) == 0x85))
+            ++idr_starts;
         }
         if (trace_startup && markers < startup.size()) {
           uint32_t stamp;
@@ -227,7 +243,7 @@ int main(int argc, char** argv) {
         publish(p.us, p.payload.data(), p.payload.size(),
                 duration_cast<microseconds>(Clock::now() - due).count());
       }
-    } else {
+    } else if (!passive) {
       for (; sent < duration * 100; ++sent) {
         std::this_thread::sleep_until(start + milliseconds(10 * sent));
         auto v = std::make_shared<Bytes>(24);
@@ -242,6 +258,11 @@ int main(int argc, char** argv) {
     rejected = link.drops();
   }
   if (fd != -1) close(fd);
+  if (!air && trace_startup) {
+    std::cout << "JOIN passive=" << int(passive) << " start_us=" << join_us
+              << " rtp_us=" << first_rtp_us << " sps_us=" << first_sps_us
+              << " idr_slices=" << idr_starts << std::endl;
+  }
   for (size_t i = 0; i < traced; ++i) {
     const auto& x = startup[i];
     std::cout << "STARTUP pts=" << x.pts << " first_us=" << x.first_us
@@ -267,5 +288,5 @@ int main(int argc, char** argv) {
             << " bytes=" << bytes << std::endl;
   std::cout << "END sent=" << sent << " received=" << received << " bad=" << bad
             << " rejected=" << rejected << std::endl;
-  return bad || !received || stats.empty();
+  return bad || !received || (passive ? (sent || !markers) : stats.empty());
 }
