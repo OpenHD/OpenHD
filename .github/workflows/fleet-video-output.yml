@@ -5,6 +5,9 @@ on:
     branches: [dev-release, openhd-4.0]
     paths:
       - OpenHD/ohd_video/**
+      - OpenHD/ohd_common/inc/wave_video_mtu.h
+      - OpenHD/ohd_interface/inc/wave_video_order.h
+      - OpenHD/ohd_interface/test/test_wave_video_order.cpp
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
       - scripts/*fleet*
       - scripts/vepu541/**
@@ -13,6 +16,9 @@ on:
     branches: [dev-release, openhd-4.0]
     paths:
       - OpenHD/ohd_video/**
+      - OpenHD/ohd_common/inc/wave_video_mtu.h
+      - OpenHD/ohd_interface/inc/wave_video_order.h
+      - OpenHD/ohd_interface/test/test_wave_video_order.cpp
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
       - scripts/*fleet*
       - scripts/vepu541/**
@@ -28,6 +34,8 @@ jobs:
       - name: Verify VEYE and USB capture device isolation
         working-directory: OpenHD/ohd_video
         run: |
+          g++ -std=c++17 -O2 -I../ohd_common/inc -I../ohd_interface/inc ../ohd_interface/test/test_wave_video_order.cpp -o /tmp/test_wave_video_order
+          /tmp/test_wave_video_order
           g++ -std=c++17 -O2 -Iinc test/test_v4l2_camera_selection.cpp -o /tmp/test_v4l2_camera_selection
           /tmp/test_v4l2_camera_selection
           g++ -std=c++17 -O2 -Iinc src/camera_discovery.cpp test/test_camera_discovery.cpp -o /tmp/test_camera_discovery

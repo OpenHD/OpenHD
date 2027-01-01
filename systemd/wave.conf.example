@@ -11,6 +11,10 @@ WAVE_CHANNEL=149
 WAVE_OFFSET=1
 # Initial value and maximum local power index.
 WAVE_POWER_INDEX=10
+# Pair provider or a separately installed group provider on ALL stations.
+# Group certificates must match the configured role. Give each listener
+# its own passive certificate. Only the controlling station uses ground.
+# WAVE_PROVIDER=/usr/local/lib/openhd/plugins/libopenhd_wave_group.so
 WAVE_PROVIDER=/usr/local/lib/openhd/wave-provider.so
 OPENHD_PREMIUM_CERT=/etc/openhd/ground.ohdcert
 OPENHD_WAVE_MCS=5

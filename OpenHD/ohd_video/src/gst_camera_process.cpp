@@ -1,5 +1,7 @@
 #include "gst_camera_process.h"
 #include "openhd_detection_wire.hpp"
+#include "rtp-payload.h"
+#include "wave_video_mtu.h"
 
 #include <poll.h>
 #include <sys/prctl.h>
@@ -242,6 +244,9 @@ void CameraProcess::run() {
         std::to_string(getpid())};
     const bool start_subframe = try_subframe;
     if (start_subframe) args.emplace_back("--mpp-subframe");
+    const auto limit = openhd::wave_mtu::limit.load();
+    if (limit < 1440)
+      args.emplace_back("--rtp-limit=" + std::to_string(limit));
     // Execute this process's inode, including while an update has replaced
     // its installed path. Parent and worker must use the same private ABI.
     if (!child.start("/proc/self/exe", std::move(args))) {
@@ -401,6 +406,11 @@ int run_camera_worker_if_requested(int argc, char* argv[]) {
   if (!use_mpp && !use_libcamera &&
       std::strcmp(argv[1], "--gst-camera-worker") != 0)
     return -1;
+  if (argc >= 12 && std::string_view(argv[argc - 1]).substr(0, 12) == "--rtp-limit=") {
+    if (!openhd::wave_mtu::parse(argv[argc - 1])) return EXIT_FAILURE;
+    --argc;
+    rtp_packet_setsize(openhd::wave_mtu::clamp(rtp_packet_getsize()));
+  }
   const bool subframe_requested = argc == 12 && use_mpp &&
                                   std::strcmp(argv[11], "--mpp-subframe") == 0;
   if (argc != 11 && !subframe_requested) return EXIT_FAILURE;

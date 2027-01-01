@@ -22,6 +22,7 @@
  ******************************************************************************/
 
 #include "gstreamerstream.h"
+#include "wave_video_mtu.h"
 #include "v4l2_camera_selection.h"
 
 #include <gst/gst.h>
@@ -1283,7 +1284,7 @@ bool GStreamerStream::setup() {
     /*pipeline_content << "video/x-h264,stream-format=byte-stream ! ";
     pipeline_content << OHDGstHelper::createOutputAppSink();*/
   } else {
-    const int rtp_fragment_size = 1440;
+    const int rtp_fragment_size = openhd::wave_mtu::clamp(1440);
     m_console->debug("Using {} for rtp fragmentation", rtp_fragment_size);
     pipeline_content << OHDGstHelper::create_parse_and_rtp_packetize(
         setting.streamed_video_format.videoCodec, rtp_fragment_size, ADD_RECORDING_TO_PIPELINE);

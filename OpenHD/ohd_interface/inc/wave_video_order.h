@@ -45,6 +45,12 @@ class VideoOrder {
     unsigned timed_out = 0, boundary = 0, overflow = 0;
     unsigned skipped = 0, duplicate = 0, buffered = 0;
   } stats;
+  // Forget only the previous session's ordering state. Keep lifetime stats.
+  void reset_session() {
+    for (auto& slot : slots) slot.size = 0;
+    next = end = due = timestamp = 0;
+    started = false;
+  }
   uint64_t deadline() const { return due; }
 
   template <class Emit>

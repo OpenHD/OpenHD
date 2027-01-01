@@ -16,6 +16,7 @@
 
 #include "rtp-payload.h"
 #include "wave_link.h"
+#include "wave_video_mtu.h"
 #ifdef WAVE_MPP_CAPTURE
 #include "wave_mpp_capture.h"
 #endif
@@ -115,7 +116,6 @@ int main(int argc, char** argv) {
     return 2;
   if (live && !air) return 2;
   auto pictures = air && !live ? load(duration) : std::vector<Picture>{};
-  Packetizer rtp;
   int fd = -1;
   sockaddr_in decoder{};
   decoder.sin_family = AF_INET;
@@ -146,6 +146,8 @@ int main(int argc, char** argv) {
   std::vector<bool> seen(duration * 100);
   {
     WaveLink link(argv[1], air);
+    rtp_packet_setsize(openhd::wave_mtu::clamp(rtp_packet_getsize()));
+    Packetizer rtp;
     link.register_on_receive_telemetry_data_cb([&](auto v) {
       if (v->size() != 24) {
         ++bad;

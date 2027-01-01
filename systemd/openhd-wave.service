@@ -7,6 +7,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
+StateDirectory=openhd-wave
+StateDirectoryMode=0700
 TimeoutStartSec=20
 EnvironmentFile=/etc/openhd/wave.conf
 ExecStart=/usr/local/bin/openhd-wave --radio openhd-wave ${WAVE_ROLE} ${WAVE_PROVIDER} openhd-devourer

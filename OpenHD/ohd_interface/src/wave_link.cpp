@@ -17,6 +17,7 @@
 #include <stdexcept>
 
 #include "wave_rx_stats.h"
+#include "wave_video_mtu.h"
 namespace {
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ &&
               __atomic_always_lock_free(4, nullptr));
@@ -90,6 +91,8 @@ void read_video_stats(int socket, uint64_t generation, uint32_t rejected) {
 }  // namespace
 WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
   try {
+    const char* role = std::getenv("WAVE_ROLE");
+    passive = !air && role && !std::strcmp(role, "passive");
     const wave::Radio manual = {option("OPENHD_WAVE_MCS", 5),
                                 option("OPENHD_WAVE_BW", 40),
                                 option("OPENHD_WAVE_FEC", 0)};
@@ -167,6 +170,11 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
       require(send(control, query, 8, MSG_NOSIGNAL) == 8);
       read_reports();
     }
+    if (air) {
+      require(capacity >= 564);
+      openhd::wave_mtu::limit.store(capacity);
+    }
+    media_generation.store(generation);
     active = true;
     worker = std::thread(&WaveLink::run, this);
   } catch (...) {
@@ -225,7 +233,7 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
   std::lock_guard<std::mutex> guard(locks[s]);
   unsigned r = 2 * s;
   uint32_t h = __atomic_load_n(counter(r, false), __ATOMIC_RELAXED);
-  if (!active || data.empty() || data.size() > capacity ||
+  if (passive || !active || data.empty() || data.size() > capacity ||
       sequences[s] > UINT32_MAX) {
     ++rejected;
     return false;
@@ -316,10 +324,31 @@ void WaveLink::on_update(std::function<void(const uint8_t*, size_t)> cb) {
 void WaveLink::drain(unsigned s) {
   unsigned r = 2 * s + 1;
   auto t = __atomic_load_n(counter(r, true), __ATOMIC_RELAXED);
+  // Wave publishes the first usable index with each authenticated peer
+  // change. Never mix queued commands or a partial RTP burst across epochs.
+  auto* mark = reinterpret_cast<const uint64_t*>(map + r * stride + 8);
+  const auto current = __atomic_load_n(mark, __ATOMIC_ACQUIRE);
   auto h = __atomic_load_n(counter(r, false), __ATOMIC_ACQUIRE);
   require(h - t <= 64);
+  if (current != remote_marks[s]) {
+    const auto cutoff = static_cast<uint32_t>(current);
+    require(cutoff - t <= h - t);
+    t = cutoff;
+    __atomic_store_n(counter(r, true), t, __ATOMIC_RELEASE);
+    remote_marks[s] = current;
+    if (s == 1 || s == 3) order[s / 2].reset_session();
+    if (s == 0) {
+      for (auto& r : refresh) r.store(0);
+      {
+        std::lock_guard<std::mutex> guard(report_lock);
+        reports = {};
+      }
+      media_generation.fetch_add(1);
+    }
+  }
   if (s == 0 && h != t) t = h - 1;
   while (t != h && active) {
+    if (__atomic_load_n(mark, __ATOMIC_ACQUIRE) != current) break;
     auto b = slot(r, t);
     auto len = get<uint32_t>(b);
     require(len > 0 && len <= capacity);
@@ -574,6 +603,13 @@ void WaveLink::run() {
       if (!air) {
         for (unsigned cam = 0; cam < order.size(); ++cam) {
           if (!order[cam].deadline()) continue;
+          const unsigned stream = 1 + 2 * cam;
+          const auto* mark = reinterpret_cast<const uint64_t*>(
+              map + (stream * 2 + 1) * stride + 8);
+          if (__atomic_load_n(mark, __ATOMIC_ACQUIRE) != remote_marks[stream]) {
+            drain(stream);
+            continue;
+          }
           const auto now = clock_ns();
           order[cam].expire(now, [&](const uint8_t* payload, unsigned size) {
             rx_markers[cam] += size >= 12 && (payload[1] & 128);

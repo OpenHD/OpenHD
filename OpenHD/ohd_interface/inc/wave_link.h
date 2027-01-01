@@ -21,9 +21,9 @@ class WaveLink final : public OHDLink {
   void transmit_video_data(int camera,
                            const openhd::FragmentedVideoFrame& frame) override;
   void transmit_audio_data(const openhd::AudioPacket& audio) override;
-  bool usage_tx_available() override { return active.load(); }
+  bool usage_tx_available() override { return !passive && active.load(); }
   uint64_t video_crypto_generation() const override {
-    return active.load() ? generation : 0;
+    return active.load() ? media_generation.load() : 0;
   }
   bool transmit_update(const std::vector<uint8_t>& data);
   void on_update(std::function<void(const uint8_t*, size_t)> cb);
@@ -60,6 +60,9 @@ class WaveLink final : public OHDLink {
   int control = -1, fd[3]{-1, -1, -1};
   uint8_t* map = nullptr;
   bool air;
+  bool passive = false;
+  std::atomic<uint64_t> media_generation{0};
+  std::array<uint64_t, 6> remote_marks{};
   uint64_t generation = 0;
   uint32_t capacity = 0;
   std::atomic<bool> active{false};

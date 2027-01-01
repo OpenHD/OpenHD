@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "wave_video_order.h"
+#include "wave_video_mtu.h"
 
 static void test_first_group() {
   wave::VideoOrder order;
@@ -38,7 +39,27 @@ static void test_first_group() {
   assert(seen.size() == 1 && !order.deadline());
 }
 
+static void test_new_session() {
+  wave::VideoOrder order;
+  unsigned emitted = 0;
+  const uint8_t bytes[12] = {0x80};
+  auto on_packet = [&](const uint8_t*, unsigned) { ++emitted; };
+  order.push(0, bytes, 12, 1, 9000000, on_packet);
+  order.push(2, bytes, 12, 2, 9000000, on_packet);
+  assert(order.deadline() && emitted == 1);
+  order.reset_session();
+  order.expire(5000000, on_packet);
+  order.push(0, bytes, 12, 5000001, 9000000, on_packet);
+  assert(!order.deadline() && emitted == 2 && order.stats.received == 3);
+}
 int main() {
+  test_new_session();
+  using namespace openhd::wave_mtu;
+  assert(clamp(1434) == 1434 && clamp(1440) == 1440);
+  assert(!parse("--rtp-limit=0") && !parse("--rtp-limit=1497") &&
+         !parse("--rtp-limit=1400x") && !parse("--rtp-limit="));
+  assert(parse("--rtp-limit=1400"));
+  assert(clamp(1434) == 1400 && clamp(1440) == 1400 && clamp(1200) == 1200);
   test_first_group();
   wave::VideoOrder order;
   std::vector<unsigned> seen;
