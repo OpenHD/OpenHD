@@ -23,7 +23,7 @@ static void check(bool ok, const char* what) {
     std::exit(1);
   }
 }
-static void configure(MppCtx ctx, MppApi* api) {
+static MppEncCfg configure(MppCtx ctx, MppApi* api, unsigned& startup) {
   using namespace openhd::mpp;
   RK_S64 timeout = 250;
   check(!api->control(ctx, MPP_SET_INPUT_TIMEOUT, &timeout) &&
@@ -57,11 +57,15 @@ static void configure(MppCtx ctx, MppApi* api) {
   set("rc:bps_max", 13200000);
   set("rc:qp_init", -1);
   set("rc:qp_ip", 0);
-  set("rc:qp_min", 10);
+  auto plan = intra_refresh_plan(1080, false, 8);
+  startup =
+      std::getenv("WAVE_MPP_UNCAPPED_START")
+          ? 0
+          : live_startup_frames(true, true, 1920, 1080, 60, 12000, plan.gop);
+  set("rc:qp_min", live_p_qp_min(startup != 0, 10, 51));
   set("rc:qp_max", 51);
   set("rc:qp_min_i", live_idr_qp_min(true, 1920, 1080, 60, 12000, 10, 51));
   set("rc:qp_max_i", 51);
-  auto plan = intra_refresh_plan(1080, false, 8);
   set("rc:refresh_mode", 0);
   set("rc:refresh_num", plan.units);
   set("rc:refresh_en", 1);
@@ -76,9 +80,9 @@ static void configure(MppCtx ctx, MppApi* api) {
   setu("split:arg", live_slice_blocks(1920, 1080, false));
   setu("split:out", 0);
   check(!api->control(ctx, MPP_ENC_SET_CFG, cfg), "set cfg");
-  mpp_enc_cfg_deinit(cfg);
   MppEncHeaderMode header = MPP_ENC_HEADER_MODE_EACH_IDR;
   check(!api->control(ctx, MPP_ENC_SET_HEADER_MODE, &header), "header");
+  return cfg;
 }
 
 template <class Emit>
@@ -99,7 +103,9 @@ static void capture_mpp(unsigned seconds, Emit emit) {
   check(!mpp_create(&ctx, &api) &&
             !mpp_init(ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC),
         "MPP");
-  configure(ctx, api);
+  unsigned startup = 0;
+  auto cfg = configure(ctx, api, startup);
+  fprintf(stderr, "STARTUP_QP frames=%u\n", startup);
   v4l2_requestbuffers req{};
   req.type = fmt.type;
   req.memory = V4L2_MEMORY_MMAP;
@@ -142,6 +148,13 @@ static void capture_mpp(unsigned seconds, Emit emit) {
     const auto acquired = steady_clock::now();
     if (frames) gaps += b.sequence - previous - 1;
     previous = b.sequence;
+    // Match the live Zero 3W P-picture limit for one refresh sweep.
+    if (startup && frames == startup) {
+      check(!mpp_enc_cfg_set_s32(cfg, "rc:qp_min",
+                                 openhd::mpp::live_p_qp_min(false, 10, 51)) &&
+                !api->control(ctx, MPP_ENC_SET_CFG, cfg),
+            "restore minimum QP");
+    }
     MppFrame frame{};
     check(!mpp_frame_init(&frame), "frame");
     mpp_frame_set_width(frame, 1920);
@@ -175,6 +188,7 @@ static void capture_mpp(unsigned seconds, Emit emit) {
     bytes += n;
   }
   check(ioctl(fd, VIDIOC_STREAMOFF, &req.type) == 0, "stop");
+  mpp_enc_cfg_deinit(cfg);
   mpp_destroy(ctx);
   for (unsigned i = 0; i < req.count; i++) {
     mpp_buffer_put(dma[i]);

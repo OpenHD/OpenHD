@@ -123,6 +123,15 @@ int main(int argc, char** argv) {
   decoder.sin_port = htons(5600);
   if (!air && (fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
     return 3;
+  // Record only the first pictures. Never write logs inside the RX callback.
+  struct Startup {
+    uint32_t pts{};
+    uint64_t first_us{}, last_us{};
+    size_t packets{};
+  };
+  const bool trace_startup = std::getenv("WAVE_MPP_STARTUP_TRACE") != nullptr;
+  std::array<Startup, 12> startup{};
+  size_t traced = 0;
   unsigned sent = 0, received = 0, bad = 0, rejected = 0, markers = 0;
   uint64_t bytes = 0;
   std::vector<uint64_t> rtt, late, handoff;
@@ -165,6 +174,19 @@ int main(int argc, char** argv) {
           ++bad;
           return;
         }
+        if (trace_startup && markers < startup.size()) {
+          uint32_t stamp;
+          memcpy(&stamp, data + 4, sizeof stamp);
+          stamp = ntohl(stamp);
+          auto now = micros();
+          if (!traced || startup[traced - 1].pts != stamp) {
+            if (traced < startup.size())
+              startup[traced++] = {stamp, now, now, 1};
+          } else {
+            startup[traced - 1].last_us = now;
+            ++startup[traced - 1].packets;
+          }
+        }
         if (sendto(fd, data, n, MSG_DONTWAIT,
                    reinterpret_cast<sockaddr*>(&decoder), sizeof decoder) != n)
           ++bad;
@@ -177,7 +199,7 @@ int main(int argc, char** argv) {
       auto publish = [&](uint32_t us, const uint8_t* data, size_t n,
                          uint64_t time_us) {
         late.push_back(time_us);
-        auto begin = live ? micros() : 0;
+        auto begin = live || trace_startup ? micros() : 0;
         if (bulk) {
           staging.assign(data, data + n);
           data = staging.data();
@@ -187,6 +209,9 @@ int main(int argc, char** argv) {
         sent += rtp.frame.rtp_fragments.size();
         link.transmit_video_data(0, rtp.frame);
         if (live) handoff.push_back(micros() - begin);
+        if (trace_startup && traced < startup.size())
+          startup[traced++] = {uint32_t(uint64_t(us) * 90 / 1000), begin,
+                               micros(), rtp.frame.rtp_fragments.size()};
       };
 #ifdef WAVE_MPP_CAPTURE
       if (live) {
@@ -215,6 +240,11 @@ int main(int argc, char** argv) {
     rejected = link.drops();
   }
   if (fd != -1) close(fd);
+  for (size_t i = 0; i < traced; ++i) {
+    const auto& x = startup[i];
+    std::cout << "STARTUP pts=" << x.pts << " first_us=" << x.first_us
+              << " last_us=" << x.last_us << " packets=" << x.packets << '\n';
+  }
   if (!handoff.empty()) {
     std::sort(handoff.begin(), handoff.end());
     std::cout << "HANDOFF_us bulk=" << int(bulk) << " n=" << handoff.size()
