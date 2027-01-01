@@ -1,6 +1,8 @@
 // Synthetic IPC load and RC echo. Run with the isolated Wave lab launcher.
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -25,6 +27,21 @@ int main(int argc, char** argv) {
   std::vector<uint64_t> rtt, original, recovered;
   const bool classify = std::getenv("WAVE_CLASSIFY_OMIT") != nullptr;
   const bool bursts = std::getenv("WAVE_PAIR_BURST") != nullptr;
+  // Single producer per vector. Never put disk I/O or locks on the echo path.
+  // The original Ground timestamp is already part of the synthetic payload.
+  struct Mark {
+    uint64_t stamp, local;
+    unsigned seq;
+  };
+  const char* trace = std::getenv("WAVE_ECHO_TRACE");
+  if (trace && (bursts || !fixed)) return 2;
+  std::vector<Mark> tx, rx;
+  const auto max_rc = seconds * 100u + 1;
+  if (trace) {
+    tx.reserve(air ? seconds * (fixed / 11 + 2) : max_rc);
+    rx.reserve(max_rc);
+    rtt.reserve(max_rc);
+  }
   unsigned sent = 0, requests = 0;
   const bool keyframes = std::getenv("WAVE_TEST_IDR") != nullptr;
   std::atomic<bool> automatic{true};
@@ -39,7 +56,13 @@ int main(int argc, char** argv) {
         }
         uint64_t ts;
         memcpy(&ts, v->data(), 8);
+        const auto now = trace ? micros() : 0;
         echo = ts;
+        if (trace) {
+          unsigned seq;
+          memcpy(&seq, v->data() + 8, 4);
+          rx.push_back({ts, now, seq});
+        }
         ++received;
       });
       if (!fixed)
@@ -61,7 +84,13 @@ int main(int argc, char** argv) {
         }
         if (ts > previous) {
           previous = ts;
-          rtt.push_back(micros() - ts);
+          const auto now = micros();
+          rtt.push_back(now - ts);
+          if (trace) {
+            unsigned video;
+            memcpy(&video, data + 20, 4);
+            rx.push_back({ts, now, video});
+          }
         }
         ++received;
       });
@@ -79,6 +108,8 @@ int main(int argc, char** argv) {
           Clock::time_point(std::chrono::duration_cast<Clock::duration>(
               std::chrono::microseconds(next))));
       uint64_t ts = air ? echo.load() : micros();
+      const auto offer = trace && air ? micros() : ts;
+      const auto drops = trace ? link.drops() : 0;
       auto fill = [&](std::vector<uint8_t>& packet, unsigned seq, bool marker) {
         packet[0] = 0x80;
         packet[1] = 96 | (marker ? 0x80 : 0);
@@ -110,6 +141,8 @@ int main(int argc, char** argv) {
         memcpy(v->data() + 8, &sent, 4);
         link.transmit_telemetry_data({v, 1, OHDLink::TelemetryPacketType::RC});
       }
+      if (trace && link.drops() == drops)
+        tx.push_back({ts, offer, sent});
       ++sent;
       if (next >= mark) {
         auto rx = received.load();
@@ -131,6 +164,22 @@ int main(int argc, char** argv) {
     std::cout << "END sent=" << sent << " received=" << received
               << " key_requests=" << requests << " bad=" << bad
               << " rejected=" << link.drops() << std::endl;
+  }
+  if (trace) {
+    // tx row order is the Wave stream sequence. seq is the offered index
+    // (including rejected offers). A footer detects partial captures.
+    auto* out = std::fopen(trace, "wx");
+    if (!out) return 2;
+    for (auto* rows : {&tx, &rx}) {
+      for (const auto& m : *rows)
+        std::fprintf(out, "%c,%u,%llu,%llu\n", rows == &tx ? 'T' : 'R', m.seq,
+                     static_cast<unsigned long long>(m.stamp),
+                     static_cast<unsigned long long>(m.local));
+    }
+    std::fprintf(out, "%s,%zu,%zu,%u\n", air ? "air" : "ground", tx.size(),
+                 rx.size(), sent);
+    const bool failed = std::ferror(out);
+    if (std::fclose(out) || failed) return 2;
   }
   for (auto* bucket : {&original, &recovered})
     if (!bucket->empty()) {

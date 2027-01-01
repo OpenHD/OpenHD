@@ -10,6 +10,7 @@ on:
       - OpenHD/ohd_interface/src/wave_link.cpp
       - OpenHD/ohd_interface/test/test_wave_passive.*
       - OpenHD/ohd_interface/test/wave_group_bench.cpp
+      - OpenHD/ohd_interface/test/wave_bench.cpp
       - OpenHD/ohd_interface/inc/wave_video_order.h
       - OpenHD/ohd_interface/test/test_wave_video_order.cpp
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
@@ -25,6 +26,7 @@ on:
       - OpenHD/ohd_interface/src/wave_link.cpp
       - OpenHD/ohd_interface/test/test_wave_passive.*
       - OpenHD/ohd_interface/test/wave_group_bench.cpp
+      - OpenHD/ohd_interface/test/wave_bench.cpp
       - OpenHD/ohd_interface/inc/wave_video_order.h
       - OpenHD/ohd_interface/test/test_wave_video_order.cpp
       - OpenHD/ohd_common/inc/openhd_fleet_video_lease.hpp
@@ -44,7 +46,7 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -pthread -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include src/wave_link.cpp test/test_wave_passive.cpp -latomic -o /tmp/test_wave_passive
           timeout 15 python3 test/test_wave_passive.py /tmp/test_wave_passive
-          g++ -std=c++17 -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include -fsyntax-only test/wave_group_bench.cpp
+          g++ -std=c++17 -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include -fsyntax-only test/wave_group_bench.cpp test/wave_bench.cpp
       - name: Validate device profiles
         run: python3 scripts/test_fleet_setup.py
       - name: Verify VEYE and USB capture device isolation
