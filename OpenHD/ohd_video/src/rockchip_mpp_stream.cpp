@@ -1969,8 +1969,10 @@ class RockchipMppStream::Impl {
             first_encoded_output = Clock::now();
             pending_handoff_timestamp = *first_encoded_output;
           }
-          if (is_x21) {
-            // Read the DMA-backed bitstream in bulk before the Annex B scans.
+          if (is_x21 || zero3w_avc) {
+            // Scan cached bytes. Walking the MPP DMA mapping byte by byte
+            // costs several ms per AVC picture on the Zero 3W. Copy each
+            // available partition immediately, including early slices.
             tx_bitstream.assign(data, data + length);
             data = tx_bitstream.data();
           }

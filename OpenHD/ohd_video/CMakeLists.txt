@@ -70,6 +70,12 @@ list(APPEND sources
         librtp/src/rtp-h264-bitstream.c
 )
 
+# Shielded A/B fixture, independent of the installed camera and link services.
+if(TARGET OHDInterfaceLib AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(wave_mpp_replay EXCLUDE_FROM_ALL test/wave_mpp_replay.cpp)
+    target_link_libraries(wave_mpp_replay PRIVATE OHDInterfaceLib OHDVideoLib)
+endif()
+
 if(ENABLE_AIR)
     # Only if air support is enabled, link all the air-only related libraries and
     # build the part(s) required for air
@@ -175,6 +181,14 @@ if(ENABLE_AIR)
     elseif(ROCKCHIP_MPP_INCLUDE_DIR AND ROCKCHIP_MPP_LIBRARY)
         message(STATUS "Native Rockchip MPP encoder enabled")
         list(APPEND sources src/rockchip_mpp_stream.cpp)
+        if(TARGET wave_mpp_replay)
+            target_compile_definitions(wave_mpp_replay PRIVATE WAVE_MPP_CAPTURE)
+            target_include_directories(wave_mpp_replay PRIVATE ${ROCKCHIP_MPP_INCLUDE_DIR})
+            target_link_libraries(wave_mpp_replay PRIVATE ${ROCKCHIP_MPP_LIBRARY})
+        endif()
+        add_executable(wave_mpp_source EXCLUDE_FROM_ALL test/wave_mpp_source.cpp)
+        target_include_directories(wave_mpp_source PRIVATE ${ROCKCHIP_MPP_INCLUDE_DIR})
+        target_link_libraries(wave_mpp_source PRIVATE ${ROCKCHIP_MPP_LIBRARY})
         add_executable(test_mpp_slice_output EXCLUDE_FROM_ALL test/test_mpp_slice_output.cpp)
         target_include_directories(test_mpp_slice_output PRIVATE ${ROCKCHIP_MPP_INCLUDE_DIR})
         target_link_libraries(test_mpp_slice_output PRIVATE ${ROCKCHIP_MPP_LIBRARY})
