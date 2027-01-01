@@ -16,7 +16,7 @@ static uint64_t micros() {
       .count();
 }
 int main(int argc, char** argv) {
-  if (argc != 5) return 2;
+  if (argc != 5 && (argc != 7 || std::strcmp(argv[5], "--load-at"))) return 2;
   const bool air = std::string(argv[2]) == "air";
   const unsigned fixed = std::stoul(argv[3]), seconds = std::stoul(argv[4]);
   if (fixed > 50000 || !seconds || seconds > 120) return 2;
@@ -100,7 +100,24 @@ int main(int argc, char** argv) {
     frame.rtp_fragments.push_back(v);
     if (air && bursts)
       frame.rtp_fragments.push_back(std::make_shared<std::vector<uint8_t>>(*v));
-    uint64_t start = micros() + 400000, end = start + seconds * 1000000ULL;
+    uint64_t start = micros() + 400000;
+    if (argc == 7) {
+      // Session establishment includes durable storage and can take
+      // different amounts of time on each board. Align the load itself.
+      using namespace std::chrono;
+      const auto target = std::stoll(argv[6]);
+      const auto wall = duration_cast<microseconds>(
+                            system_clock::now().time_since_epoch())
+                            .count();
+      if (target <= wall / 1000000 || target > wall / 1000000 + 5) {
+        std::cerr << "Missed or invalid load barrier\n";
+        return 2;
+      }
+      start = micros() + (target * 1000000 - wall);
+      std::cout << "LOAD_AT target=" << target << " monotonic_us=" << start
+                << std::endl;
+    }
+    const uint64_t end = start + seconds * 1000000ULL;
     uint64_t next = start, mark = start + 1000000;
     unsigned last_rx = 0, last_tx = 0;
     while (next < end) {
