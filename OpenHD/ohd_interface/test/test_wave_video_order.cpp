@@ -3,7 +3,43 @@
 
 #include "wave_video_order.h"
 
+static void test_first_group() {
+  wave::VideoOrder order;
+  std::vector<unsigned> seen;
+  auto emit = [&](const uint8_t* d, unsigned) { seen.push_back(d[12]); };
+  auto push = [&](unsigned seq, uint8_t nal, unsigned ts = 1) {
+    uint8_t rtp[13] = {0x80};
+    rtp[4] = ts;
+    rtp[12] = nal;
+    order.push(seq, rtp, sizeof(rtp), 100, 16667000, emit);
+  };
+
+  push(1, 8);  // PPS before the first SPS
+  assert(seen.empty() && order.deadline() == 4000100);
+  push(0, 7);
+  assert((seen == std::vector<unsigned>{7, 8}));
+  assert(!order.deadline() && order.stats.late == 0);
+
+  order = {};
+  seen.clear();
+  push(1, 8);
+  order.expire(4000100, emit);
+  assert(seen.size() == 1 && order.stats.skipped == 1);
+  order = {};
+  seen.clear();
+  push(7, 1);
+  push(8, 2, 2);
+  assert((seen == std::vector<unsigned>{1, 2}));
+  assert(!order.deadline() && order.stats.boundary == 1);
+
+  order = {};
+  seen.clear();
+  push(8, 1);
+  assert(seen.size() == 1 && !order.deadline());
+}
+
 int main() {
+  test_first_group();
   wave::VideoOrder order;
   std::vector<unsigned> seen;
   auto emit = [&](const uint8_t* b, unsigned n) {

@@ -60,7 +60,11 @@ class VideoOrder {
             uint64_t expires, Emit emit) {
     ++stats.received;
     if (!started) {
-      next = end = seq;
+      // Wave numbers each video stream from zero. When the first FEC
+      // group arrives out of order, allow the normal gap window to
+      // recover the leading SPS/PPS. Joining later starts immediately.
+      const bool initial_group = seq < 8 && size >= 12 && data[0] >> 6 == 2;
+      next = end = initial_group ? 0 : seq;
       started = true;
     }
     expire(now, emit);
