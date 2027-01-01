@@ -36,13 +36,15 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y g++ libspdlog-dev libunwind-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+      - run: sudo apt-get update && sudo apt-get install -y g++ libunwind-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+      - name: Use the same spdlog headers as OpenHD
+        run: git submodule update --init --depth 1 OpenHD/ohd_common/lib/spdlog
       - name: Check passive startup and authenticated RX generation changes
         working-directory: OpenHD/ohd_interface
         run: |
-          g++ -std=c++17 -O2 -pthread -Iinc -I../ohd_common/inc src/wave_link.cpp test/test_wave_passive.cpp -lspdlog -lfmt -latomic -o /tmp/test_wave_passive
+          g++ -std=c++17 -O2 -pthread -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include src/wave_link.cpp test/test_wave_passive.cpp -latomic -o /tmp/test_wave_passive
           timeout 15 python3 test/test_wave_passive.py /tmp/test_wave_passive
-          g++ -std=c++17 -Iinc -I../ohd_common/inc -fsyntax-only test/wave_group_bench.cpp
+          g++ -std=c++17 -Iinc -I../ohd_common/inc -I../ohd_common/lib/spdlog/include -fsyntax-only test/wave_group_bench.cpp
       - name: Validate device profiles
         run: python3 scripts/test_fleet_setup.py
       - name: Verify VEYE and USB capture device isolation
