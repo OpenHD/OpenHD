@@ -40,15 +40,30 @@ Optional Pi 4 ZeroCD recovery: `openhd-zerocd-recovery.timer` runs
 
 ## OpenHD 4.0 Linux Wave profile
 
-Standard armhf and arm64 packages install both units and the Wave drop-in.
+The standard ARM64 Alpha package installs openhd.service and its Wave
+drop-in. It depends on openhd-wave and openhd-wave-group. The transport
+depends on the exact matching openhd-devourer version. Each daemon owns
+its own static unit in /lib/systemd/system. The armhf package continues
+to install both units itself.
 Set OPENHD_WAVE_ONLY=1 to select this package profile explicitly. It omits
 the Python Fleet setup, NPU and ZeroCD helpers. Build tooling and test
 fixtures can run on a separate machine. OPENHD_WAVE_ONLY=0 stages the units
 without enabling the drop-in for non-radio and vendor configurations.
-Neither profile includes the legacy broadcast library. Install compatible
-standalone executables in /usr/local/bin (devourerd with RAD1 and RDC1 support and
-openhd-wave with WAVE/2), the provider and a matching device certificate
-separately. The OpenHD package contains no provider or USB daemon binary.
+Neither profile includes the legacy broadcast library. On ARM64 install all four matching packages together with apt.
+Before updating, stop openhd.service. Preserve /var/lib/openhd-wave and
+the device certificate. Check systemctl cat for local overrides of either
+daemon from earlier manual installs. A local unit in /etc takes precedence.
+Never replace custom station settings with another station's profile.
+
+On a new installation prepare /etc/openhd/wave.conf (root, 0600) from
+/usr/share/openhd/wave/wave.conf.example. Set the role, the actual USB
+selector and the matching certificate path. Check channel, offset and
+power on each station. With no configuration the profile stays inactive.
+The sample uses MCS2, HT40, FEC 8+1 and one adapter. Set WAVE_RX only for
+a second receive adapter. The SmartLink ceiling is optional and Air-only.
+Start openhd.service after provisioning and check all three units with
+systemctl status. Do not enable the two static dependencies individually.
+The OpenHD package contains no provider or USB daemon binary.
 Use one transmitter and at most one extra receive-only adapter on Ground.
 The passive role requires a provider that authorizes passive reception.
 

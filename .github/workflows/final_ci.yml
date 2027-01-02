@@ -151,8 +151,17 @@ jobs:
           dpkg-deb -x "${package}" "${RUNNER_TEMP}/package-root"
           package_root="${RUNNER_TEMP}/package-root"
           openhd_binary="${package_root}/usr/local/bin/openhd"
-          test -f "${package_root}/etc/systemd/system/openhd-devourer.service"
-          test -f "${package_root}/etc/systemd/system/openhd-wave.service"
+          if [[ "${{ matrix.architecture }}" == arm64 ]]; then
+            test ! -e "${package_root}/etc/systemd/system/openhd-devourer.service"
+            test ! -e "${package_root}/etc/systemd/system/openhd-wave.service"
+            test -f "${package_root}/etc/systemd/system/openhd.service.d/40-wave.conf"
+            deps="$(dpkg-deb -f "$package" Depends)"
+            grep -Fq 'openhd-wave (' <<<"$deps"
+            grep -Fq 'openhd-wave-group (' <<<"$deps"
+          else
+            test -f "${package_root}/etc/systemd/system/openhd-devourer.service"
+            test -f "${package_root}/etc/systemd/system/openhd-wave.service"
+          fi
           readelf -d "${openhd_binary}" | tee openhd-needed.txt
           if grep -Ei 'wifibroadcast|libdevourer' openhd-needed.txt; then
             echo "Radio backends must run as separate services."
@@ -166,8 +175,8 @@ jobs:
             echo "Packaged OpenHD binary does not contain the Artosyn link backend."
             exit 1
           fi
-          if ! grep -a -q 'Devourer identified' "${openhd_binary}"; then
-            echo "Packaged OpenHD binary does not contain the Devourer radio backend."
+          if ! grep -aFq -- '--wave-profile' "${openhd_binary}"; then
+            echo "Packaged OpenHD binary does not contain the Wave service profile."
             exit 1
           fi
           artosyn_daemon="$(find "${package_root}/usr/local/bin" -maxdepth 1 -type f \

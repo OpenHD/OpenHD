@@ -3,7 +3,7 @@
 WAVE_ROLE=ground
 WAVE_PRIMARY=c812@1-1.3
 # Optional second receiver. Never transmits.
-WAVE_RX=0586:3428@1-1.4
+# WAVE_RX=0586:3428@1-1.4
 # Set the channel, offset (0=20 MHz, 1=above, 2=below) and power for your setup.
 WAVE_CHANNEL=149
 # Optional coordinated switching. Match on Air, controlling Ground and listeners.
@@ -14,13 +14,13 @@ WAVE_POWER_INDEX=10
 # Pair provider or a separately installed group provider on ALL stations.
 # Group certificates must match the configured role. Give each listener
 # its own passive certificate. Only the controlling station uses ground.
-# WAVE_PROVIDER=/usr/local/lib/openhd/plugins/libopenhd_wave_group.so
-WAVE_PROVIDER=/usr/local/lib/openhd/wave-provider.so
+WAVE_PROVIDER=/usr/local/lib/openhd/plugins/libopenhd_wave_group.so
+# WAVE_PROVIDER=/usr/local/lib/openhd/wave-provider.so
 OPENHD_PREMIUM_CERT=/etc/openhd/ground.ohdcert
-OPENHD_WAVE_MCS=5
+OPENHD_WAVE_MCS=2
 OPENHD_WAVE_FEC=1
 # Manual mode unless an Air ceiling is explicitly configured.
-# OPENHD_WAVE_MAX_KBITS=30000
+# OPENHD_WAVE_MAX_KBITS=12000
 # OPENHD_WAVE_LOSS_BP=100
 # Optional for shared hubs that lose the Ethernet adapter on USB reset.
 # DEVOURER_SKIP_RESET=1

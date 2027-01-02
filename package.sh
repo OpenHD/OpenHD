@@ -29,6 +29,7 @@ cd "${SCRIPT_DIR}"
 
 CUSTOM="${1:-}"
 PACKAGE_ARCH="${2:-}"
+if [[ "$PACKAGE_ARCH" == aarch64 ]]; then PACKAGE_ARCH=arm64; fi
 OS="${3:-}"
 TARGET_RELEASE="${4:-}"
 # Standard Linux radio images use Wave. Keep non-radio and vendor builds explicit.
@@ -44,6 +45,28 @@ PKGDIR="/out/openhd-installdir/"
 version_header="OpenHD/ohd_common/inc/openhd_global_constants.hpp"
 rc="$(awk '/RC_VERSION =/{gsub(/;/, "", $NF); print $NF}' "${version_header}")"
 VERSION="3.0-rc${rc}-$(date '+%Y%m%d%H%M')-$(git rev-parse --short HEAD)"
+
+split_wave_services() {
+  [[ "$OPENHD_WAVE_ONLY" == 1 && "$PACKAGE_ARCH" == arm64 ]]
+}
+
+if split_wave_services; then
+  VERSION="4.0.0~alpha1+$(git show -s --format=%ct HEAD).g$(git rev-parse --short=12 HEAD)"
+fi
+
+append_service_dependencies() {
+  local -n runtime_deps="$1"
+  if [[ "$OPENHD_WAVE_ONLY" == 1 ]]; then
+    runtime_deps+=(systemd)
+    if split_wave_services; then
+      # Wave itself pins devourerd to the matching build. The provider
+      # remains a separate binary package and owns no device certificates.
+      runtime_deps+=("openhd-wave (>= 0.1.0~alpha1)" "openhd-wave-group (>= 3.0.0)")
+    fi
+  else
+    runtime_deps+=(python3 python3-cryptography)
+  fi
+}
 
 join_by() {
   local IFS="$1"
@@ -320,7 +343,9 @@ create_package_directory() {
     fi
   fi
   # The Wave image starts the protected radio profile by default.
-  install -m 0644 systemd/openhd-{devourer,wave}.service "${PKGDIR}etc/systemd/system/"
+  if ! split_wave_services; then
+    install -m 0644 systemd/openhd-{devourer,wave}.service "${PKGDIR}etc/systemd/system/"
+  fi
   install -d "${PKGDIR}usr/share/openhd/wave"
   install -m 0644 systemd/{40-wave.conf,wave.conf.example} "${PKGDIR}usr/share/openhd/wave/"
   if [[ "$OPENHD_WAVE_ONLY" == 1 ]]; then
@@ -451,11 +476,7 @@ build_package() {
   local debian_arch=""
   local packages=(openssl wireguard-tools gstreamer1.0-libav gstreamer1.0-plugins-ugly libncurses6 libncursesw6 libtinfo6 ncurses-base)
 
-  if [[ "$OPENHD_WAVE_ONLY" == 1 ]]; then
-    packages+=(systemd)
-  else
-    packages+=(python3 python3-cryptography)
-  fi
+  append_service_dependencies packages
   package_name="$(resolve_package_name "${PACKAGE_ARCH}" "${CUSTOM}")"
   debian_arch="$(normalize_debian_arch "${PACKAGE_ARCH}")"
   if [[ "${CUSTOM}" == "standard" ]]; then
