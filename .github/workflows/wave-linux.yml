@@ -18,6 +18,8 @@ on:
       - OpenHD/ohd_interface/inc/ohd_interface.h
       - OpenHD/ohd_interface/src/ohd_interface.cpp
       - OpenHD/ohd_common/inc/wave*
+      - OpenHD/ohd_common/src/openhd_plugin_manager.cpp
+      - OpenHD/ohd_common/test/test_openhd_plugin.cpp
       - .github/workflows/wave-linux.yml
   pull_request:
     branches: [openhd-4.0]
@@ -51,6 +53,16 @@ jobs:
           for test in "${tests[@]}"; do
             timeout 30 "build/ohd_interface/$test"
           done
+      - name: Ensure only Wave loads the configured and packaged providers
+        run: |
+          cmake --build build --parallel 3 --target test_openhd_plugin
+          plugins=$(mktemp -d)
+          echo '__attribute__((constructor)) void loaded() { __builtin_trap(); }' |
+            cc -x c -fPIC -shared -o "$plugins/libopenhd_wave_group.so" -
+          cp "$plugins/libopenhd_wave_group.so" "$plugins/custom.so"
+          ln -s custom.so "$plugins/alias.so"
+          OPENHD_PLUGIN_PATH="$plugins" WAVE_PROVIDER="$plugins/custom.so" \
+            build/ohd_common/test_openhd_plugin --providers-only
       - name: Link OpenHD without a driver checkout
         run: cmake --build build --parallel 3 --target openhd wave_closed_loop
       - name: Check executable and linker inputs

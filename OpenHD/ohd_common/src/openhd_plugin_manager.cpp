@@ -120,7 +120,17 @@ std::size_t PluginManager::load_plugins(
   }
   std::sort(candidates.begin(), candidates.end());
 
+  const auto* wave_provider = std::getenv("WAVE_PROVIDER");
   for (const auto& path : candidates) {
+    // Wave owns both the installed group provider and a configured
+    // replacement. Never run their library constructors in OpenHD.
+    std::error_code ec;
+    if (path.filename() == "libopenhd_wave_group.so" ||
+        (wave_provider && *wave_provider &&
+         std::filesystem::equivalent(path, wave_provider, ec))) {
+      logger->debug("Leaving provider {} for Wave", path.string());
+      continue;
+    }
     void* library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) {
       logger->error("Cannot load plugin {}: {}", path.string(), dlerror());
@@ -132,10 +142,13 @@ std::size_t PluginManager::load_plugins(
         dlsym(library, OPENHD_PLUGIN_ENTRYPOINT));
     const char* symbol_error = dlerror();
     if (symbol_error || !get_descriptor) {
+      // A subsequent dlsym can invalidate the previous dlerror pointer.
+      const std::string reason = symbol_error ? symbol_error : "unknown error";
       // Crypto providers share the plugin directory but have a dedicated ABI
       // and are consumed directly by Wave's packet hot path.
       dlerror();
-      if (dlsym(library, "openhd_crypto_get_provider") != nullptr) {
+      if (dlsym(library, "openhd_crypto_get_provider") != nullptr ||
+          dlsym(library, "openhd_wave_provider") != nullptr) {
         logger->debug("Leaving crypto provider {} for Wave",
                       path.string());
         dlclose(library);
@@ -143,7 +156,7 @@ std::size_t PluginManager::load_plugins(
       }
       logger->error("Ignoring plugin {}: missing {} ({})", path.string(),
                     OPENHD_PLUGIN_ENTRYPOINT,
-                    symbol_error ? symbol_error : "unknown error");
+                    reason);
       dlclose(library);
       continue;
     }
