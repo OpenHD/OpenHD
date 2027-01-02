@@ -3,12 +3,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 
 #include "openhd_link.hpp"
 #include "wave_controls.h"
+#include "wave_handoff.h"
 #include "wave_video_order.h"
 
 class WaveLink final : public OHDLink {
@@ -59,6 +61,8 @@ class WaveLink final : public OHDLink {
   bool submit(unsigned stream, const std::vector<uint8_t>& data,
               uint8_t priority = 0);
   void drain(unsigned stream);
+  void emit_video(unsigned cam, const uint8_t* payload, unsigned size);
+  std::unique_ptr<std::array<wave::Handoff, 6>> handoff;
   std::array<wave::VideoOrder, 2> order;
   void run();
   void cleanup();

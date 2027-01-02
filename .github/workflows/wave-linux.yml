@@ -48,7 +48,7 @@ jobs:
           cmake -S OpenHD -B build -G Ninja -DENABLE_AIR=ON -DCMAKE_BUILD_TYPE=Release
       - name: Exercise local Wave policies
         run: |
-          tests=(test_wave_settings test_wave_profile test_wave_channel test_wave_smartlink test_wave_video_order)
+          tests=(test_wave_settings test_wave_profile test_wave_channel test_wave_smartlink test_wave_video_order test_wave_handoff)
           cmake --build build --parallel 3 --target "${tests[@]}"
           for test in "${tests[@]}"; do
             timeout 30 "build/ohd_interface/$test"

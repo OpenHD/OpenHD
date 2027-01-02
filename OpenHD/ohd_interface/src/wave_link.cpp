@@ -94,6 +94,8 @@ void read_video_stats(int socket, uint64_t generation, uint32_t rejected) {
 }  // namespace
 WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
   try {
+    if (option("OPENHD_WAVE_HANDOFF", 0) == 1)
+      handoff = std::make_unique<std::array<wave::Handoff, 6>>();
     const char* role = std::getenv("WAVE_ROLE");
     passive = !air && role && !std::strcmp(role, "passive");
     const wave::Radio manual = {option("OPENHD_WAVE_MCS", 5),
@@ -214,6 +216,8 @@ void WaveLink::cleanup() {
 }
 WaveLink::~WaveLink() {
   cleanup();
+  if (handoff)
+    for (unsigned i = 0; i < handoff->size(); ++i) (*handoff)[i].report(i);
   if (!air) {
     for (unsigned i = 0; i < order.size(); ++i) {
       const auto& s = order[i].stats;
@@ -341,6 +345,16 @@ void WaveLink::on_update(std::function<void(const uint8_t*, size_t)> cb) {
   std::lock_guard<std::mutex> lock(update_lock);
   update = std::move(cb);
 }
+void WaveLink::emit_video(unsigned cam, const uint8_t* payload, unsigned size) {
+  rx_markers[cam] += size >= 12 && (payload[1] & 128);
+  const auto start = handoff ? clock_ns() : 0;
+  on_receive_video_data(cam, payload, size);
+  if (handoff) {
+    // Buffered packets can differ from the slot that triggered the flush.
+    const auto rtp = size >= 12 ? (payload[2] << 8) | payload[3] : 0;
+    (*handoff)[1 + 2 * cam].emitted(start, clock_ns(), rtp);
+  }
+}
 void WaveLink::drain(unsigned s) {
   unsigned r = 2 * s + 1;
   auto t = __atomic_load_n(counter(r, true), __ATOMIC_RELAXED);
@@ -356,6 +370,7 @@ void WaveLink::drain(unsigned s) {
     t = cutoff;
     __atomic_store_n(counter(r, true), t, __ATOMIC_RELEASE);
     remote_marks[s] = current;
+    if (handoff) (*handoff)[s].reset_epoch();
     if (s == 1 || s == 3) order[s / 2].reset_session();
     if (s == 0) {
       for (auto& r : refresh) r.store(0);
@@ -373,28 +388,35 @@ void WaveLink::drain(unsigned s) {
     auto len = get<uint32_t>(b);
     require(len > 0 && len <= capacity);
     auto data = b + 40;
-    if (clock_ns() >= get<uint64_t>(b + 16)) {
+    const auto now = clock_ns();
+    const auto deadline = get<uint64_t>(b + 16);
+    const auto seq = get<uint32_t>(b + 4);
+    if (handoff)
+      (*handoff)[s].read(get<uint64_t>(b + 8), now, deadline, seq, h - t);
+    if (now >= deadline) {
       ++rejected;
-    } else if (s == 0 || s == 2)
-      on_receive_telemetry_data(
-          std::make_shared<std::vector<uint8_t>>(data, data + len));
-    else if (s == 1 || s == 3) {
+    } else if (s == 1 || s == 3) {
       const auto cam = s / 2;
-      order[cam].push(get<uint32_t>(b + 4), data, len, clock_ns(),
-                      get<uint64_t>(b + 16),
+      order[cam].push(seq, data, len, now, deadline,
                       [&](const uint8_t* payload, unsigned size) {
-                        rx_markers[cam] += size >= 12 && (payload[1] & 128);
-                        on_receive_video_data(cam, payload, size);
+                        emit_video(cam, payload, size);
                       });
-    } else if (s == 4)
-      on_receive_audio_data(data, len);
-    else {
-      std::function<void(const uint8_t*, size_t)> cb;
-      {
-        std::lock_guard<std::mutex> lock(update_lock);
-        cb = update;
+    } else {
+      const auto start = handoff ? clock_ns() : 0;
+      if (s == 0 || s == 2) {
+        on_receive_telemetry_data(
+            std::make_shared<std::vector<uint8_t>>(data, data + len));
+      } else if (s == 4) {
+        on_receive_audio_data(data, len);
+      } else {
+        std::function<void(const uint8_t*, size_t)> cb;
+        {
+          std::lock_guard<std::mutex> lock(update_lock);
+          cb = update;
+        }
+        if (cb) cb(data, len);
       }
-      if (cb) cb(data, len);
+      if (handoff) (*handoff)[s].emitted(start, clock_ns(), seq);
     }
     __atomic_store_n(counter(r, true), ++t, __ATOMIC_RELEASE);
   }
@@ -656,8 +678,7 @@ void WaveLink::run() {
           }
           const auto now = clock_ns();
           order[cam].expire(now, [&](const uint8_t* payload, unsigned size) {
-            rx_markers[cam] += size >= 12 && (payload[1] & 128);
-            on_receive_video_data(cam, payload, size);
+            emit_video(cam, payload, size);
           });
           if (auto due = order[cam].deadline()) {
             auto ms = int((due - now + 999999) / 1000000);
