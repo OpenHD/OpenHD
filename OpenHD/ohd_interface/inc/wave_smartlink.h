@@ -316,4 +316,25 @@ class SmartLink {
   LossWindow loss_;
   uint32_t profile_, floor_, rate_, cap_, last_{}, clean_{};
 };
+
+// Report counters and radio capacity belong to the authenticated controller.
+// An ordinary duplicate or a smaller serial never starts a new session.
+struct PeerFeedback {
+  uint64_t generation;
+  std::array<SmartLink, 2> loops;
+  Adaptation adaptive;
+  RadioBudget radio_budget{};
+  std::array<Activity, 2> activity{};
+
+  PeerFeedback(uint64_t epoch, const SmartLink& initial, Radio manual,
+               unsigned tolerance)
+      : generation(epoch), loops{initial, initial}, adaptive(manual, tolerance) {}
+
+  bool synchronize(uint64_t epoch, const SmartLink& initial, Radio manual,
+                   unsigned tolerance) {
+    if (generation == epoch) return false;
+    *this = PeerFeedback(epoch, initial, manual, tolerance);
+    return true;
+  }
+};
 }  // namespace wave

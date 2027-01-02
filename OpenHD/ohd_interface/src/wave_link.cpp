@@ -174,7 +174,7 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
       uint8_t query[8] = {'L', 'I', 'N',           'K',
                           '/', '2', manual.code(), uint8_t(manual.parity)};
       require(send(control, query, 8, MSG_NOSIGNAL) == 8);
-      read_reports();
+      read_reports(media_generation.load());
     }
     if (air) {
       require(capacity >= 564);
@@ -347,8 +347,8 @@ void WaveLink::drain(unsigned s) {
       {
         std::lock_guard<std::mutex> guard(report_lock);
         reports = {};
+        media_generation.fetch_add(1);
       }
-      media_generation.fetch_add(1);
     }
   }
   if (s == 0 && h != t) t = h - 1;
@@ -388,33 +388,42 @@ std::array<wave::Measurement, 2> WaveLink::measurements() const {
   std::lock_guard<std::mutex> guard(report_lock);
   return active ? reports : std::array<wave::Measurement, 2>{};
 }
-void WaveLink::read_reports() {
+void WaveLink::read_reports(uint64_t query_peer) {
   uint8_t bytes[80];
   require(recv(control, bytes, sizeof bytes, MSG_TRUNC) == sizeof bytes &&
           !memcmp(bytes, "WLINK/2", 8) &&
           get<uint64_t>(bytes + 8) == generation);
-  has_radio = bytes[78] == 1;
-  if (has_radio) {
+  // A reply already in flight at peer replacement belongs to the old
+  // report sequence. Consume the socket packet without publishing it.
+  if (query_peer != media_generation.load()) return;
+  const bool radio = bytes[78] == 1;
+  if (radio)
     require(bytes[76] >= 1 && bytes[76] <= 12 && (bytes[77] & 127) <= 2);
-    controls->applied = get<uint16_t>(bytes + 76);
-  }
-  auto at = get<uint64_t>(bytes + 16);
+  const auto at = get<uint64_t>(bytes + 16);
   require(at <= clock_ns() / 1000);
-  std::lock_guard<std::mutex> guard(report_lock);
-  for (unsigned i = 0; i < reports.size(); ++i) {
-    if (has_radio && (requested.load() & 0x8000) && (bytes[79] & (1u << i)))
-      refresh[i] = at * 1000 + 500000000;
+  std::array<wave::Measurement, 2> next{};
+  for (unsigned i = 0; i < next.size(); ++i) {
     auto b = bytes + 24 + i * 24;
     auto age = get<uint32_t>(b + 20);
     require(age <= at && get<uint32_t>(b + 16) <= get<uint32_t>(b + 12));
-    reports[i] = {get<uint32_t>(b),
-                  get<uint32_t>(b + 4),
-                  get<uint32_t>(b + 8),
-                  get<uint32_t>(b + 12),
-                  get<uint32_t>(b + 16),
-                  at - age,
-                  get<int8_t>(bytes + 72 + 2 * i),
-                  get<int8_t>(bytes + 73 + 2 * i)};
+    next[i] = {get<uint32_t>(b),
+               get<uint32_t>(b + 4),
+               get<uint32_t>(b + 8),
+               get<uint32_t>(b + 12),
+               get<uint32_t>(b + 16),
+               at - age,
+               get<int8_t>(bytes + 72 + 2 * i),
+               get<int8_t>(bytes + 73 + 2 * i)};
+  }
+  {
+    std::lock_guard<std::mutex> guard(report_lock);
+    reports = next;
+    controls->applied = radio ? get<uint16_t>(bytes + 76) : 0;
+    has_radio = radio;
+  }
+  if (radio && (requested.load() & 0x8000)) {
+    for (unsigned i = 0; i < next.size(); ++i)
+      if (bytes[79] & (1u << i)) refresh[i] = at * 1000 + 500000000;
   }
   if (has_radio) {
     // Report the applied profile, never a pending controller request.
@@ -446,13 +455,14 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
                             enabled = std::move(enabled),
                             recommend = std::move(recommend)]() mutable {
     auto manual = controls->manual();
-    std::array<wave::SmartLink, 2> loops{initial, initial};
+    wave::PeerFeedback peer(media_generation.load(), initial, manual, tolerance);
+    auto& loops = peer.loops;
+    auto& adaptive = peer.adaptive;
+    auto& radio_budget = peer.radio_budget;
+    auto& activity = peer.activity;
     wave::PictureBudget picture_budget;
-    wave::RadioBudget radio_budget;
     std::array<uint64_t, 2> sequence{}, full{}, idr{};
     wave::LocalBudget local;
-    std::array<wave::Activity, 2> activity{};
-    wave::Adaptation adaptive(manual, tolerance);
     uint32_t previous = wave::SmartLink::startup(minimum, maximum);
     bool previously_active = false;
     while (active) {
@@ -486,12 +496,10 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         }
         requested = manual.request();
         for (auto& pending : refresh) pending = 0;
-        adaptive = wave::Adaptation(manual, tolerance);
-        loops = {initial, initial};
-        activity = {};
+        peer = wave::PeerFeedback(media_generation.load(), initial, manual,
+                                  tolerance);
         local = {};
         picture_budget = {};
-        radio_budget = {};
         for (unsigned i = 0; i < 2; ++i) {
           std::lock_guard<std::mutex> guard(locks[1 + 2 * i]);
           sequence[i] = sequences[1 + 2 * i];
@@ -503,9 +511,23 @@ void WaveLink::start_smartlink(uint32_t minimum, uint32_t maximum,
         continue;
       }
       previously_active = true;
-      auto r = measurements();
-      const bool radio = has_radio.load();
-      const auto applied = controls->applied.load();
+      // Never pair a LINK/2 acknowledgement with a different snapshot.
+      std::array<wave::Measurement, 2> r;
+      bool radio;
+      uint16_t applied;
+      uint64_t epoch;
+      {
+        std::lock_guard<std::mutex> guard(report_lock);
+        if (!active) break;
+        r = reports;
+        radio = has_radio.load();
+        applied = controls->applied.load();
+        epoch = media_generation.load();
+      }
+      if (peer.synchronize(epoch, initial, manual, tolerance)) {
+        previous = std::min(previous, wave::SmartLink::startup(minimum, maximum));
+        for (auto& loop : loops) loop.limit_rate(previous);
+      }
       const auto target = adaptive.current();
       auto now = clock_ns() / 1000;
       bool sample = false;
@@ -576,6 +598,7 @@ void WaveLink::run() {
     bool pending = false, stats = false;
     const bool diagnostics =
         air && has_radio && option("OPENHD_WAVE_RUNTIME", 0) == 1;
+    uint64_t query_peer = 0;
     uint64_t next_stats = 0;
     bool discover = !air && std::getenv("WAVE_ROLE");
     bool cards = false;
@@ -593,6 +616,7 @@ void WaveLink::run() {
           const int length = air && !stats ? 8 : 7;
           if (stats) memcpy(query, "STATS/2", 7);
           if (!air) memcpy(query, discover ? "CARDS/1" : "CARDS/2", 7);
+          query_peer = media_generation.load();
           auto n = send(control, query, length, MSG_NOSIGNAL | MSG_DONTWAIT);
           if (n == length)
             pending = true;
@@ -638,7 +662,7 @@ void WaveLink::run() {
         if (stats) {
           read_video_stats(control, generation, rejected.load());
         } else if (air) {
-          read_reports();
+          read_reports(query_peer);
         } else {
           uint8_t bytes[528]{};
           auto size = recv(control, bytes, sizeof bytes, MSG_TRUNC);

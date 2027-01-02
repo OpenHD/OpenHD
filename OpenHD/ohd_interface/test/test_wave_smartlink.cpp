@@ -150,6 +150,64 @@ int main() {
   Consumer control{
       10, Transport::Wave, Priority::Essential, Control::Fixed, true, true,
       150};
+  // Queue and RC reservations must survive a failed HT40 switch. The
+  // second camera cannot borrow a higher ceiling from an unconfirmed ACK.
+  {
+    auto primary = camera;
+    auto secondary = camera;
+    primary.weight = 70;
+    secondary.id = 1;
+    secondary.weight = 30;
+    Allocator pair;
+    wave::RadioBudget link;
+    wave::Measurement fresh{9000, 9, 200000, 200, 0, 1000000, -40, 32};
+    const uint16_t narrow = wave::Radio{2, 20, 1}.request() | 0x8000;
+    link.observe(fresh, typical, narrow, 1000000);
+    assert(link.limit(typical, narrow) == 13200);
+    assert(link.limit(typical, ack) == 13200);
+    link.observe(fresh, typical, ack, 1000000);
+    assert(link.limit(typical, ack) == 20600);
+    auto allocate = [&](uint16_t applied, int demand, int time) {
+      auto rc = control;
+      rc.measured_kbits = demand;
+      return pair.calculate(Transport::Wave, link.limit(typical, applied),
+                            true, {primary, secondary, rc}, time);
+    };
+    const auto wide = allocate(ack, 150, 1000);
+    const auto failed = allocate(narrow, 600, 1100);
+    assert(wide.capacity_kbits == 20600 && failed.capacity_kbits == 13200);
+    assert(failed.priority_kbits == 750 && !failed.overcommitted);
+    assert(failed.streams[0].percent == 70 && failed.streams[1].percent == 30);
+    for (unsigned i = 0; i < 2; ++i)
+      assert(failed.streams[i].kbits < wide.streams[i].kbits);
+    assert(failed.streams[0].kbits + failed.streams[1].kbits <= failed.pool_kbits);
+  }
+
+  // A ground restart can bring both report IDs back to one. Lower IDs
+  // within the same authenticated session must still be ignored.
+  {
+    wave::SmartLink initial(3, 1000, 13000, 40000);
+    wave::PeerFeedback peer(7, initial, manual, 100);
+    wave::Measurement old{9000, 3, 200000, 200, 0, 1000000, -40, 32};
+    wave::Measurement loss{1, 3, 200000, 200, 40, 2000000, -40, 32};
+    for (auto& loop : peer.loops) {
+      assert(loop.update(old, 1000000) == 13000);
+      assert(loop.update(loss, 2000000) == 13000);
+    }
+    peer.adaptive.update(old, 1000000, false);
+    peer.radio_budget.observe(report, typical, ack, 1000000);
+    assert(peer.radio_budget.limit(typical, ack) == 20600);
+    assert(!peer.synchronize(7, initial, manual, 100));
+    assert(peer.loops[0].update(loss, 2000000) == 13000);
+    assert(peer.synchronize(8, initial, manual, 100));
+    assert(peer.radio_budget.limit(typical, ack) == 13200);
+    assert(peer.adaptive.update(loss, 2000000, false).parity == 2);
+    for (auto& loop : peer.loops) {
+      assert(loop.update(loss, 2000000) == 10400);
+      assert(loop.update(loss, 2000001) == 10400);
+    }
+  }
+
   unsigned budget = 0;
   int encoder = 0;
   for (unsigned i = 1; i <= 60; ++i) {

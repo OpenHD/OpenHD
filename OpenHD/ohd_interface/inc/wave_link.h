@@ -49,7 +49,7 @@ class WaveLink final : public OHDLink {
   std::atomic<bool> has_radio{false};
   mutable std::mutex report_lock;
   std::array<wave::Measurement, 2> reports{};
-  void read_reports();
+  void read_reports(uint64_t query_peer);
   bool submit(unsigned stream, const std::vector<uint8_t>& data,
               uint8_t priority = 0);
   void drain(unsigned stream);
