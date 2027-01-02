@@ -170,7 +170,7 @@ class Adaptation {
   Radio limit_, current_;
   LossWindow loss_;
   uint32_t last_ = 0;
-  unsigned good_ = 0, weak_ = 0;
+  unsigned good_ = 0, weak_ = 0, evidence_ = 0;
 
  public:
   explicit Adaptation(Radio ceiling, unsigned tolerance = 100)
@@ -184,30 +184,32 @@ class Adaptation {
     limit_ = limit;
     current_.mcs = std::min(current_.mcs, limit.mcs);
     loss_ = LossWindow(tolerance);
-    good_ = weak_ = 0;
+    good_ = weak_ = evidence_ = 0;
   }
   Radio current() const { return current_; }
   Radio update(const Measurement& m, uint64_t now, bool outage) {
     if (outage) {
       current_ = {0, 20, 2};
       loss_.reset();
-      good_ = weak_ = 0;
+      good_ = weak_ = evidence_ = 0;
       return current_;
     }
-    if (!m.fresh(now) || m.serial <= last_ || !m.expected) return current_;
+    if (!m.fresh(now) || m.serial <= last_ || !m.expected ||
+        !m.window_us || m.window_us > 600000 || m.missing > m.expected ||
+        m.profile != current_.code())
+      return current_;
     if (m.serial != last_ + 1) {
-      good_ = weak_ = 0;
+      good_ = weak_ = evidence_ = 0;
       loss_.reset();
     }
     last_ = m.serial;
-    if (m.profile != current_.code()) return current_;
     bool signal = m.rssi != -128 && m.snr != -128;
     const bool poor =
         signal && (m.snr < 8 + int(current_.mcs) * 2 || m.rssi < -82);
     const auto loss = loss_.add(m);
     const auto before = current_.code();
     if (loss == LossWindow::severe || poor) {
-      good_ = 0;
+      good_ = evidence_ = 0;
       current_.parity = 2;
       if (++weak_ >= 2) {
         if (current_.mcs > 0)
@@ -221,19 +223,20 @@ class Adaptation {
       if (loss == LossWindow::tolerated) current_.parity = 1;
       if (loss >= LossWindow::hold) {
         current_.parity = 1;
-        good_ = 0;
-      } else if (signal && m.expected >= 10 &&
+        good_ = evidence_ = 0;
+      } else if (signal &&
                  m.snr >= 15 + int(current_.mcs) * 2 && m.rssi >= -75) {
-        if (++good_ >= 4) {
+        evidence_ += std::min(10u - evidence_, m.expected);
+        if (++good_ >= 4 && evidence_ == 10) {
           current_.parity = loss == LossWindow::clean ? 0 : 1;
           if (current_.width < limit_.width)
             current_.width = 40;
           else if (current_.mcs < limit_.mcs)
             ++current_.mcs;
-          good_ = 0;
+          good_ = evidence_ = 0;
         }
       } else
-        good_ = 0;
+        good_ = evidence_ = 0;
     }
     if (before != current_.code()) loss_.reset();
     return current_;
@@ -265,7 +268,7 @@ class SmartLink {
     cap_ = maximum;
     rate_ = std::min(rate_, cap_);
     loss_ = LossWindow(tolerance);
-    clean_ = 0;
+    clean_ = evidence_ = 0;
   }
   void limit_rate(uint32_t ceiling) {
     rate_ = std::min(rate_, std::max(floor_, ceiling));
@@ -274,37 +277,47 @@ class SmartLink {
     if (profile != profile_) {
       profile_ = profile;
       loss_.reset();
-      clean_ = 0;
+      clean_ = evidence_ = 0;
     }
   }
   uint32_t update(const Measurement& m, uint64_t now) {
     if (!m.fresh(now) || m.profile != profile_ || !m.serial ||
         m.missing > m.expected || !m.window_us || m.window_us > 600000) {
-      clean_ = 0;
+      clean_ = evidence_ = 0;
       loss_.reset();
+      recovering_ = true;
       return rate_ = floor_;
     }
     if (m.serial <= last_) return rate_;
     if (m.serial != last_ + 1) {
-      clean_ = 0;
+      clean_ = evidence_ = 0;
       loss_.reset();
     }
     last_ = m.serial;
-    const bool fast = cap_ >= 26000 && (m.expected >= 100 || rate_ < 10000);
-    const auto loss = m.expected >= 10 ? loss_.add(m) : LossWindow::hold;
-    if (m.expected < 10) {
+    // After an outage the secondary stream may have only 2-4 packets
+    // per report. Require ten actual packets across consecutive good
+    // windows, otherwise both cameras can be pinned to the floor forever.
+    if (rate_ >= std::min(4700u, startup(floor_, cap_))) recovering_ = false;
+    const bool fast = recovering_ ||
+                      (cap_ >= 26000 && (m.expected >= 100 || rate_ < 10000));
+    if (!m.expected) {
       loss_.reset();
-      clean_ = 0;
-    } else if (loss == LossWindow::severe) {
-      clean_ = 0;
+      clean_ = evidence_ = 0;
+      return rate_;
+    }
+    const auto loss = loss_.add(m);
+    if (loss == LossWindow::severe) {
+      clean_ = evidence_ = 0;
       rate_ = std::max(floor_, rate_ - std::max(1u, rate_ / 5));
     } else if (loss == LossWindow::reduce) {
-      clean_ = 0;
+      clean_ = evidence_ = 0;
       rate_ = std::max(floor_, rate_ - std::max(1u, rate_ / 20));
     } else if (loss == LossWindow::hold) {
-      clean_ = 0;
-    } else if (++clean_ >= (fast ? 3u : 5u)) {
-      clean_ = 0;
+      clean_ = evidence_ = 0;
+    } else {
+      evidence_ += std::min(10u - evidence_, m.expected);
+      if (++clean_ < (fast ? 3u : 5u) || evidence_ < 10) return rate_;
+      clean_ = evidence_ = 0;
       // Grow quickly with ample samples, then probe in smaller steps.
       const unsigned divisor = fast ? (rate_ < 32000 ? 5 : 10) : 20;
       rate_ += std::min(cap_ - rate_, std::max(1u, rate_ / divisor));
@@ -314,7 +327,8 @@ class SmartLink {
 
  private:
   LossWindow loss_;
-  uint32_t profile_, floor_, rate_, cap_, last_{}, clean_{};
+  bool recovering_ = false;
+  uint32_t profile_, floor_, rate_, cap_, last_{}, clean_{}, evidence_{};
 };
 
 // Report counters and radio capacity belong to the authenticated controller.

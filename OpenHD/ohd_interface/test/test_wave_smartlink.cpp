@@ -110,6 +110,40 @@ int main() {
   assert(adaptive.current().code() == 11 && adaptive.current().parity == 2);
   assert(adaptive.update(sample, 1700000, true).code() == 1);
   assert(manual.request() == 12);
+  // The secondary camera can send fewer than ten packets per window
+  // indefinitely at the outage floor. Count each report only once.
+  {
+    wave::SmartLink sparse(1, 1000, 8000, 15000);
+    wave::Adaptation radio(typical);
+    assert(sparse.update({}, 1000000) == 1000);
+    assert(radio.update({}, 1000000, true).code() == 1);
+    wave::Measurement small{0, 1, 200000, 3, 0, 1000000, -42, 30};
+    auto old = small;
+    old.profile = 9;
+    old.serial = 40;
+    assert(radio.update(old, 1000000, false).code() == 1);
+    for (unsigned i = 1; i <= 4; ++i) {
+      small.serial = i;
+      small.received_us += 200000;
+      for (int copy = 0; copy < 2; ++copy) {
+        assert(sparse.update(small, small.received_us) ==
+               (i < 4 ? 1000 : 1200));
+        assert(radio.update(small, small.received_us, false).code() ==
+               (i < 4 ? 1 : 7));
+      }
+    }
+    small.missing = 1;
+    ++small.serial;
+    assert(sparse.update(small, small.received_us) == 1000);
+    small.missing = 0;
+    for (unsigned id : {6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}) {
+      small.serial = id;
+      small.expected = id == 13 ? 0 : 3;
+      if (id == 17) sparse.confirm(small.profile = 7);
+      assert(sparse.update(small, small.received_us) ==
+             (id == 20 ? 1200 : 1000));
+    }
+  }
   BudgetRouter router;
   assert(transport_for("WAVE") == Transport::Wave);
   router.routed(Transport::Wave, true);
