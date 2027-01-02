@@ -1,12 +1,17 @@
 #!/bin/bash
-# Native Debian 12 lab package for a Rockchip Air or Ground station.
+# Native Debian 11/12 lab package for a Rockchip Air or Ground station.
 # The separate USB, transport and license packages are never copied here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 test "$(dpkg --print-architecture)" = arm64
-grep -qx 'VERSION_CODENAME=bookworm' /etc/os-release
+. /etc/os-release
+case "$ID:$VERSION_CODENAME" in
+  debian:bullseye|debian:bookworm) ;;
+  *) exit 2 ;;
+esac
 export OPENHD_WAVE_ONLY=1
-source ./package.sh standard arm64 debian bookworm
+source ./package.sh standard arm64 debian "$VERSION_CODENAME"
+VERSION+=".deb$VERSION_ID"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 PKGDIR="$work/root/"

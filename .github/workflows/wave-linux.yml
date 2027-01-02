@@ -80,12 +80,26 @@ jobs:
 
   rockchip-package:
     runs-on: ubuntu-24.04-arm
-    container: debian:bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: bookworm
+            image: debian:bookworm
+          - distro: bullseye
+            image: buildpack-deps:bullseye-scm
+    container: ${{ matrix.image }}
     timeout-minutes: 30
     steps:
       - name: Install native Debian build dependencies
         run: |
-          apt-get update -qq
+          if [ "${{ matrix.distro }}" = bullseye ]; then
+            printf '%s\n' \
+              'deb https://archive.debian.org/debian bullseye main' \
+              'deb https://archive.debian.org/debian-security bullseye-security main' \
+              > /etc/apt/sources.list
+          fi
+          apt-get -o Acquire::Retries=3 update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git curl patch build-essential cmake ninja-build python3 pkg-config \
             libpoco-dev libncurses-dev libsdl2-dev librtlsdr-dev libusb-1.0-0-dev \
@@ -101,7 +115,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
-          name: openhd-wave-rockchip-bookworm-arm64
+          name: openhd-wave-rockchip-${{ matrix.distro }}-arm64
           path: openhd_*_arm64.deb*
           if-no-files-found: error
           retention-days: 14
