@@ -621,8 +621,13 @@ int main(int argc, char *argv[]) {
       openhd::ui::update_ncurses();
       dashboard_action = openhd::ui::take_dashboard_action();
       if (dashboard_action != openhd::ui::DashboardAction::None) break;
-      std::this_thread::sleep_for(openhd::ui::ncurses_active()
-          ? std::chrono::milliseconds(100) : std::chrono::milliseconds(2000));
+      const auto interval = openhd::ui::ncurses_active()
+          ? std::chrono::milliseconds(100) : std::chrono::milliseconds(2000);
+      if (ohdInterface) {
+        ohdInterface->wait_for_wave_disconnect(interval);
+      } else {
+        std::this_thread::sleep_for(interval);
+      }
       if (options.run_time_seconds >= 1) {
         if (std::chrono::steady_clock::now() - run_time_begin >=
             std::chrono::seconds(options.run_time_seconds)) {

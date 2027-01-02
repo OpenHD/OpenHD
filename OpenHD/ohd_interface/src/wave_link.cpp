@@ -187,8 +187,23 @@ WaveLink::WaveLink(const std::string& name, bool is_air) : air(is_air) {
     throw;
   }
 }
+// Do not wake the supervisor for packets, remote silence or passive join.
+// Only a local IPC failure invalidates the shared rings.
+bool WaveLink::wait_for_disconnect(std::chrono::milliseconds timeout) const {
+  std::unique_lock<std::mutex> guard(disconnect_mutex);
+  return disconnected.wait_for(guard, timeout, [this] { return !session_active(); });
+}
+
+void WaveLink::mark_disconnected() {
+  {
+    std::lock_guard<std::mutex> guard(disconnect_mutex);
+    active = false;
+  }
+  disconnected.notify_all();
+}
+
 void WaveLink::cleanup() {
-  active = false;
+  mark_disconnected();
   if (control >= 0) shutdown(control, SHUT_RDWR);
   if (controller.joinable()) controller.join();
   if (worker.joinable()) worker.join();
@@ -288,7 +303,7 @@ bool WaveLink::submit(unsigned s, const std::vector<uint8_t>& data,
   memcpy(b + 40, data.data(), data.size());
   __atomic_store_n(counter(r, false), h + 1, __ATOMIC_RELEASE);
   if (eventfd_write(fd[1], 1) != 0) {
-    active = false;
+    mark_disconnected();
     return false;
   }
   return true;
@@ -697,5 +712,5 @@ void WaveLink::run() {
   } catch (...) {
     ++rejected;
   }
-  active = false;
+  mark_disconnected();
 }

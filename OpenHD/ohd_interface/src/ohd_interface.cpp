@@ -719,6 +719,14 @@ std::shared_ptr<OHDLink> OHDInterface::get_link_handle() {
                                                         : nullptr;
 }
 
+void OHDInterface::wait_for_wave_disconnect(std::chrono::milliseconds timeout) const {
+  if (m_wave_link) {
+    m_wave_link->wait_for_disconnect(timeout);
+  } else {
+    std::this_thread::sleep_for(timeout);
+  }
+}
+
 const char* OHDInterface::wave_session_failure() const {
   return wave::session_failure(m_wave_link.get(), m_wave_runtime.get());
 }

@@ -25,6 +25,7 @@
 #define OPENHD_OPENHD_INTERFACE_H
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -68,6 +69,7 @@ class OHDInterface {
   // respective
   std::vector<openhd::Setting> get_all_settings();
   std::shared_ptr<OHDLink> get_link_handle();
+  void wait_for_wave_disconnect(std::chrono::milliseconds timeout) const;
   const char* wave_session_failure() const;
   // Whether we detected any functional primary link implementation
   // (WiFi/microhard/ethernet).

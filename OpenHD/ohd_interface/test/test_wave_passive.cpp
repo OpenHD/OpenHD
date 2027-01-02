@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
   });
   std::cout << "waiting" << std::endl;
   if (std::string(argv[2]) == "Wave IPC disconnected") {
-    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    assert(!link.wait_for_disconnect(std::chrono::milliseconds(2100)));
     assert(!wave::session_failure(&link, &runtime));
     assert(!link.video_crypto_generation() && !link.usage_tx_available());
     std::cout << "still waiting" << std::endl;
@@ -46,6 +46,10 @@ int main(int argc, char** argv) {
   guard.unlock();
   assert(!wave::session_failure(&link, &runtime));
   std::cout << "received" << std::endl;
+  if (std::string(argv[2]) == "Wave IPC disconnected") {
+    assert(link.wait_for_disconnect(std::chrono::seconds(4)));
+    assert(link.wait_for_disconnect(std::chrono::milliseconds(0)));
+  }
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
   while (std::chrono::steady_clock::now() < deadline) {
     if (auto reason = wave::session_failure(&link, &runtime)) {

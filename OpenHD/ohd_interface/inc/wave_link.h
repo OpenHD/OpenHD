@@ -2,6 +2,8 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -22,6 +24,7 @@ class WaveLink final : public OHDLink {
                            const openhd::FragmentedVideoFrame& frame) override;
   void transmit_audio_data(const openhd::AudioPacket& audio) override;
   // IPC liveness is independent of TX permission and remote media readiness.
+  bool wait_for_disconnect(std::chrono::milliseconds timeout) const;
   bool session_active() const { return active.load(); }
   bool usage_tx_available() override { return !passive && session_active(); }
   uint64_t video_crypto_generation() const override {
@@ -43,6 +46,9 @@ class WaveLink final : public OHDLink {
   std::array<wave::Measurement, 2> measurements() const;
 
  private:
+  void mark_disconnected();
+  mutable std::mutex disconnect_mutex;
+  mutable std::condition_variable disconnected;
   std::atomic<uint64_t> refresh[2]{{0}, {0}};
   std::shared_ptr<wave::Controls> controls;
   std::atomic<uint16_t> requested{0};
